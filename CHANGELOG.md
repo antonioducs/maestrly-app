@@ -5,6 +5,21 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.43.2] - 2026-11-29
+
+### Fixed
+
+- **Antigravity session continuity across memory updates**: Antigravity
+  conversations no longer open a new session and reseed or compact history
+  when the durable memory section changes (on personal-chat turns or after
+  compaction in project chats). Resumed sessions receive updated memory
+  in-place, session selection logs `antigravity-session-resolution` with any
+  mismatch reason, and existing bindings continue resuming without reseeding.
+- **Answered questions in standalone chats mounted mid-turn**: standalone chats
+  mounted while an assistant response is already in flight now seed the live
+  event buffer from visible history so `ask_question` completion and streaming
+  updates apply immediately instead of leaving the prompt open until reload.
+
 ## [0.43.1] - 2026-11-24
 
 ### Fixed
