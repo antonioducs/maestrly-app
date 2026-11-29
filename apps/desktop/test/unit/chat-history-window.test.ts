@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ChatStreamEvent } from '../../src/shared/chat'
-import { applyChatEvent } from '../../src/shared/chat'
+import { applyChatEvent, findPendingChatQuestion } from '../../src/shared/chat'
 import {
   adoptSavedMessageId,
   boundChatHistoryWindow,
@@ -8,6 +8,7 @@ import {
   CHAT_HISTORY_MAX_MESSAGES,
   estimateHistoryWindowBytes,
   mergeLiveChatHistory,
+  seedLiveChatHistory,
   withConversationId,
 } from '../../src/renderer/lib/chat-history-window'
 
@@ -36,6 +37,43 @@ it('preserves an in-flight assistant snapshot when SQLite hydration lags streami
   expect(next.map(message => message.id)).toEqual(['user', 'assistant'])
   expect(mergeLiveChatHistory([textMessage('user')], [live])).toHaveLength(2)
   expect(mergeLiveChatHistory([saved], [])).toEqual([saved])
+})
+
+it('closes an answered question in a standalone view mounted after the response started', () => {
+  const asking: ChatMessage = {
+    id: 'assistant',
+    conversationId: 'c1',
+    role: 'assistant',
+    parts: [
+      {
+        type: 'tool',
+        id: 'q1',
+        toolCallId: 'q1',
+        toolName: 'ask_question',
+        input: { questions: [{ question: 'Pick one?', header: 'Pick', options: [{ label: 'A' }] }] },
+        state: { status: 'running' },
+      },
+    ],
+    createdAt: 2,
+  }
+  const shown = [textMessage('user'), asking]
+  expect(findPendingChatQuestion(shown)?.toolCallId).toBe('q1')
+
+  const answered: ChatStreamEvent = {
+    kind: 'tool-state',
+    messageId: 'assistant',
+    toolCallId: 'q1',
+    state: { status: 'completed', output: '- Pick one? → A' },
+  }
+  // An empty live buffer drops the event, which kept the answered question on screen.
+  expect(findPendingChatQuestion(mergeLiveChatHistory(shown, applyChatEvent([], answered)))).not.toBeNull()
+
+  const live = applyChatEvent(seedLiveChatHistory([], shown, 'assistant'), answered)
+  expect(findPendingChatQuestion(mergeLiveChatHistory(shown, live))).toBeNull()
+
+  expect(seedLiveChatHistory(live, shown, 'assistant')).toEqual(live)
+  expect(seedLiveChatHistory([], shown, 'user')).toEqual([])
+  expect(seedLiveChatHistory([], shown, undefined)).toEqual([])
 })
 
 it('mirrors the live buffer idempotently, unlike folding the same delta twice', () => {
