@@ -945,6 +945,7 @@ function initializeSchema(): void {
       model_value         TEXT NOT NULL,
       tool_signature      TEXT NOT NULL,
       instruction_hash    TEXT NOT NULL,
+      memory_hash         TEXT NOT NULL DEFAULT '',
       last_message_id     TEXT,
       updated_at          INTEGER NOT NULL
     );
@@ -1008,6 +1009,14 @@ function initializeSchema(): void {
   }
   if (!codexThreadCols.some((column) => column.name === 'harness_profile')) {
     db.exec("ALTER TABLE chat_codex_threads ADD COLUMN harness_profile TEXT NOT NULL DEFAULT 'openai-default-v1';")
+  }
+
+  // Antigravity bindings saved before the memory core left the instruction hash keep '' and the whole-text hash.
+  const antigravitySessionCols = db.prepare('PRAGMA table_info(chat_antigravity_sessions)').all() as Array<{
+    name: string
+  }>
+  if (!antigravitySessionCols.some((column) => column.name === 'memory_hash')) {
+    db.exec("ALTER TABLE chat_antigravity_sessions ADD COLUMN memory_hash TEXT NOT NULL DEFAULT '';")
   }
 
   // Versioned harness contract of the execution that created each native binding. Additive and nullable:

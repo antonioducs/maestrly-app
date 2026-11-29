@@ -6,7 +6,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { z } from 'zod'
 import type { ChatStreamEvent } from '../../src/shared/chat'
 
-const h = vi.hoisted(() => ({ mcpTools: {} as Record<string, unknown> }))
+const h = vi.hoisted(() => ({ mcpTools: {} as Record<string, unknown>, diag: [] as Array<Record<string, unknown>> }))
+vi.mock('../../src/main/chat/diag-log', () => ({ chatDiag: (entry: Record<string, unknown>) => h.diag.push(entry) }))
 vi.mock('../../src/main/chat/mcp', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/chat/mcp')>()
   return {
@@ -30,6 +31,8 @@ import {
   ANTIGRAVITY_MESSAGE_ANCHOR,
 } from '../../src/main/chat/antigravity-subscription/session'
 import { getAntigravitySessionBinding } from '../../src/main/chat/antigravity-subscription/session-store'
+import { memorySpaceForConversation } from '../../src/main/memory/spaces'
+import { saveConversationMemoryState } from '../../src/main/store/conversation-memory-state'
 import { PRELOAD_APP_TOOLS_TIMEOUT_MS, preloadAppToolsRegistry } from '../helpers/app-tools'
 import { createFakeAntigravity, type FakeAntigravity } from '../helpers/antigravity-fake'
 import { closeDb, freshDb } from '../helpers/db'
@@ -54,6 +57,7 @@ beforeEach(async () => {
   cwd = mkdtempSync(path.join(os.tmpdir(), 'maestrly-agy-runner-'))
   conversationId = makeConversation(makeWorkspace().id, { cwd }).id
   h.mcpTools = { echo }
+  h.diag = []
   fake = createFakeAntigravity()
   manager = fake.manager()
   await manager.login()
@@ -189,6 +193,24 @@ function syntheticMcpTools(count: number, description: string): Record<string, u
     })
   }
   return tools
+}
+
+const resolutions = () => h.diag.filter((entry) => entry.kind === 'antigravity-session-resolution')
+
+/** Replaces the frozen memory core the next turn's instructions carry. */
+function setMemoryCore(text: string) {
+  const space = memorySpaceForConversation(conversationId)
+  if (!space) throw new Error('the test conversation has no memory space')
+  saveConversationMemoryState({
+    conversationId,
+    spaceId: space.id,
+    coreEpoch: '',
+    coreText: text,
+    baseline: [],
+    recallEpoch: '',
+    recalledIds: [],
+    updatedAt: Date.now(),
+  })
 }
 
 const sessionsWithTools = () =>
@@ -339,6 +361,27 @@ describe('Antigravity chat runner', () => {
     ).toHaveLength(1)
     expect(fake.requests('session/resume')).toHaveLength(0)
     expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO two')
+    expect(resolutions().map(({ outcome, reason }) => ({ outcome, reason }))).toEqual([
+      { outcome: 'new', reason: 'no-binding' },
+      { outcome: 'live', reason: undefined },
+    ])
+  })
+
+  it('keeps the session when the memory core changes and sends the new core once', async () => {
+    setMemoryCore('---\n# Memory\nSynthetic pinned fact A.')
+    await turn('ECHO one')
+    expect(promptText(fake.requests('session/prompt').at(-1))).toContain('Synthetic pinned fact A.')
+    setMemoryCore('---\n# Memory\nSynthetic pinned fact B.')
+    await turn('ECHO two')
+    expect(sessionsWithTools()).toHaveLength(1)
+    const refreshed = promptText(fake.requests('session/prompt').at(-1))
+    expect(refreshed).toContain('<maestrly_memory_refresh>')
+    expect(refreshed).toContain('Synthetic pinned fact B.')
+    expect(refreshed).not.toContain('<maestrly_instructions>')
+    expect(refreshed.endsWith('ECHO two')).toBe(true)
+    await turn('ECHO three')
+    expect(sessionsWithTools()).toHaveLength(1)
+    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO three')
   })
 
   it('starts a new seeded session when the tool set changes', async () => {
@@ -356,6 +399,12 @@ describe('Antigravity chat runner', () => {
     const prompt = promptText(fake.requests('session/prompt').at(-1))
     expect(prompt).toContain('maestrly_extra')
     expect(prompt).toContain('first answer')
+    expect(resolutions().at(-1)).toMatchObject({
+      outcome: 'new',
+      reason: 'tools',
+      toolsAdded: [expect.stringContaining('extra')],
+      toolsRemoved: [],
+    })
     expect(getAntigravitySessionBinding(conversationId)?.sessionId).not.toBe(firstSession)
     await expect
       .poll(() =>

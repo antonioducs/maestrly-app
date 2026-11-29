@@ -97,6 +97,7 @@ import {
   assertAntigravityPromptFits,
 } from './prompt-limit'
 import {
+  antigravityMemoryRefreshText,
   buildAntigravityInstructions,
   buildAntigravityPromptBlocks,
   buildAntigravitySeedTranscript,
@@ -104,6 +105,7 @@ import {
   pruneAntigravitySeedHistory,
 } from './session'
 import {
+  antigravitySessionMismatch,
   getAntigravitySessionBinding,
   putAntigravitySessionBinding,
   retireAntigravitySessionBinding,
@@ -190,6 +192,54 @@ export interface RunAntigravitySubscriptionChatResult {
 
 /** How long a cancelled turn may take to acknowledge `session/cancel` before the host stops waiting. */
 const CANCEL_GRACE_MS = 5_000
+
+/**
+ * What each kept session was bound with, for the diagnostic of a rejected binding; the binding stores only hashes. In
+ * memory only, so the details are missing after an app restart.
+ */
+interface BoundSessionShape {
+  names: readonly string[]
+  summarized: readonly string[]
+  instructionBytes: number
+}
+const boundSessionShapes = new Map<string, BoundSessionShape>()
+const BOUND_SESSION_SHAPES_MAX = 200
+const DIAG_TOOL_NAMES_MAX = 20
+
+function rememberBoundSessionShape(conversationId: string, toolset: AntigravityHostToolset, instructions: string) {
+  boundSessionShapes.delete(conversationId)
+  boundSessionShapes.set(conversationId, {
+    names: toolset.specs.map((spec) => spec.name),
+    summarized: [...toolset.summarized],
+    instructionBytes: Buffer.byteLength(instructions, 'utf8'),
+  })
+  if (boundSessionShapes.size > BOUND_SESSION_SHAPES_MAX)
+    boundSessionShapes.delete(boundSessionShapes.keys().next().value as string)
+}
+
+function instructionsDiff(conversationId: string, instructions: string): Record<string, unknown> {
+  const before = boundSessionShapes.get(conversationId)
+  return {
+    instructionBytes: Buffer.byteLength(instructions, 'utf8'),
+    ...(before ? { boundInstructionBytes: before.instructionBytes } : {}),
+  }
+}
+
+function toolNamesDiff(conversationId: string, toolset: AntigravityHostToolset): Record<string, unknown> {
+  const before = boundSessionShapes.get(conversationId)
+  if (!before) return { toolsDiff: 'unknown' }
+  const now = toolset.specs.map((spec) => spec.name)
+  const had = new Set(before.names)
+  const has = new Set(now)
+  const added = now.filter((name) => !had.has(name))
+  const removed = before.names.filter((name) => !has.has(name))
+  const summarized = [...toolset.summarized].sort().join('\0') !== [...before.summarized].sort().join('\0')
+  return {
+    toolsAdded: added.slice(0, DIAG_TOOL_NAMES_MAX),
+    toolsRemoved: removed.slice(0, DIAG_TOOL_NAMES_MAX),
+    ...(summarized ? { summarizedChanged: true } : {}),
+  }
+}
 
 function subagentOnlyUsage(subagents: ReadonlyMap<string, ChatSubagentUsage>): ChatUsage | undefined {
   if (!subagents.size) return undefined
@@ -423,19 +473,28 @@ export async function runAntigravitySubscriptionChat(
         : { tools: {}, close: async () => {} }
     appClose = app.close
 
-    const { instructions, instructionHash, environment, turnReminder, skills, agents } =
-      await buildAntigravityInstructions({
-        projectId: args.projectId,
-        cwd: args.cwd,
-        conversationId: args.conversationId,
-        mode: args.mode,
-        maestro: args.maestro,
-        modelId: args.selection.modelId,
-        maestrlyUltra: args.maestrlyUltra,
-        harness: args.harness,
-        appToolsEnabled,
-        disabledAppToolGroups: appAccess.disabledGroups,
-      })
+    const {
+      instructions,
+      instructionHash,
+      legacyInstructionHash,
+      memoryCore,
+      memoryHash,
+      environment,
+      turnReminder,
+      skills,
+      agents,
+    } = await buildAntigravityInstructions({
+      projectId: args.projectId,
+      cwd: args.cwd,
+      conversationId: args.conversationId,
+      mode: args.mode,
+      maestro: args.maestro,
+      modelId: args.selection.modelId,
+      maestrlyUltra: args.maestrlyUltra,
+      harness: args.harness,
+      appToolsEnabled,
+      disabledAppToolGroups: appAccess.disabledGroups,
+    })
 
     const skillTools: ToolSet = skills.length
       ? {
@@ -587,14 +646,18 @@ export async function runAntigravitySubscriptionChat(
     })
     toolset = turnToolset
     const toolSignature = turnToolset.toolSignature
-    const compatible =
-      !!binding &&
-      !!previousMessageId &&
-      binding.lastMessageId === previousMessageId &&
-      binding.toolSignature === toolSignature &&
-      binding.instructionHash === instructionHash &&
-      binding.accountFingerprint === accountFingerprint &&
-      binding.accountId === accountId
+    const mismatch = ephemeral
+      ? null
+      : antigravitySessionMismatch(binding, {
+          previousMessageId,
+          toolSignature,
+          instructionHash,
+          legacyInstructionHash,
+          accountFingerprint,
+          accountId,
+        })
+    const compatible = !!binding && mismatch === null
+    let resumeNotFound = false
     const live = ephemeral ? undefined : args.manager.getLiveSession(args.conversationId)
     let current: AntigravityLiveSession | null = null
     if (
@@ -629,7 +692,21 @@ export async function runAntigravitySubscriptionChat(
         }
       } catch (error) {
         if (!(error instanceof AcpRpcError && error.code === ACP_RESOURCE_NOT_FOUND_CODE)) throw error
+        resumeNotFound = true
       }
+    }
+    if (!ephemeral) {
+      const reused = !!live && current === live
+      const reason = mismatch ?? (resumeNotFound ? 'not-found' : null)
+      chatDiag({
+        kind: 'antigravity-session-resolution',
+        conv: args.conversationId,
+        outcome: reused ? 'live' : current ? 'resumed' : 'new',
+        ...(reason ? { reason } : {}),
+        ...(mismatch === 'tools' ? toolNamesDiff(args.conversationId, turnToolset) : {}),
+        ...(mismatch === 'instructions' ? instructionsDiff(args.conversationId, instructions) : {}),
+        historyMessages: history.length,
+      })
     }
     let newSession = false
     if (!current) {
@@ -656,6 +733,11 @@ export async function runAntigravitySubscriptionChat(
     }
     const session = current
     sessionId = session.sessionId
+    // A legacy binding matched on the whole-text hash, so its session already has this memory core.
+    const memoryRefresh =
+      !newSession && binding && binding.memoryHash !== '' && binding.memoryHash !== memoryHash
+        ? antigravityMemoryRefreshText(memoryCore)
+        : undefined
     const activeToolset = session.toolset
     if (session.modelValue !== modelValue) {
       await client.request('session/set_config_option', {
@@ -695,6 +777,7 @@ export async function runAntigravitySubscriptionChat(
         dropImages,
         environment,
         turnReminder,
+        memoryRefresh,
       })
     }
     const compactSeed = async (compactHistory: NonNullable<RunAntigravitySubscriptionChatArgs['compactHistory']>) => {
@@ -990,9 +1073,11 @@ export async function runAntigravitySubscriptionChat(
         modelValue,
         toolSignature: session.toolSignature,
         instructionHash: session.instructionHash,
+        memoryHash,
         lastMessageId: assistantId,
       })
       args.manager.setLiveSession(args.conversationId, session)
+      rememberBoundSessionShape(args.conversationId, session.toolset, instructions)
       sessionKept = true
     }
     if (mapper.state.ignoredNativeTools.length) {
