@@ -21,6 +21,7 @@ import { activeChatContext, droppedImageText, nativeSeedContextText, renderNativ
 import { pdfFallbackText } from '../pdf-attachments'
 import { estimatePortableContextTokens, estimateTextTokens } from '../portable-context'
 import { buildProjectContext } from '../project-context'
+import { memoryCoreForPrompt } from '../../memory/core'
 import { commandShellEnvironment } from '../tools/command-shell'
 import { mainAgentSkills } from '../skill-state'
 import { type ChatSkill, renderSkillCatalogEntries } from '../skills'
@@ -44,7 +45,13 @@ export interface BuildAntigravityInstructionsArgs {
 
 export interface AntigravityInstructions {
   instructions: string
+  /** Hash of the instructions without the memory core, which can change between turns of one session. */
   instructionHash: string
+  /** Hash of the whole instructions, as bindings saved before {@link memoryHash} existed recorded it. */
+  legacyInstructionHash: string
+  /** The memory core inside the instructions; a resumed session receives it again when it changed. */
+  memoryCore: string
+  memoryHash: string
   /** Date and git state for the current turn; outside the hash, so a new day never forces a new session. */
   environment: string
   /** Short restatement for resumed sessions, so the mode and tool rules stay next to the latest message. */
@@ -154,9 +161,22 @@ export async function buildAntigravityInstructions(
     .filter(Boolean)
     .join('\n\n')
   const turnReminder = `Maestrly mode: ${args.mode}. Keep following the Maestrly instructions of this session: use only the tools in <maestrly_tools>, with absolute paths under ${args.cwd}.`
+  // Personal memory is rebuilt on every admission and a workspace core after each compaction. Kept out of the hash,
+  // a change reaches a resumed session as a refresh instead of replacing the session and reseeding the conversation.
+  const memoryCore = (() => {
+    try {
+      const core = memoryCoreForPrompt(args.conversationId)
+      return core && instructions.includes(core) ? core : ''
+    } catch {
+      return ''
+    }
+  })()
   return {
     instructions,
-    instructionHash: hashAntigravityInstructions(instructions),
+    instructionHash: hashAntigravityInstructions(memoryCore ? instructions.replace(memoryCore, '') : instructions),
+    legacyInstructionHash: hashAntigravityInstructions(instructions),
+    memoryCore,
+    memoryHash: createHash('sha256').update(memoryCore).digest('hex'),
     environment,
     turnReminder,
     skills,
@@ -215,6 +235,12 @@ function dataUrlImage(data: string | undefined): { data: string; mimeType: strin
   return match ? { mimeType: match[1], data: match[2] } : null
 }
 
+/** The current memory core for a resumed session whose instructions carried an older one. */
+export function antigravityMemoryRefreshText(memoryCore: string): string {
+  const body = memoryCore.trim() || 'Always-on memory is no longer available in this conversation.'
+  return `<maestrly_memory_refresh>\nThe always-on memory changed since this session began. This replaces the "# Memory" section of the Maestrly instructions.\n${body}\n</maestrly_memory_refresh>`
+}
+
 export const ANTIGRAVITY_MESSAGE_ANCHOR =
   "Based on the instructions and context above, reply to the user's message below."
 
@@ -237,6 +263,8 @@ export function buildAntigravityPromptBlocks(args: {
   dropImages: boolean
   environment?: string
   turnReminder?: string
+  /** For a resumed session whose memory core changed, from {@link antigravityMemoryRefreshText}. */
+  memoryRefresh?: string
 }): AcpContentBlock[] {
   const textParts: string[] = []
   const images: AcpContentBlock[] = []
@@ -248,6 +276,7 @@ export function buildAntigravityPromptBlocks(args: {
     textParts.push(nativeSeedContextText(args.seedTranscript))
     if (args.seedCondensed) textParts.push(ANTIGRAVITY_CONDENSED_SEED_NOTE)
   }
+  if (!args.newSession && args.memoryRefresh) textParts.push(args.memoryRefresh)
   const turnContext = [args.newSession ? '' : args.turnReminder, args.environment]
     .map((value) => value?.trim() ?? '')
     .filter(Boolean)

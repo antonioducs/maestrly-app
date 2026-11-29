@@ -117,7 +117,11 @@ through it. The project directory is passed to the model in its instructions and
 used by Maestrly's tools. Because the server ignores project rule files, the
 first message of each Antigravity session carries the project's instructions
 (`AGENTS.md` or `CLAUDE.md`), the conversation's pinned memory, and the skill and
-subagent catalogs; the date and git branch come with every message.
+subagent catalogs; the date and git branch come with every message. A change to
+the memory section (a personal chat refreshes it on every message, a project
+chat after a compaction) does not start a new session: the next message carries
+the current memory section instead. Changes to the instructions or the tool list
+do start a new session.
 
 When a new session imports a long conversation and the prompt exceeds
 Antigravity's text limit, Maestrly reduces the imported history in steps when
