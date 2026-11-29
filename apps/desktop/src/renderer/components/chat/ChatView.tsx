@@ -86,6 +86,7 @@ import {
   adoptSavedMessageId,
   boundChatHistoryWindow,
   mergeLiveChatHistory,
+  seedLiveChatHistory,
   withConversationId,
   CHAT_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE,
 } from '@/lib/chat-history-window'
@@ -367,6 +368,8 @@ export function ChatView({
   const streamingRef = useRef(false)
   streamingRef.current = streaming
   const liveHistoryRef = useRef<ChatMessage[]>([])
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
   useEffect(() => {
     liveHistoryRef.current = []
   }, [conversationId])
@@ -1075,7 +1078,13 @@ export function ChatView({
       // Compaction rewrites history, so the buffered response must not be replayed over it.
       if (event.kind === 'message-start' || event.kind === 'compaction-finished') liveHistoryRef.current = []
       if (event.kind !== 'compaction-finished') {
-        liveHistoryRef.current = applyChatEvent(liveHistoryRef.current, event)
+        // A view mounted mid-turn (first open, or remounted after eviction) holds the response only as read
+        // from history; without it here, a finished ask_question would stay open on screen until a reload.
+        const live =
+          'messageId' in event && event.kind !== 'message-start'
+            ? seedLiveChatHistory(liveHistoryRef.current, messagesRef.current, event.messageId)
+            : liveHistoryRef.current
+        liveHistoryRef.current = applyChatEvent(live, event)
           .filter((message) => message.role === 'assistant')
           .map((message) => (message.conversationId === conversationId ? message : { ...message, conversationId }))
       }

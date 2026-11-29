@@ -73,6 +73,18 @@ export function mergeLiveChatHistory(
   return [...merged, ...byId.values()]
 }
 
+/**
+ * A view mounted after a response started never saw its first event, so its live buffer lacks that message and
+ * every later event would fold into nothing. Adopt the copy on screen (read from history) for events to land on.
+ */
+export function seedLiveChatHistory(
+  live: readonly ChatMessage[], shown: readonly ChatMessage[], messageId: string | undefined
+): ChatMessage[] {
+  if (!messageId || live.some(message => message.id === messageId)) return live.slice()
+  const message = shown.find(candidate => candidate.id === messageId && candidate.role === 'assistant')
+  return message ? [...live, message] : live.slice()
+}
+
 export function boundChatHistoryWindow(input: HistoryWindowInput): HistoryWindowResult {
   const keepIds = input.keepIds ?? new Set<string>()
   const merged = input.side === 'replace' ? [...input.incoming] : [...input.incoming, ...input.messages]
