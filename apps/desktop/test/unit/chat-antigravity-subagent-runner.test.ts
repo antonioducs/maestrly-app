@@ -10,7 +10,7 @@ import {
 } from '../../src/main/chat/antigravity-subscription/subagent-runner'
 import { insertConversation } from '../../src/main/store'
 import { PERSONAL_MEMORY_TOOL_GUIDANCE, MEMORY_TOOL_GUIDANCE } from '../../src/main/chat/memory-tool-guidance'
-import { createFakeAntigravity, type FakeAntigravity } from '../helpers/antigravity-fake'
+import { createFakeAntigravity, type FakeAntigravity, listedToolNames } from '../helpers/antigravity-fake'
 import { closeDb, freshDb } from '../helpers/db'
 
 const readExecute = vi.fn(async ({ path }: { path: string }) => `contents of ${path}`)
@@ -87,6 +87,12 @@ const lastSystemPromptText = () => {
   return params?._meta?.antigravity?.systemPrompt?.append ?? ''
 }
 
+/** Tools the child can use: the ones it declared, and the ones its catalog lists for call_tool. */
+const availableTools = (systemPrompt: string) => [
+  ...fake.declaredTools().map((spec) => spec.name),
+  ...listedToolNames(systemPrompt),
+]
+
 describe('Antigravity subagent runner', () => {
   it.each([false, true])(
     'uses personal guidance and preserves child memory restrictions (readOnly=%s)',
@@ -121,8 +127,9 @@ describe('Antigravity subagent runner', () => {
       const systemPrompt = lastSystemPromptText()
       expect(systemPrompt).toContain(PERSONAL_MEMORY_TOOL_GUIDANCE)
       expect(systemPrompt).not.toContain(MEMORY_TOOL_GUIDANCE)
-      expect(systemPrompt).toContain('- maestrly_memory_read:')
-      expect(systemPrompt.includes('- maestrly_memory_upsert:')).toBe(!readOnly)
+      const available = availableTools(systemPrompt)
+      expect(available).toContain('memory_read')
+      expect(available.includes('memory_upsert')).toBe(!readOnly)
     }
   )
 
@@ -146,9 +153,8 @@ describe('Antigravity subagent runner', () => {
     expect(systemPrompt).toContain(MEMORY_TOOL_GUIDANCE)
     expect(systemPrompt).toContain('You are the delegated Maestrly subagent "worker"')
     expect(systemPrompt).toContain(subagentEnvironment({ cwd: input.cwd, standalone: false, commandShell: false }))
-    expect(systemPrompt).toContain('- maestrly_read:')
-    expect(systemPrompt).toContain('- maestrly_write:')
-    expect(systemPrompt).not.toContain('maestrly_task')
+    expect(availableTools(systemPrompt)).toEqual(expect.arrayContaining(['read', 'write']))
+    expect(availableTools(systemPrompt)).not.toContain('task')
     expect(prompt.endsWith('# Task\nTOOL read {"path":"a.ts"}')).toBe(true)
     expect(fake.requests('session/set_config_option').at(-1)?.params).toMatchObject({ value: 'gemini-3.1-pro-low' })
     await expect.poll(() => fake.requests('session/close').length).toBeGreaterThan(0)
@@ -157,8 +163,8 @@ describe('Antigravity subagent runner', () => {
   it('hides mutating tools from a read-only child', async () => {
     await runAntigravitySubagent(args('ECHO done', { readOnly: true }))
     const systemPrompt = lastSystemPromptText()
-    expect(systemPrompt).toContain('- maestrly_read:')
-    expect(systemPrompt).not.toContain('maestrly_write')
+    expect(availableTools(systemPrompt)).toContain('read')
+    expect(availableTools(systemPrompt)).not.toContain('write')
     expect(systemPrompt).toContain('strictly read-only')
   })
 

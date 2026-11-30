@@ -154,7 +154,7 @@ describe('Antigravity host MCP server', () => {
     toolset.dispose()
   })
 
-  it('serves the schemas of tools the catalog lists without them, and repeats one after invalid arguments', async () => {
+  it('declares only the tools that fit, and runs the others through call_tool under their own name', async () => {
     const count = vi.fn(async ({ count }: { count: number }) => `count:${count}`)
     const big = tool({
       description: `Big tool. ${'Long explanation. '.repeat(6_000)}`,
@@ -163,40 +163,99 @@ describe('Antigravity host MCP server', () => {
     })
     const toolset = await registerAntigravityHostToolset({ ...tools, big }, { summarizable: [['big']] })
     expect([...toolset.summarized]).toEqual(['big'])
-    expect(toolset.catalog).toContain('- maestrly_big: Big tool.\n')
+    expect(toolset.catalog).toContain('- big: Big tool.\n')
     expect(toolset.catalog).not.toContain('Long explanation')
     const listed = (await rpc(toolset, 'tools/list')) as { tools: Array<{ name: string }> }
-    expect(listed.tools.map((entry) => entry.name)).toEqual(['big', 'echo', 'get_tool_schemas', 'shot'])
+    expect(listed.tools.map((entry) => entry.name)).toEqual(['call_tool', 'echo', 'get_tool_schemas', 'shot'])
+    expect(toolset.declaredBytes).toBe(Buffer.byteLength(JSON.stringify(listed.tools), 'utf8'))
 
     const turn = { ...activeTurn(), tools: { ...tools, big } }
     toolset.setActiveTurn(turn)
     const schemas = (await rpc(toolset, 'tools/call', {
       name: 'get_tool_schemas',
-      arguments: { names: ['maestrly_big'] },
+      arguments: { names: ['mcp_maestrly_big'] },
     })) as { content: Array<{ text: string }>; isError?: boolean }
     expect(schemas.isError).toBeUndefined()
-    expect(schemas.content[0].text).toMatch(/^- maestrly_big: Big tool\. Long explanation\./)
+    expect(schemas.content[0].text).toMatch(/^- big: Big tool\. Long explanation\./)
     expect(schemas.content[0].text).toMatch(/\n {2}arguments: \{.*"properties":\{"count":\{"type":"number"\}\}/)
     expect(turn.starts).toEqual([])
 
-    const invalid = (await rpc(toolset, 'tools/call', { name: 'big', arguments: { count: 'x' } })) as {
-      content: Array<{ text: string }>
-      isError?: boolean
-    }
+    const invalid = (await rpc(toolset, 'tools/call', {
+      name: 'call_tool',
+      arguments: { name: 'big', arguments: { count: 'x' } },
+    })) as { content: Array<{ text: string }>; isError?: boolean }
     expect(invalid.isError).toBe(true)
     expect(invalid.content[0].text).toMatch(/^Invalid arguments for "big": [\s\S]+\n {2}arguments: \{.*"count"/)
     expect(count).not.toHaveBeenCalled()
-    expect(await rpc(toolset, 'tools/call', { name: 'big', arguments: { count: 2 } })).toEqual({
-      content: [{ type: 'text', text: 'count:2' }],
+
+    expect(
+      await rpc(toolset, 'tools/call', { name: 'call_tool', arguments: { name: 'big', arguments: { count: 2 } } })
+    ).toEqual({ content: [{ type: 'text', text: 'count:2' }] })
+    // Some models send the arguments as a JSON string.
+    expect(
+      await rpc(toolset, 'tools/call', {
+        name: 'call_tool',
+        arguments: { name: 'maestrly_big', arguments: '{"count":3}' },
+      })
+    ).toEqual({ content: [{ type: 'text', text: 'count:3' }] })
+    // The card is the tool's own, not the dispatcher's.
+    expect(turn.starts.map((start) => [start.toolName, start.input])).toEqual([
+      ['big', { count: 'x' }],
+      ['big', { count: 2 }],
+      ['big', { count: 3 }],
+    ])
+
+    const unknown = (await rpc(toolset, 'tools/call', { name: 'call_tool', arguments: { name: 'nope' } })) as {
+      content: Array<{ text: string }>
+      isError?: boolean
+    }
+    expect(unknown).toMatchObject({ isError: true })
+    expect(unknown.content[0].text).toMatch(/"nope" is not available.+<maestrly_tools>/)
+    const nested = await rpc(toolset, 'tools/call', { name: 'call_tool', arguments: { name: 'call_tool' } })
+    expect(nested).toMatchObject({ isError: true })
+    // A declared tool may go through the dispatcher too.
+    expect(
+      await rpc(toolset, 'tools/call', { name: 'call_tool', arguments: { name: 'echo', arguments: { text: 'via' } } })
+    ).toEqual({ content: [{ type: 'text', text: 'echo:via' }] })
+    toolset.dispose()
+  })
+
+  it('declares every tool and adds no host tool while they fit', async () => {
+    const toolset = await registerAntigravityHostToolset(tools, { summarizable: [['echo', 'shot']] })
+    expect(toolset.summarized.size).toBe(0)
+    expect(toolset.specs.map((spec) => spec.name)).toEqual(['echo', 'shot'])
+    const listed = (await rpc(toolset, 'tools/list')) as { tools: Array<{ name: string; description: string }> }
+    expect(listed.tools).toMatchObject([{ name: 'echo', description: 'Echo' }, { name: 'shot' }])
+    expect(toolset.catalog).not.toContain('echo')
+    toolset.setActiveTurn(activeTurn())
+    expect(await rpc(toolset, 'tools/call', { name: 'call_tool', arguments: { name: 'echo' } })).toMatchObject({
+      isError: true,
     })
     toolset.dispose()
   })
 
-  it('keeps every schema in the catalog and adds no lookup tool while the catalog fits', async () => {
-    const toolset = await registerAntigravityHostToolset(tools, { summarizable: [['echo', 'shot']] })
-    expect(toolset.summarized.size).toBe(0)
-    expect(toolset.specs.map((spec) => spec.name)).toEqual(['echo', 'shot'])
-    expect(toolset.catalog).toMatch(/- maestrly_echo: Echo\n {2}arguments: /)
+  it('declares schemas without patterns Antigravity cannot compile, and still validates them', async () => {
+    const clone = vi.fn(async ({ repo }: { repo: string }) => `cloned:${repo}`)
+    const cloneTools: ToolSet = {
+      clone: tool({
+        description: 'Clone a repository.',
+        inputSchema: z.object({ repo: z.string().regex(/^(?!\.)[\w.-]+$/) }),
+        execute: clone,
+      }),
+    }
+    const toolset = await registerAntigravityHostToolset(cloneTools)
+    const listed = (await rpc(toolset, 'tools/list')) as {
+      tools: Array<{ inputSchema: { properties: Record<string, Record<string, unknown>> } }>
+    }
+    expect(listed.tools[0].inputSchema.properties.repo).toEqual({ type: 'string' })
+    toolset.setActiveTurn({ ...activeTurn(), tools: cloneTools })
+    expect(await rpc(toolset, 'tools/call', { name: 'clone', arguments: { repo: '.hidden' } })).toMatchObject({
+      isError: true,
+    })
+    expect(clone).not.toHaveBeenCalled()
+    expect(await rpc(toolset, 'tools/call', { name: 'clone', arguments: { repo: 'app' } })).toEqual({
+      content: [{ type: 'text', text: 'cloned:app' }],
+    })
     toolset.dispose()
   })
 

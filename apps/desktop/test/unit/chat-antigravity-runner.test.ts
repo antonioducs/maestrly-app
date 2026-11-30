@@ -26,6 +26,7 @@ import {
   runAntigravitySubscriptionChat,
 } from '../../src/main/chat/antigravity-subscription/runner'
 import { ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES } from '../../src/main/chat/antigravity-subscription/prompt-limit'
+import { ANTIGRAVITY_DECLARED_TOOLS_MAX_BYTES } from '../../src/main/chat/antigravity-subscription/tool-catalog'
 import {
   ANTIGRAVITY_CONDENSED_SEED_NOTE,
   ANTIGRAVITY_MESSAGE_ANCHOR,
@@ -34,7 +35,7 @@ import { getAntigravitySessionBinding } from '../../src/main/chat/antigravity-su
 import { memorySpaceForConversation } from '../../src/main/memory/spaces'
 import { saveConversationMemoryState } from '../../src/main/store/conversation-memory-state'
 import { PRELOAD_APP_TOOLS_TIMEOUT_MS, preloadAppToolsRegistry } from '../helpers/app-tools'
-import { createFakeAntigravity, type FakeAntigravity } from '../helpers/antigravity-fake'
+import { createFakeAntigravity, type FakeAntigravity, listedToolNames } from '../helpers/antigravity-fake'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 
@@ -258,7 +259,12 @@ describe('Antigravity chat runner', () => {
     const assert = vi.fn(async () => {
       throw new Error('Synthetic permission denial')
     })
-    const { events } = await turn('TOOL memory_list {}', { mode, broker: { assert } as never }, 'personal')
+    // memory_list is looked up on demand, so it is not declared and runs through call_tool.
+    const { events } = await turn(
+      'TOOL call_tool {"name":"memory_list","arguments":{}}',
+      { mode, broker: { assert } as never },
+      'personal'
+    )
     expect(assert).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationId: 'personal',
@@ -269,13 +275,16 @@ describe('Antigravity chat runner', () => {
     expect(textOf(events)).toContain('Synthetic permission denial')
     const systemPrompt = systemPromptText(sessionsWithTools().at(-1))
     expect(systemPrompt).toContain('# Personal chat memory')
-    expect(systemPrompt).toContain('- maestrly_memory_list:')
-    expect(systemPrompt).toContain('- maestrly_memory_read:')
-    expect(systemPrompt).toContain('- maestrly_memory_search:')
-    expect(systemPrompt.includes('- maestrly_memory_upsert:')).toBe(mode === 'agent')
-    expect(systemPrompt.includes('- maestrly_memory_forget:')).toBe(mode === 'agent')
-    expect(systemPrompt).not.toContain('- maestrly_memory_write:')
-    expect(systemPrompt).not.toContain('- maestrly_workspace_list:')
+    const declared = fake.declaredTools().map((spec) => spec.name)
+    const listed = listedToolNames(systemPrompt)
+    expect(listed).toContain('memory_list')
+    expect(declared).not.toContain('memory_list')
+    expect(declared).toEqual(expect.arrayContaining(['memory_read', 'memory_search', 'call_tool', 'get_tool_schemas']))
+    const available = new Set([...declared, ...listed])
+    expect(available.has('memory_upsert')).toBe(mode === 'agent')
+    expect(available.has('memory_forget')).toBe(mode === 'agent')
+    expect(available.has('memory_write')).toBe(false)
+    expect(available.has('workspace_list')).toBe(false)
   })
 
   it('starts a session with the host MCP server and attaches instructions and tool catalog to systemPrompt', async () => {
@@ -299,7 +308,11 @@ describe('Antigravity chat runner', () => {
     const systemPrompt = systemPromptText(created)
     expect(systemPrompt).toContain('<maestrly_instructions>')
     expect(systemPrompt).toContain('<maestrly_tools>')
-    expect(systemPrompt).toContain('- maestrly_echo: Echo text back.')
+    // Antigravity declares the tool with its own description; the catalog only lists what it does not declare.
+    expect(fake.declaredTools()).toContainEqual(
+      expect.objectContaining({ name: 'echo', description: 'Echo text back.' })
+    )
+    expect(listedToolNames(systemPrompt)).not.toContain('echo')
     expect(getAntigravitySessionBinding(conversationId)).toMatchObject({
       sessionId: result.sessionId,
       modelValue: 'gemini-3.8-flash-high',
@@ -410,7 +423,7 @@ describe('Antigravity chat runner', () => {
       .requests('session/new')
       .filter((entry) => (entry.params as { mcpServers: unknown[] }).mcpServers.length)
     expect(sessions).toHaveLength(2)
-    expect(systemPromptText(sessions.at(-1))).toContain('maestrly_extra')
+    expect(fake.declaredTools().map((spec) => spec.name)).toContain('extra')
     const prompt = promptText(fake.requests('session/prompt').at(-1))
     expect(prompt).toContain('first answer')
     expect(resolutions().at(-1)).toMatchObject({
@@ -527,22 +540,57 @@ describe('Antigravity chat runner', () => {
     expect(fake.requests('session/prompt')).toHaveLength(0)
   })
 
-  it('lists MCP tools without schemas once the catalog outgrows its budget and serves them on request', async () => {
+  it('stops declaring MCP tools once the declarations outgrow their budget and serves them on request', async () => {
     h.mcpTools = { echo, ...syntheticMcpTools(60, 'Generates media on the synthetic server. ') }
-    const { events } = await turn('TOOL get_tool_schemas {"names":["maestrly_mcp_tool_0007"]}')
+    const { events } = await turn('TOOL get_tool_schemas {"names":["mcp_maestrly_mcp_tool_0007"]}')
     const systemPrompt = systemPromptText(sessionsWithTools().at(-1))
-    expect(systemPrompt).toContain('- maestrly_mcp_tool_0007: Generates media on the synthetic server.\n')
-    expect(systemPrompt).not.toMatch(/- maestrly_mcp_tool_0007: .+\n {2}arguments:/)
-    expect(systemPrompt).toMatch(/- maestrly_get_tool_schemas: .+\n {2}arguments:/)
-    // The tools the prompt asks the model to use unprompted keep their schemas; the other app tools are listed by name.
-    expect(systemPrompt).toMatch(/- maestrly_memory_search: .+\n {2}arguments:/)
-    expect(systemPrompt).toMatch(/- maestrly_memory_list: .+\n/)
-    expect(systemPrompt).not.toMatch(/- maestrly_memory_list: .+\n {2}arguments:/)
+    const declared = fake.declaredTools()
+    const names = declared.map((spec) => spec.name)
+    // Antigravity would drop the largest declarations past its own budget; Maestrly keeps them under it.
+    expect(Buffer.byteLength(JSON.stringify(declared), 'utf8')).toBeLessThanOrEqual(
+      ANTIGRAVITY_DECLARED_TOOLS_MAX_BYTES
+    )
+    expect(names).toEqual(expect.arrayContaining(['get_tool_schemas', 'call_tool', 'memory_search', 'read']))
+    // The whole MCP tier stops being declared, echo included.
+    expect(names).not.toContain('mcp_tool_0007')
+    expect(listedToolNames(systemPrompt)).toEqual(expect.arrayContaining(['echo', 'mcp_tool_0007']))
+    expect(systemPrompt).toContain('- mcp_tool_0007: Generates media on the synthetic server.\n')
+    // The tools the prompt asks the model to use unprompted stay declared; the other app tools are listed by name.
+    expect(names).not.toContain('memory_list')
+    expect(listedToolNames(systemPrompt)).toContain('memory_list')
+    expect(listedToolNames(systemPrompt)).not.toContain('memory_search')
     expect(Buffer.byteLength(systemPrompt, 'utf8')).toBeLessThan(ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES)
-    expect(textOf(events)).toMatch(/^tool-result:- maestrly_mcp_tool_0007: Generates media .+\n {2}arguments: \{/)
+    expect(textOf(events)).toMatch(/^tool-result:- mcp_tool_0007: Generates media .+\n {2}arguments: \{/)
     // The lookup is the host's own: no tool card.
     expect(kinds(events)).not.toContain('tool-call')
     expect(events.at(-1)).toMatchObject({ kind: 'finish' })
+    expect(h.diag.find((entry) => entry.kind === 'antigravity-tool-catalog-summarized')).toMatchObject({
+      declared: declared.length,
+      declaredBytes: Buffer.byteLength(JSON.stringify(declared), 'utf8'),
+    })
+  })
+
+  it('runs a tool it does not declare through call_tool with its own card, and the runtime rejects a direct call', async () => {
+    const generate = vi.fn(async () => 'generated')
+    h.mcpTools = {
+      echo,
+      ...syntheticMcpTools(60, 'Generates media on the synthetic server. '),
+      mcp_tool_0003: tool({
+        description: 'Generates media on the synthetic server.',
+        inputSchema: z.object({ prompt: z.string() }),
+        execute: generate,
+      }),
+    }
+    const direct = await turn('TOOL mcp_tool_0003 {"prompt":"cat"}')
+    expect(textOf(direct.events)).toBe('tool-error:unknown tool: "mcp_maestrly_mcp_tool_0003" — check spelling')
+    expect(generate).not.toHaveBeenCalled()
+    const { events } = await turn('TOOL call_tool {"name":"mcp_tool_0003","arguments":{"prompt":"cat"}}')
+    expect(generate).toHaveBeenCalledWith({ prompt: 'cat' }, expect.anything())
+    expect(events.find((event) => event.kind === 'tool-call')).toMatchObject({
+      toolName: 'mcp_tool_0003',
+      input: { prompt: 'cat' },
+    })
+    expect(textOf(events)).toBe('tool-result:generated')
   })
 
   it('fails without compacting when the instructions and tool list alone exceed the limit', async () => {
@@ -690,8 +738,8 @@ describe('Antigravity chat runner', () => {
       }
     )
     const first = await turn('ECHO warm-up')
-    const catalog = systemPromptText(sessionsWithTools().at(-1))
-    const agent = /"agent":\{"type":"string","enum":\["([^"]+)"/.exec(catalog)?.[1]
+    const task = fake.declaredTools().find((spec) => spec.name === 'task')
+    const agent = (task?.inputSchema?.properties as { agent?: { enum?: string[] } } | undefined)?.agent?.enum?.[0]
     expect(agent).toBeTruthy()
     expect(first.events.at(-1)?.kind).toBe('finish')
     const { events } = await turn(`TOOL task {"agent":"${agent}","prompt":"Investigate."}`, {

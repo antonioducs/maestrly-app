@@ -24,12 +24,14 @@ import {
 } from '../tool-output'
 import { ANTIGRAVITY_HOST_MCP_SERVER_NAME } from './permissions'
 import {
+  ANTIGRAVITY_CALL_TOOL,
   ANTIGRAVITY_TOOL_SCHEMAS_TOOL,
   antigravityToolSchemasText,
   antigravityToolSignature,
   type HostToolSpec,
   hostToolSpecs,
   planAntigravityToolCatalog,
+  resolveAntigravityToolName,
 } from './tool-catalog'
 
 export interface AntigravityActiveTurn {
@@ -41,10 +43,15 @@ export interface AntigravityActiveTurn {
 
 export interface AntigravityHostToolset {
   readonly key: string
+  /** Every tool the host runs. */
   readonly specs: readonly HostToolSpec[]
-  /** Tools the catalog lists without their schemas; `get_tool_schemas` serves those. */
+  /** What `tools/list` declares to Antigravity. */
+  readonly declared: readonly HostToolSpec[]
+  /** Bytes of the declared tools as `tools/list` serves them. */
+  readonly declaredBytes: number
+  /** Tools that are not declared: `get_tool_schemas` serves their schemas and `call_tool` runs them. */
   readonly summarized: ReadonlySet<string>
-  /** The `<maestrly_tools>` block for the first prompt of a session. */
+  /** The `<maestrly_tools>` block of the session's system prompt. */
   readonly catalog: string
   readonly toolSignature: string
   readonly mcpServer: AcpMcpServerHttp
@@ -56,6 +63,7 @@ export interface AntigravityHostToolset {
 interface ToolsetState {
   readonly token: Buffer
   readonly specs: readonly HostToolSpec[]
+  readonly declared: readonly HostToolSpec[]
   readonly summarized: ReadonlySet<string>
   activeTurn: AntigravityActiveTurn | null
   initialized: boolean
@@ -118,20 +126,45 @@ function withoutImages(result: McpCallResult): McpCallResult {
   return { ...result, content: content.length ? content : [{ type: 'text', text: '(no output)' }] }
 }
 
+/** The arguments `call_tool` passes on; a model may send them as a JSON string. */
+function dispatchedArguments(value: unknown): unknown {
+  if (value === undefined || value === null) return {}
+  if (typeof value !== 'string') return value
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return isRecord(parsed) ? parsed : value
+  } catch {
+    return value
+  }
+}
+
 async function callTool(state: ToolsetState, params: Record<string, unknown>): Promise<McpCallResult> {
   const turn = state.activeTurn
   if (!turn) return errorResult('No active Maestrly turn for this session.')
-  const name = typeof params.name === 'string' ? params.name : ''
+  let name = typeof params.name === 'string' ? params.name : ''
+  let args: unknown = params.arguments ?? {}
+  // A tool that is not declared runs through `call_tool`, and from here on as itself: its own card, input and result.
+  if (name === ANTIGRAVITY_CALL_TOOL && state.summarized.size) {
+    const call = isRecord(args) ? args : {}
+    const requested = typeof call.name === 'string' ? call.name.trim() : ''
+    const target = requested ? resolveAntigravityToolName(state.specs, requested) : undefined
+    if (!target || target.name === ANTIGRAVITY_CALL_TOOL) {
+      return errorResult(
+        `Maestrly tool "${requested || '(missing)'}" is not available in this session. Pass a name listed in <maestrly_tools>.`
+      )
+    }
+    name = target.name
+    args = dispatchedArguments(call.arguments)
+  }
   // Served by the host itself: it reads the catalog's own specs and runs nothing, so it leaves no tool card.
   if (name === ANTIGRAVITY_TOOL_SCHEMAS_TOOL && state.summarized.size) {
-    return { content: [{ type: 'text', text: antigravityToolSchemasText(state.specs, params.arguments) }] }
+    return { content: [{ type: 'text', text: antigravityToolSchemasText(state.specs, args) }] }
   }
   const tool = turn.tools[name] as Tool | undefined
   if (!tool || typeof tool.execute !== 'function' || !state.specs.some((spec) => spec.name === name)) {
     return errorResult(`Maestrly tool "${name || '(missing)'}" is not available in this session.`)
   }
   const toolCallId = `agy_${randomUUID()}`
-  const args = params.arguments ?? {}
   turn.onToolStart({ toolCallId, toolName: name, input: args })
   const fail = (message: string): McpCallResult => {
     turn.onToolResult({ toolCallId, toolName: name, output: message, isError: true })
@@ -195,7 +228,7 @@ async function handleMessage(state: ToolsetState, message: Record<string, unknow
     case 'ping':
       return respond({})
     case 'tools/list':
-      return respond({ tools: state.specs })
+      return respond({ tools: state.declared })
     case 'tools/call':
       return respond(await callTool(state, params))
     default:
@@ -281,15 +314,14 @@ async function ensureServer(): Promise<number> {
 }
 
 /**
- * `deferred` lists tool names the catalog always lists without schemas; `summarizable` lists tiers of tool names that
- * may go without them too, in the order they give up their schemas once the catalog exceeds its budget (see
- * `planAntigravityToolCatalog`).
+ * `deferred` lists tool names that are never declared; `summarizable` lists tiers of tool names that stop being
+ * declared too, in order, while the declarations exceed their budget (see `planAntigravityToolCatalog`).
  */
 export async function registerAntigravityHostToolset(
   tools: ToolSet,
   options: { summarizable?: readonly (readonly string[])[]; deferred?: readonly string[] } = {}
 ): Promise<AntigravityHostToolset> {
-  const { specs, summarized, catalog } = planAntigravityToolCatalog(
+  const { specs, declared, summarized, catalog } = planAntigravityToolCatalog(
     await hostToolSpecs(tools),
     options.summarizable,
     undefined,
@@ -298,11 +330,13 @@ export async function registerAntigravityHostToolset(
   const port = await ensureServer()
   const key = randomUUID()
   const token = Buffer.from(randomBytes(32).toString('hex'))
-  const state: ToolsetState = { token, specs, summarized, activeTurn: null, initialized: false }
+  const state: ToolsetState = { token, specs, declared, summarized, activeTurn: null, initialized: false }
   toolsets.set(key, state)
   return {
     key,
     specs,
+    declared,
+    declaredBytes: Buffer.byteLength(JSON.stringify(declared), 'utf8'),
     summarized,
     catalog,
     toolSignature: antigravityToolSignature(specs, summarized),
