@@ -96,7 +96,8 @@ describe('Antigravity instructions', () => {
   it('let Maestrly instructions take precedence over the native Antigravity agent prompt', async () => {
     const { instructions } = await build()
     expect(instructions).toContain('Antigravity adds its own agent instructions')
-    expect(instructions).toContain('Use only the tools listed in <maestrly_tools>')
+    expect(instructions).toContain('Use only the tools <maestrly_tools> describes')
+    expect(instructions).toContain('Built-in Antigravity tools are disabled')
   })
 
   it('give the Maestro orchestrator the swarm contract once and keep its skill catalog', async () => {

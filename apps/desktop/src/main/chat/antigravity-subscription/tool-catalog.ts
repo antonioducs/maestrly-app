@@ -9,25 +9,30 @@ export interface HostToolSpec {
   inputSchema: Record<string, unknown>
 }
 
-export const ANTIGRAVITY_TOOL_SIGNATURE_VERSION = 2
+export const ANTIGRAVITY_TOOL_SIGNATURE_VERSION = 3
 
 /**
- * Bytes the catalog may take before tools lose their schemas in it. The runtime keeps only the first 192,000 bytes
- * of a prompt, and a new session's first prompt also carries the instructions, the seed transcript and the message.
- * Maestrly's own tools take about 80 KB; one MCP server can add more than 100 KB on its own.
+ * Bytes the tools Maestrly declares (its `tools/list`) may take. Antigravity 1.5.20 declares every tool of an MCP
+ * server it gets through ACP and, past its 20,000-token budget for customizations, silently drops the largest ones:
+ * the model then gets `unknown tool` for them. About 64 KB of these declarations fit that budget in a test; the
+ * margin covers its tokenizer.
  */
-export const ANTIGRAVITY_TOOL_CATALOG_MAX_BYTES = 96_000
+export const ANTIGRAVITY_DECLARED_TOOLS_MAX_BYTES = 45_000
 
-/** Host tool that returns the descriptions and schemas the catalog leaves out. */
+/** Host tool that returns the descriptions and schemas of the tools that are not declared. */
 export const ANTIGRAVITY_TOOL_SCHEMAS_TOOL = 'get_tool_schemas'
+/** Host tool that runs a tool that is not declared. */
+export const ANTIGRAVITY_CALL_TOOL = 'call_tool'
+/** Antigravity names the function of an MCP tool `mcp_<server>_<tool>`. */
+export const ANTIGRAVITY_FUNCTION_PREFIX = `mcp_${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
+const LEGACY_PREFIX = `${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
 const TOOL_SCHEMAS_MAX_NAMES = 25
 const SUMMARY_MAX_CHARS = 160
-const PREFIX = `${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
+const fn = (name: string) => `${ANTIGRAVITY_FUNCTION_PREFIX}${name}`
 
 const TOOL_SCHEMAS_SPEC: HostToolSpec = {
   name: ANTIGRAVITY_TOOL_SCHEMAS_TOOL,
-  description:
-    'Returns the full description and JSON Schema of tools that <maestrly_tools> lists without arguments. Call it before using one of them for the first time.',
+  description: `Returns the full description and JSON Schema of tools listed in <maestrly_tools>, which are not declared as functions. Call it before running one of them with ${fn(ANTIGRAVITY_CALL_TOOL)} for the first time.`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -40,6 +45,24 @@ const TOOL_SCHEMAS_SPEC: HostToolSpec = {
       },
     },
     required: ['names'],
+    additionalProperties: false,
+  },
+}
+
+const CALL_TOOL_SPEC: HostToolSpec = {
+  name: ANTIGRAVITY_CALL_TOOL,
+  description: `Runs a tool listed in <maestrly_tools>, which is not declared as a function. Pass its name as listed and arguments that match the JSON Schema ${fn(ANTIGRAVITY_TOOL_SCHEMAS_TOOL)} returned for it.`,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', minLength: 1, description: 'Tool name as listed in <maestrly_tools>.' },
+      arguments: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Arguments of that tool, matching its JSON Schema exactly.',
+      },
+    },
+    required: ['name'],
     additionalProperties: false,
   },
 }
@@ -64,13 +87,48 @@ export async function hostToolSpecs(tools: ToolSet): Promise<HostToolSpec[]> {
 }
 
 /**
- * Covers names, descriptions, schemas, and which tools the catalog summarized: a session is reusable only if the
- * model saw exactly this catalog.
+ * Covers names, descriptions, schemas, and which tools are not declared: a session is reusable only if the model saw
+ * exactly these tools.
  */
 export function antigravityToolSignature(specs: readonly HostToolSpec[], summarized: Iterable<string> = []): string {
   return createHash('sha256')
     .update(JSON.stringify({ version: ANTIGRAVITY_TOOL_SIGNATURE_VERSION, specs, summarized: [...summarized].sort() }))
     .digest('hex')
+}
+
+/**
+ * Regex syntax that ECMAScript (JSON Schema) and Go's RE2 read alike: literals, classes, anchors, quantifiers,
+ * non-capturing groups and common escapes. Lookaround, backreferences, named groups and other escapes fall outside.
+ */
+const PORTABLE_PATTERN = /^(?:[^\\(]|\\[dDwWsS.\-/\\[\]{}()*+?|^$ntrf]|\((?!\?)|\(\?:)*$/
+
+/**
+ * The schema as Antigravity may receive it. The runtime compiles every declared schema with Go's regexp, and a single
+ * pattern it rejects fails the whole session ("building toolbox: ... advertises an invalid parameter schema"), so
+ * declared schemas keep only portable patterns. Maestrly still validates every call against the full schema.
+ */
+export function antigravityDeclaredSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(antigravityDeclaredSchema)
+  if (!value || typeof value !== 'object') return value
+  const entries: Array<[string, unknown]> = []
+  for (const [key, item] of Object.entries(value)) {
+    if (key === 'pattern' && typeof item === 'string') {
+      if (PORTABLE_PATTERN.test(item)) entries.push([key, item])
+    } else if (key === 'patternProperties' && item && typeof item === 'object' && !Array.isArray(item)) {
+      const kept = Object.entries(item).filter(([pattern]) => PORTABLE_PATTERN.test(pattern))
+      entries.push([
+        key,
+        Object.fromEntries(kept.map(([pattern, schema]) => [pattern, antigravityDeclaredSchema(schema)])),
+      ])
+    } else {
+      entries.push([key, antigravityDeclaredSchema(item)])
+    }
+  }
+  return Object.fromEntries(entries)
+}
+
+function declaredSpec(spec: HostToolSpec): HostToolSpec {
+  return { ...spec, inputSchema: antigravityDeclaredSchema(spec.inputSchema) as Record<string, unknown> }
 }
 
 function summarize(description: string): string {
@@ -80,9 +138,9 @@ function summarize(description: string): string {
 }
 
 /**
- * Antigravity loads MCP tools lazily: the model sees their names but not their descriptions or schemas, and guesses
- * arguments. The catalog below goes into the first prompt of every session so calls use the exact schemas. Tools in
- * `summarized` get one line each; the model fetches their schemas with `get_tool_schemas`.
+ * The `<maestrly_tools>` block of a session's system prompt. Antigravity declares the other tools to the model with
+ * their descriptions and schemas, so the block lists only the `summarized` ones, which are not declared: one line
+ * each, with how to look them up and run them.
  */
 export function renderAntigravityToolCatalog(
   specs: readonly HostToolSpec[],
@@ -91,17 +149,11 @@ export function renderAntigravityToolCatalog(
   const brief = specs.filter((spec) => summarized.has(spec.name))
   const lines = [
     '<maestrly_tools>',
-    `Your only tools are the MCP tools of server "${ANTIGRAVITY_HOST_MCP_SERVER_NAME}" listed below. Call each one by its exact name; its arguments must match its JSON Schema exactly. Built-in Antigravity tools are disabled and any other tool is unavailable.`,
-    ...specs
-      .filter((spec) => !summarized.has(spec.name))
-      .flatMap((spec) => [
-        `- ${PREFIX}${spec.name}: ${spec.description.replace(/\s+/g, ' ').trim()}`,
-        `  arguments: ${JSON.stringify(spec.inputSchema)}`,
-      ]),
+    `Your tools are the functions of MCP server "${ANTIGRAVITY_HOST_MCP_SERVER_NAME}", named ${fn('<tool>')}, plus the tools listed below. Built-in Antigravity tools are disabled and any other tool is unavailable.`,
     ...(brief.length
       ? [
-          `The tools below are listed without their JSON Schemas to keep this prompt small. Before calling one for the first time, call ${PREFIX}${ANTIGRAVITY_TOOL_SCHEMAS_TOOL} with its name (several names per call are fine), then pass arguments that match the returned schema exactly.`,
-          ...brief.map((spec) => `- ${PREFIX}${spec.name}: ${summarize(spec.description)}`),
+          `The tools below are not declared as functions, to keep every request small, so calling ${fn('<tool>')} fails for them. Before using one for the first time, call ${fn(ANTIGRAVITY_TOOL_SCHEMAS_TOOL)} with its name (several names per call are fine). Then run it with ${fn(ANTIGRAVITY_CALL_TOOL)}, passing its name as listed and arguments that match the returned schema exactly.`,
+          ...brief.map((spec) => `- ${spec.name}: ${summarize(spec.description)}`),
         ]
       : []),
     '</maestrly_tools>',
@@ -110,68 +162,110 @@ export function renderAntigravityToolCatalog(
 }
 
 export interface AntigravityToolCatalogPlan {
-  /** Every tool the host serves: `specs`, plus `get_tool_schemas` when some tool is summarized. */
+  /** Every tool the host runs: the given ones, plus `get_tool_schemas` and `call_tool` when some tool is summarized. */
   specs: HostToolSpec[]
-  /** Tools the catalog lists by name and summary only. */
+  /** What `tools/list` declares to Antigravity: every tool that is not summarized, with a schema it can compile. */
+  declared: HostToolSpec[]
+  /** Tools that are not declared: the catalog lists them by name and summary, and `call_tool` runs them. */
   summarized: ReadonlySet<string>
   catalog: string
 }
 
 /**
- * Lists the `deferred` tools by name and summary only, whatever the size of the catalog, and keeps the rest within
- * `maxBytes` by summarizing whole tiers of tools in order (external MCP tools before app tools, for example) until it
- * fits. Tools in no tier always keep their schemas. The plan depends only on the specs, so the same tools always
- * produce the same catalog and signature.
+ * Declares tools within `maxBytes` so that Antigravity never drops one on its own. The `deferred` tools are never
+ * declared. While the rest does not fit, whole tiers stop being declared in order (external MCP tools before app
+ * tools, for example), then the remaining tools, largest first. Tools that are not declared stay usable through
+ * `get_tool_schemas` and `call_tool`. The plan depends only on the specs, so the same tools always produce the same
+ * catalog and signature.
  */
 export function planAntigravityToolCatalog(
   specs: readonly HostToolSpec[],
   tiers: readonly (readonly string[])[] = [],
-  maxBytes = ANTIGRAVITY_TOOL_CATALOG_MAX_BYTES,
+  maxBytes = ANTIGRAVITY_DECLARED_TOOLS_MAX_BYTES,
   deferred: readonly string[] = []
 ): AntigravityToolCatalogPlan {
-  const present = new Set(specs.map((spec) => spec.name))
-  const unchanged = () => ({
-    specs: [...specs],
-    summarized: new Set<string>(),
-    catalog: renderAntigravityToolCatalog(specs),
-  })
-  if (present.has(TOOL_SCHEMAS_SPEC.name)) return unchanged()
-  const summarized = new Set(deferred.filter((name) => present.has(name)))
-  const fits = (catalog: string) => Buffer.byteLength(catalog, 'utf8') <= maxBytes
-  if (summarized.size === 0 && fits(renderAntigravityToolCatalog(specs))) return unchanged()
-  const served = [...specs, TOOL_SCHEMAS_SPEC].sort(byName)
-  let catalog = summarized.size ? renderAntigravityToolCatalog(served, summarized) : ''
-  if (summarized.size && fits(catalog)) return { specs: served, summarized, catalog }
-  for (const tier of tiers) {
-    const before = summarized.size
-    for (const name of tier) if (present.has(name)) summarized.add(name)
-    if (summarized.size === before) continue
-    catalog = renderAntigravityToolCatalog(served, summarized)
-    if (fits(catalog)) break
+  const sorted = [...specs].sort(byName)
+  const present = new Set(sorted.map((spec) => spec.name))
+  // A tool of the toolset already owns one of the host's names: nothing can be summarized, so everything is declared.
+  if (present.has(TOOL_SCHEMAS_SPEC.name) || present.has(CALL_TOOL_SPEC.name)) {
+    return {
+      specs: sorted,
+      declared: sorted.map(declaredSpec),
+      summarized: new Set(),
+      catalog: renderAntigravityToolCatalog(sorted),
+    }
   }
-  return summarized.size ? { specs: served, summarized, catalog } : unchanged()
+  const served = [...sorted, TOOL_SCHEMAS_SPEC, CALL_TOOL_SPEC].sort(byName)
+  const declarations = new Map(served.map((spec) => [spec.name, declaredSpec(spec)]))
+  const sizes = new Map(
+    [...declarations].map(([name, spec]) => [name, Buffer.byteLength(JSON.stringify(spec), 'utf8')])
+  )
+  const summarized = new Set(deferred.filter((name) => present.has(name)))
+  // The exact size of `JSON.stringify(declared)`: the entries, their commas and the brackets.
+  const declaredBytes = () => {
+    const names = (summarized.size ? served : sorted).filter((spec) => !summarized.has(spec.name))
+    return names.reduce((total, spec) => total + (sizes.get(spec.name) ?? 0), 2 + Math.max(0, names.length - 1))
+  }
+  const fits = () => declaredBytes() <= maxBytes
+  for (const tier of tiers) {
+    if (fits()) break
+    for (const name of tier) if (present.has(name)) summarized.add(name)
+  }
+  if (!fits()) {
+    const remaining = sorted
+      .filter((spec) => !summarized.has(spec.name))
+      .sort((left, right) => (sizes.get(right.name) ?? 0) - (sizes.get(left.name) ?? 0) || byName(left, right))
+    for (const spec of remaining) {
+      summarized.add(spec.name)
+      if (fits()) break
+    }
+  }
+  if (!summarized.size) {
+    return {
+      specs: sorted,
+      declared: sorted.map((spec) => declarations.get(spec.name)!),
+      summarized,
+      catalog: renderAntigravityToolCatalog(sorted),
+    }
+  }
+  return {
+    specs: served,
+    declared: served.filter((spec) => !summarized.has(spec.name)).map((spec) => declarations.get(spec.name)!),
+    summarized,
+    catalog: renderAntigravityToolCatalog(served, summarized),
+  }
 }
 
-/** Answer of `get_tool_schemas`: the full entry of each requested tool, in the catalog's format. */
+/** The tool a name given by the model refers to: as listed, or with the function or legacy server prefix. */
+export function resolveAntigravityToolName(specs: readonly HostToolSpec[], name: string): HostToolSpec | undefined {
+  const trimmed = name.trim()
+  const index = new Map(specs.map((spec) => [spec.name, spec]))
+  const exact = index.get(trimmed)
+  if (exact) return exact
+  for (const prefix of [ANTIGRAVITY_FUNCTION_PREFIX, LEGACY_PREFIX]) {
+    const spec = trimmed.startsWith(prefix) ? index.get(trimmed.slice(prefix.length)) : undefined
+    if (spec) return spec
+  }
+  return undefined
+}
+
+/** Answer of `get_tool_schemas`: the full entry of each requested tool. */
 export function antigravityToolSchemasText(specs: readonly HostToolSpec[], input: unknown): string {
   const raw = (input as { names?: unknown } | null)?.names
   const requested = (Array.isArray(raw) ? raw : [])
     .filter((name): name is string => typeof name === 'string' && Boolean(name.trim()))
     .slice(0, TOOL_SCHEMAS_MAX_NAMES)
   if (!requested.length) return `Pass the tool names in "names" (at most ${TOOL_SCHEMAS_MAX_NAMES}).`
-  const index = new Map(specs.map((spec) => [spec.name, spec]))
   const entries: string[] = []
   const unknown: string[] = []
   for (const name of requested) {
-    const trimmed = name.trim()
-    const spec =
-      index.get(trimmed) ?? (trimmed.startsWith(PREFIX) ? index.get(trimmed.slice(PREFIX.length)) : undefined)
+    const spec = resolveAntigravityToolName(specs, name)
     if (!spec) {
-      unknown.push(trimmed)
+      unknown.push(name.trim())
       continue
     }
     entries.push(
-      `- ${PREFIX}${spec.name}: ${spec.description.replace(/\s+/g, ' ').trim()}\n  arguments: ${JSON.stringify(spec.inputSchema)}`
+      `- ${spec.name}: ${spec.description.replace(/\s+/g, ' ').trim()}\n  arguments: ${JSON.stringify(spec.inputSchema)}`
     )
   }
   if (unknown.length) entries.push(`Unknown tools: ${unknown.join(', ')}. Use the names listed in <maestrly_tools>.`)

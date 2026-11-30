@@ -145,7 +145,7 @@ export async function buildAntigravityInstructions(
     'You are running inside Maestrly through the official Google Antigravity ACP server. Antigravity adds its own agent instructions; where they conflict with these Maestrly instructions about tools, plans, task or walkthrough files, file locations or progress reports, follow these.',
     `Maestrly mode: ${args.mode}.`,
     `The user's project is ${args.cwd}; your own working directory is a private scratch folder, so always use absolute project paths with Maestrly's tools.`,
-    'Use only the tools listed in <maestrly_tools>; built-in Antigravity tools are disabled.',
+    'Use only the tools <maestrly_tools> describes: the functions of MCP server "maestrly" and the tools it lists for call_tool. Built-in Antigravity tools are disabled.',
     `OS: ${platform}. ${commandShellEnvironment()}`,
     ...(allowPlanReview
       ? ['The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.']
@@ -160,7 +160,7 @@ export async function buildAntigravityInstructions(
   const instructions = [prompt.stablePrefix, ...runtimeContext, `# Maestrly on Antigravity\n${runtime}`]
     .filter(Boolean)
     .join('\n\n')
-  const turnReminder = `Maestrly mode: ${args.mode}. Keep following the Maestrly instructions of this session: use only the tools in <maestrly_tools>, with absolute paths under ${args.cwd}.`
+  const turnReminder = `Maestrly mode: ${args.mode}. Keep following the Maestrly instructions of this session: use only the tools <maestrly_tools> describes, with absolute paths under ${args.cwd}.`
   // Personal memory is rebuilt on every admission and a workspace core after each compaction. Kept out of the hash,
   // a change reaches a resumed session as a refresh instead of replacing the session and reseeding the conversation.
   const memoryCore = (() => {
@@ -195,6 +195,8 @@ const ANTIGRAVITY_RUNTIME_PROMPT_TOKENS = 5_500
 export function estimateAntigravityContextTokens(args: {
   instructions: string
   toolCatalog: string
+  /** Bytes of the tools Maestrly declares, which the runtime sends with every model call. */
+  toolDeclarationBytes?: number
   history: readonly ChatMessage[]
   assistant: ChatMessage
 }): number {
@@ -202,6 +204,7 @@ export function estimateAntigravityContextTokens(args: {
     ANTIGRAVITY_RUNTIME_PROMPT_TOKENS +
     estimateTextTokens(args.instructions) +
     estimateTextTokens(args.toolCatalog) +
+    Math.ceil((args.toolDeclarationBytes ?? 0) / 3) +
     estimatePortableContextTokens([...args.history, args.assistant])
   )
 }

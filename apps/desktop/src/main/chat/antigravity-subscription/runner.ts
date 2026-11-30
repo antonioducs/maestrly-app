@@ -616,12 +616,12 @@ export async function runAntigravitySubscriptionChat(
         })
       : {}
     const rawTools: ToolSet = { ...core, ...mcp.tools, ...app.tools, ...skillTools, ...taskTools, ...supervisionTools }
-    // Once the catalog outgrows its budget, MCP tools give up their schemas first, then app tools; core, skill and
-    // delegation tools keep theirs. A name belongs to the set that wins the merge above.
+    // Once the declared tools outgrow their budget, MCP tools stop being declared first, then app tools, then the
+    // largest of the rest; the model runs those through call_tool. A name belongs to the set that wins the merge above.
     const ownedLater = (name: string) => name in skillTools || name in taskTools || name in supervisionTools
     const appToolNames = Object.keys(app.tools).filter((name) => !ownedLater(name))
     const mcpToolNames = Object.keys(mcp.tools).filter((name) => !(name in app.tools) && !ownedLater(name))
-    // Deferred tools are listed by name and summary from the start; the budget above only matters for what is left.
+    // Deferred tools are never declared, only listed by name and summary; the budget above applies to the rest.
     const deferredNames = [...deferredLoadingToolNames({ ...mcp.tools, ...app.tools })].filter(
       (name) => !ownedLater(name)
     )
@@ -865,6 +865,8 @@ export async function runAntigravitySubscriptionChat(
         kind: 'antigravity-tool-catalog-summarized',
         conv: args.conversationId,
         summarized: activeToolset.summarized.size,
+        declared: activeToolset.declared.length,
+        declaredBytes: activeToolset.declaredBytes,
         catalogBytes: Buffer.byteLength(activeToolset.catalog, 'utf8'),
       })
     }
@@ -974,6 +976,7 @@ export async function runAntigravitySubscriptionChat(
         const estimated = estimateAntigravityContextTokens({
           instructions,
           toolCatalog: activeToolset.catalog,
+          toolDeclarationBytes: activeToolset.declaredBytes,
           history,
           assistant: messages[0],
         })

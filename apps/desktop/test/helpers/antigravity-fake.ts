@@ -19,7 +19,15 @@ export interface FakeAntigravity {
   manager(options?: Partial<AntigravityManagerOptions>): AntigravitySubscriptionManager
   log(): Array<Record<string, unknown>>
   requests(method: string): Array<Record<string, unknown>>
+  /** The tools the last listing session declared through `tools/list` (the fake lists them on its first prompt). */
+  declaredTools(): Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>
   cleanup(): Promise<void>
+}
+
+/** Names `<maestrly_tools>` lists for `call_tool`: the tools a session does not declare. */
+export function listedToolNames(systemPrompt: string): string[] {
+  const block = /<maestrly_tools>\n([\s\S]*?)\n<\/maestrly_tools>/.exec(systemPrompt)?.[1] ?? ''
+  return [...block.matchAll(/^- ([^:\s]+): /gm)].map((match) => match[1])
 }
 
 /** Managers backed by `test/fixtures/fake-acp-agent.mjs`, isolated in a temporary userData directory. */
@@ -59,6 +67,12 @@ export function createFakeAntigravity(): FakeAntigravity {
     },
     requests(method) {
       return fake.log().filter((entry) => entry.method === method)
+    },
+    declaredTools() {
+      const params = fake.requests('mcp/tools/list').at(-1)?.params as
+        | { tools?: ReturnType<FakeAntigravity['declaredTools']> }
+        | undefined
+      return params?.tools ?? []
     },
     async cleanup() {
       await Promise.all(managers.map((manager) => manager.dispose()))

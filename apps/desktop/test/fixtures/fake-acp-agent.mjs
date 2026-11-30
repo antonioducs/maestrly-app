@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Scripted stand-in for Google's Antigravity ACP server (1.2.1): JSON-RPC 2.0 over stdio, one message per line.
 // The last line of the last text block of `session/prompt` selects the behavior:
-//   ECHO <text> | TOOL <name> <json args> | NATIVE | SLOW | DEAF (ignores session/cancel) | SKIPMCP | EXIT |
+//   ECHO <text> | TOOL <name> <json args> (fails with `unknown tool` unless `tools/list` declared <name>) |
+//   NATIVE | SLOW | DEAF (ignores session/cancel) | SKIPMCP | EXIT |
 //   ASKCLIENT <method>
 //   USAGE <used>:<size> ... (one `usage_update` per model call, as servers from 1.3.0 send)
 //   LOSEHARNESS (first such prompt of the process only: the 1.5.0 report of a lost harness, sent as the turn's text;
 //   later ones behave like any other text)
 // Any other text is echoed back as `ok:<text>` after the MCP server has been initialized.
-// Environment: FAKE_ACP_SCENARIO (auth-cancel), FAKE_ACP_PROJECT, FAKE_ACP_LOG (NDJSON of received messages),
+// Environment: FAKE_ACP_SCENARIO (auth-cancel), FAKE_ACP_PROJECT, FAKE_ACP_LOG (NDJSON of received messages, plus
+// `mcp/tools/list` with the tools each session declared),
 // FAKE_ACP_CHILD_PID_FILE (spawn a helper and write its pid), FAKE_ACP_STDERR_BYTES (stderr noise at startup).
 // Runtime 1.4.0 behavior: FAKE_ACP_TIER (tier name reported in `_meta.antigravity.tier`), FAKE_ACP_USAGE=1 (advertise
 // and answer the `/usage` command without a model turn).
@@ -185,6 +187,7 @@ async function ensureMcp(session) {
   await mcpCall(session, 'notifications/initialized', {})
   const listed = await mcpCall(session, 'tools/list', {})
   session.mcp = { tools: listed?.tools ?? [] }
+  log({ method: 'mcp/tools/list', params: { sessionId: session.id, tools: session.mcp.tools } })
   return session.mcp
 }
 
@@ -239,6 +242,20 @@ async function runPrompt(session, prompt) {
     const [name, ...json] = rest
     const args = json.length ? JSON.parse(json.join(' ')) : {}
     const toolCallId = randomUUID().replaceAll('-', '')
+    // Runtime 1.5.20 rejects a call to a tool its MCP server did not declare before the server sees it.
+    if (!session.mcp?.tools.some((tool) => tool.name === name)) {
+      const message = `unknown tool: "mcp_maestrly_${name}" — check spelling`
+      notifyUpdate(session.id, {
+        sessionUpdate: 'tool_call',
+        toolCallId,
+        title: `Run mcp_maestrly_${name}`,
+        kind: 'other',
+        status: 'failed',
+        content: [{ type: 'content', content: { type: 'text', text: message } }],
+      })
+      chunk(`tool-error:${message}`)
+      return { stopReason: 'end_turn' }
+    }
     const meta = { mcp: { tool: name, server: 'maestrly' }, is_mcp_tool_call: true }
     notifyUpdate(session.id, {
       sessionUpdate: 'tool_call',

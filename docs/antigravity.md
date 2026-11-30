@@ -164,14 +164,26 @@ message when nothing follows it and ends the turn with an error that names the
 status, instead of showing it as the answer. A model that writes the same words
 and keeps going is not affected. The next message starts a fresh session.
 
-The session's appended system prompt also carries every tool's description and
-schema. Over a budget of 96 KB, Maestrly lists MCP tools with a one-line
-summary, then app tools if that is not enough; core, skill and delegation tools
-keep their schemas. The model fetches the full entries with `get_tool_schemas`,
-and a call to a summarized tool with invalid arguments returns that tool's
-schema. Subagents get the same treatment. When the instructions and tool list
-alone already exceed the limit, Maestrly stops with that cause instead of
-compacting the history.
+Antigravity declares every tool of Maestrly's MCP server to the model with its
+description and schema. Past its own budget of about 20,000 tokens it silently
+drops the largest declarations, and the model then gets
+`unknown tool: "mcp_maestrly_…" — check spelling`. Maestrly therefore declares
+only what fits in 45 KB: core, skill and delegation tools, and the app tools the
+model uses unprompted (memory, history, the plan). The other app tools are never
+declared. When the declarations still exceed the budget, MCP tools stop being
+declared first, then app tools, then the largest remaining tools. The tools that
+are not declared appear in the session's appended system prompt as
+`<maestrly_tools>`, one line each. The model fetches their schemas with
+`get_tool_schemas` and runs them through `call_tool`; each call still shows
+under the tool's own name and goes through its own permission check. A call
+with invalid arguments returns that tool's schema.
+
+Antigravity compiles each declared schema with Go's regular expressions, and a
+single pattern they reject (lookahead, lookbehind, backreferences) fails the
+whole session. Declared schemas leave such patterns out; Maestrly still
+validates every call against the full schema. Subagents get the same treatment.
+When the instructions and tool list alone already exceed the prompt limit,
+Maestrly stops with that cause instead of compacting the history.
 
 ## Credentials and local data
 
