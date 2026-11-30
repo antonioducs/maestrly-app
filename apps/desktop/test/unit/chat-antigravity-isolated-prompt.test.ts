@@ -43,18 +43,19 @@ function lastPrompt(): unknown[] {
 }
 
 describe('Antigravity isolated prompts', () => {
-  it('returns the text of a tool-less throwaway session and deletes it', async () => {
+  it('returns the text of a tool-less throwaway session and closes it', async () => {
     await expect(runAntigravityIsolatedPrompt(args('history\nECHO the summary'))).resolves.toEqual({
       text: 'the summary',
     })
     const created = fake.requests('session/new').at(-1)?.params as Record<string, unknown>
-    expect(created).toMatchObject({ mcpServers: [], _meta: { agy: { enabledTools: [] } } })
+    expect(created).toMatchObject({
+      mcpServers: [],
+      _meta: { antigravity: { systemPrompt: { append: 'Summarize.' } } },
+    })
     expect(fake.requests('session/set_config_option').at(-1)?.params).toMatchObject({ value: 'gemini-3.1-pro-low' })
     const prompt = lastPrompt()
-    expect((prompt[0] as { text?: string } | undefined)?.text).toBe(
-      '<system>\nSummarize.\n</system>\n\nhistory\nECHO the summary'
-    )
-    await expect.poll(() => fake.requests('session/delete').length).toBeGreaterThan(0)
+    expect((prompt[0] as { text?: string } | undefined)?.text).toBe('history\nECHO the summary')
+    await expect.poll(() => fake.requests('session/close').length).toBeGreaterThan(0)
   })
 
   it('sends images as native blocks', async () => {

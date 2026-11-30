@@ -56,8 +56,18 @@ export interface AcpSessionSetupResult {
 
 export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 
+export interface AcpPromptUsage {
+  inputTokens?: number
+  outputTokens?: number
+  cachedReadTokens?: number
+  cachedWriteTokens?: number
+  thoughtTokens?: number
+  totalTokens?: number
+}
+
 export interface AcpPromptResult {
   stopReason: AcpStopReason
+  usage?: AcpPromptUsage
 }
 
 export interface AcpToolCallMeta {
@@ -73,6 +83,7 @@ export type AcpMessageChunkUpdate = {
 export type AcpToolCallUpdate = {
   sessionUpdate: 'tool_call' | 'tool_call_update'
   toolCallId: string
+  name?: string
   title?: string
   status?: string
   rawInput?: unknown
@@ -108,7 +119,14 @@ export interface AcpPermissionOption {
 
 export interface AcpPermissionRequest {
   sessionId: string
-  toolCall: { toolCallId: string; title?: string; kind?: string; rawInput?: unknown; _meta?: AcpToolCallMeta }
+  toolCall: {
+    toolCallId: string
+    name?: string
+    title?: string
+    kind?: string
+    rawInput?: unknown
+    _meta?: AcpToolCallMeta
+  }
   options: AcpPermissionOption[]
 }
 

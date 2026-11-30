@@ -11,15 +11,22 @@ import type { AcpPromptResult, AcpSessionUpdate } from '../acp/protocol'
 import { deleteGeneratedImages, MAX_GENERATED_IMAGE_BYTES, saveGeneratedImage } from '../generated-images'
 import type { GeneratedImageEmission } from '../tools/util'
 import { antigravityErrorMessage, isAntigravityQuotaError, redactAntigravityCredentials } from './errors'
-import type { AntigravityAccountIdentity, AntigravityConnection, AntigravitySubscriptionManager } from './manager'
+import {
+  antigravitySessionMeta,
+  type AntigravityAccountIdentity,
+  type AntigravityAgentConnection,
+  type AntigravitySubscriptionManager,
+} from './manager'
 import { pickAntigravityHelperModel, resolveAntigravityModelValue } from './models'
-import { antigravityAcpHome, isStrictlyInside } from './paths'
+import { ANTIGRAVITY_IMAGE_AGENT, antigravityAcpHome, isStrictlyInside } from './paths'
 import { ANTIGRAVITY_IMAGE_TOOL, createAntigravityImagePermissionPolicy } from './permissions'
 
-/** Image sessions enable exactly one built-in tool; every other session enables none. */
+/** Retained for compatibility; built-in tool access is enforced by the `--agent maestrly-image` profile. */
 export const ANTIGRAVITY_IMAGE_SESSION_META = Object.freeze({
   agy: Object.freeze({ enabledTools: Object.freeze([ANTIGRAVITY_IMAGE_TOOL]) }),
 })
+
+const GENERATED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 
 /** How long a turn cancelled after its image arrived may take to stop before the session is discarded. */
 const CANCEL_GRACE_MS = 5_000
@@ -125,6 +132,35 @@ async function readSessionImage(
   return (await fsp.readFile(real)).toString('base64')
 }
 
+function extractSessionImagePathFromText(modelText: string): string | undefined {
+  const match = /file:\/\/([^\s)"'<>]+\.(?:png|jpe?g|webp))/i.exec(modelText)
+  return match ? decodeURIComponent(match[1]) : undefined
+}
+
+async function findGeneratedSessionImage(
+  manager: AntigravitySubscriptionManager,
+  sessionId: string
+): Promise<string | undefined> {
+  const sessionDir = path.join(antigravityAcpHome(manager.root), 'brain', sessionId)
+  let entries: string[]
+  try {
+    entries = await fsp.readdir(sessionDir)
+  } catch {
+    return undefined
+  }
+  const candidates: Array<{ filePath: string; mtimeMs: number }> = []
+  for (const name of entries) {
+    if (!GENERATED_IMAGE_EXTS.has(path.extname(name).toLowerCase())) continue
+    const filePath = path.join(sessionDir, name)
+    const stat = await fsp.lstat(filePath).catch(() => null)
+    if (stat?.isFile() && stat.size > 0 && stat.size <= MAX_GENERATED_IMAGE_BYTES) {
+      candidates.push({ filePath, mtimeMs: stat.mtimeMs })
+    }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return candidates[0]?.filePath
+}
+
 function failure(error: unknown): Error {
   if (isAntigravityQuotaError(error)) return new Error(QUOTA_MESSAGE)
   return new Error(antigravityErrorMessage(error).message)
@@ -135,7 +171,7 @@ export async function generateImageWithAntigravityRuntime(args: AntigravityImage
   const { manager, signal } = args
   if (signal.aborted) throw abortError(signal)
   const release = manager.retain()
-  let connection: AntigravityConnection | undefined
+  let connection: AntigravityAgentConnection | undefined
   let sessionId: string | undefined
   let unsubscribe: (() => void) | undefined
   let removePolicy: (() => void) | undefined
@@ -146,10 +182,14 @@ export async function generateImageWithAntigravityRuntime(args: AntigravityImage
     const model = pickAntigravityHelperModel(models)
     const modelValue = model && resolveAntigravityModelValue(models, model.modelId, model.effort)
     if (!modelValue) throw new Error('Google AI has no model available to generate images.')
-    connection = await manager.connection(signal)
+    connection = await manager.openAgentConnection(ANTIGRAVITY_IMAGE_AGENT, signal)
     const { client } = connection
     const created = await connection.newSession(
-      { cwd: manager.workDir, mcpServers: [], _meta: ANTIGRAVITY_IMAGE_SESSION_META },
+      {
+        cwd: manager.workDir,
+        mcpServers: [],
+        _meta: { ...ANTIGRAVITY_IMAGE_SESSION_META, ...antigravitySessionMeta(IMAGE_GEN_INSTRUCTIONS) },
+      },
       { signal }
     )
     if (!created.sessionId) throw new Error('Google Antigravity did not create a session.')
@@ -183,7 +223,7 @@ export async function generateImageWithAntigravityRuntime(args: AntigravityImage
       'session/prompt',
       {
         sessionId: id,
-        prompt: [{ type: 'text', text: `<system>\n${IMAGE_GEN_INSTRUCTIONS}\n</system>\n\n${args.prompt}` }],
+        prompt: [{ type: 'text', text: args.prompt }],
       },
       { signal }
     )
@@ -217,7 +257,14 @@ export async function generateImageWithAntigravityRuntime(args: AntigravityImage
       const detail = outcome.error ? `: ${redactAntigravityCredentials(outcome.error).slice(0, MODEL_TEXT_LIMIT)}` : '.'
       throw new Error(`Google AI image generation failed${detail}`)
     }
-    const data = outcome.data ?? (outcome.imagePath ? await readSessionImage(manager, id, outcome.imagePath) : '')
+    let data = outcome.data ?? ''
+    if (!data) {
+      const candidatePath =
+        outcome.imagePath ??
+        extractSessionImagePathFromText(modelText) ??
+        (await findGeneratedSessionImage(manager, id))
+      if (candidatePath) data = await readSessionImage(manager, id, candidatePath)
+    }
     if (!data) throw new Error('Google AI finished the image call without returning an image.')
     manager.assertAccountIdentity(args.accountIdentity)
     const stored = await saveGeneratedImage({
@@ -238,9 +285,9 @@ export async function generateImageWithAntigravityRuntime(args: AntigravityImage
   } finally {
     unsubscribe?.()
     removePolicy?.()
-    // The server cannot delete sessions; this removes the session's files, the generated image included.
-    if (sessionId) void manager.deleteSession(sessionId)
-    connection?.release()
+    if (sessionId && connection) await connection.closeSession(sessionId).catch(() => undefined)
+    await connection?.close().catch(() => undefined)
+    if (sessionId) void manager.removeSessionFiles(sessionId)
     release()
   }
 }

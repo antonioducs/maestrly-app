@@ -7,7 +7,7 @@ import type { AcpInitializeResult } from '../chat/acp/protocol'
 import { isRecord } from './npm-registry'
 import { hostRuntimeTarget, type RuntimeAssetDefinition, type RuntimeTargetId } from './registry'
 
-export const ANTIGRAVITY_COMPATIBILITY_REVISION = 1
+export const ANTIGRAVITY_COMPATIBILITY_REVISION = 2
 
 /** Explicit allowlist: no inherited Google tokens, proxy settings, application credentials or personal config. */
 export function antigravityValidationEnvironment(
@@ -17,7 +17,8 @@ export function antigravityValidationEnvironment(
   const env: NodeJS.ProcessEnv = {
     HOME: home,
     GEMINI_HOME: path.join(home, '.gemini'),
-    AGY_ACP_FORCE_FILE_STORAGE: '1',
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    AGY_CLI_DISABLE_AUTO_UPDATE: '1',
     USERPROFILE: home,
     XDG_CONFIG_HOME: path.join(home, 'config'),
     XDG_CACHE_HOME: path.join(home, 'cache'),
@@ -36,8 +37,8 @@ export function antigravityValidationEnvironment(
 }
 
 /**
- * Credential-free initialize checks wire version, agent identity/version, Google login, resume, image prompts
- * and HTTP MCP support as advertised by the server.
+ * Credential-free initialize checks wire version, agent identity/version, Google login, resume, close, image prompts
+ * and HTTP MCP support as advertised by the Antigravity CLI ACP server.
  * Session creation/resume, config/model selection, tool events and actual inference need authentication and
  * cannot be verified by this gate; initialize is not a claim that those authenticated contracts were exercised.
  */
@@ -58,7 +59,7 @@ export async function validateAntigravityRuntime(
   signal.throwIfAborted()
   const target = dependencies.target ?? hostRuntimeTarget()
   const entry = definition.targets[target]
-  const expectedExecutable = target.startsWith('win-') ? 'agy_acp_server.exe' : 'agy_acp_server.par'
+  const expectedExecutable = target.startsWith('win-') ? 'antigravity.exe' : 'antigravity'
   if (definition.id !== 'antigravity-acp-runtime' || entry?.executablePath !== expectedExecutable)
     throw new Error('Invalid Antigravity runtime layout')
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'maestrly-antigravity-validation-'))
@@ -73,17 +74,12 @@ export async function validateAntigravityRuntime(
       )
     )
     await mkdir(cwd, { mode: 0o700 })
-    for (const executable of [
-      entry.executablePath,
-      target.startsWith('win-') ? 'localharness_external.exe' : 'localharness_external',
-    ]) {
-      await access(path.join(installationPath, executable), constants.X_OK)
-    }
+    await access(path.join(installationPath, entry.executablePath), constants.X_OK)
     deadline.throwIfAborted()
     const started = await (dependencies.start ?? AcpClient.start)(
       {
         command: path.join(installationPath, entry.executablePath),
-        args: target.startsWith('linux-') ? ['--uid='] : [],
+        args: ['acp', '--process-per-session', '--disable-telemetry', '--include-default-customizations=false'],
         cwd,
         env: antigravityValidationEnvironment(home, dependencies.inheritedEnv),
         clientInfo: { name: 'maestrly', version: 'runtime-validation' },
@@ -96,7 +92,7 @@ export async function validateAntigravityRuntime(
     if (
       result.protocolVersion !== 1 ||
       result.agentInfo?.version !== definition.version ||
-      result.agentInfo?.name !== 'antigravity-acp' ||
+      result.agentInfo?.name !== 'Antigravity ACP Server' ||
       !isRecord(capabilities) ||
       !isRecord(capabilities.promptCapabilities) ||
       capabilities.promptCapabilities.image !== true ||
@@ -104,6 +100,7 @@ export async function validateAntigravityRuntime(
       capabilities.mcpCapabilities.http !== true ||
       !isRecord(capabilities.sessionCapabilities) ||
       !isRecord(capabilities.sessionCapabilities.resume) ||
+      !isRecord(capabilities.sessionCapabilities.close) ||
       !Array.isArray(result.authMethods) ||
       !result.authMethods.some((method) => method?.id === 'oauth-personal')
     )

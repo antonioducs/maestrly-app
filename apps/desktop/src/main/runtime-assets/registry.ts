@@ -6,10 +6,11 @@ import type { RuntimeArtifactMetadata } from './release-profile'
 export type RuntimeTargetId = 'mac-arm64' | 'mac-x64' | 'linux-arm64' | 'linux-x64' | 'win-arm64' | 'win-x64'
 export type ArchiveFormat = 'tar.gz' | 'zip' | 'file'
 
-/** Pending Google artifacts have HTTPS provenance, not a publisher signature or an accepted digest. */
-export type RuntimeArtifactHash =
-  | Readonly<{ algorithm: 'sha256' | 'sha512'; digest: string; encoding: 'hex' | 'base64'; provenance?: never }>
-  | Readonly<{ algorithm: 'sha256'; encoding: 'hex'; provenance: 'google-origin-pending'; digest?: never }>
+export type RuntimeArtifactHash = Readonly<{
+  algorithm: 'sha256' | 'sha512'
+  digest: string
+  encoding: 'hex' | 'base64'
+}>
 
 export interface RuntimeAssetTarget {
   readonly id: RuntimeTargetId
@@ -284,50 +285,81 @@ const localMlTargets = Object.freeze(
   ) as Partial<Record<RuntimeTargetId, RuntimeAssetTarget>>
 )
 
-export const ANTIGRAVITY_ACP_VERSION = '1.2.1'
+export const ANTIGRAVITY_ACP_VERSION = '1.5.20'
+export const ANTIGRAVITY_CLI_BUILD_ID = '6722198040346624'
 /**
- * Google publishes no checksums for these archives: the digests and sizes below were measured on 2026-09-30
- * and must be re-measured when this reference version changes. Independent updates record their own accepted digest.
+ * Official Google Antigravity CLI releases from Google's auto-updater manifests (SHA-512 base64).
  */
 const antigravityAcp = [
-  ['mac-arm64', 'macos', 'darwin-arm64', '0fab9938812e6b32b3b543e65e4f3a0025ceef755413db13542d9a9b81ea803c'],
-  ['mac-x64', 'macos', 'darwin-x86_64', 'd09bf99bdea7b82021e1afcff829da35e4aa583d8f0984ef364dc3a7c064e07e'],
-  ['linux-arm64', 'linux', 'linux-arm64', '7e7ef4088bc185e1af4204029e0f4ec4210af20724f3ff262186ac0bcea6aa0e'],
-  ['linux-x64', 'linux', 'linux-x86_64', '9fbf0bd584a26478161f637cabd75113f72541c842d148f578ef1a6a9edcb843'],
-  ['win-arm64', 'windows', 'windows-arm64', '21db37ae246284053212f2670e05c4de8d6ee9488b000bf304e1fe4ea191f7b8'],
-  ['win-x64', 'windows', 'windows-x86_64', '9b82493819bc14613baa76264d55ad307ddd8ab4a8d6e110edb32da35498c07b'],
+  [
+    'mac-arm64',
+    'darwin-arm',
+    'cli_mac_arm64.tar.gz',
+    'BuhqbPbXojuBIoZ1YDvXVQvbXUkdePsBEA2tiICwfodDXED2Njmb80N6s3dxLV018YAEHHMkuKHEhgQo5gd5wA==',
+  ],
+  [
+    'mac-x64',
+    'darwin-x64',
+    'cli_mac_x64.tar.gz',
+    'Pyc9vDxnLKG2DnDrgXUYytCaOCxdtLQYu51YrCp5HgoHvkmDoUqPhewAjGTSvbYgp/K+VabnY6PWlIm/dAJHKg==',
+  ],
+  [
+    'linux-arm64',
+    'linux-arm',
+    'cli_linux_arm64.tar.gz',
+    'A7Hq02IXq1frEKt93rKVcTPaEgEbi1eXhkGaNcUalHV6ZiQK8svQ5t4gopAg+chEfUa6+OgSMw8/NR4kfzdV3w==',
+  ],
+  [
+    'linux-x64',
+    'linux-x64',
+    'cli_linux_x64.tar.gz',
+    'GPPp/eKqYFdisbCVCRX6ZnXsGcL7wgcRnvILHo/wL/aoXlx7kOPbRABBJ9wyvQtdpxcoRiTTObfFWaFDow8vTA==',
+  ],
+  [
+    'win-arm64',
+    'windows-arm',
+    'cli_windows_arm64.exe',
+    'rXcXH6qbATlVNdOPqwyqopF7t4EfzLS6vpEVClxo4nZTxumbGUnILT+wO39uc20kzrRxwD4S+WI8VFL78yubPA==',
+  ],
+  [
+    'win-x64',
+    'windows-x64',
+    'cli_windows_x64.exe',
+    'YhGvrzSWDviyVlApfRYDYuHMP9qxN0f4TaHDPzKGmkQWVmbz/b+BPcEXlvy5u+f3wOrEPRzO5TW86GuV0K0/xQ==',
+  ],
 ] as const
 const antigravityAcpArchiveBytes: Readonly<Record<RuntimeTargetId, number>> = {
-  'mac-arm64': 111_725_488,
-  'mac-x64': 117_493_869,
-  'linux-arm64': 321_280_184,
-  'linux-x64': 333_590_110,
-  'win-arm64': 124_945_935,
-  'win-x64': 124_869_770,
+  'mac-arm64': 85_995_047,
+  'mac-x64': 91_584_652,
+  'linux-arm64': 94_461_381,
+  'linux-x64': 103_733_851,
+  'win-arm64': 233_542_968,
+  'win-x64': 246_657_264,
 }
-/** Sum of the two extracted executables, measured from each pinned archive. */
+/** Single extracted executable size (macOS/Linux tar.gz unpacks one binary; Windows ships the .exe directly). */
 const antigravityAcpUnpackedBytes: Readonly<Record<RuntimeTargetId, number>> = {
-  'mac-arm64': 397_584_640,
-  'mac-x64': 407_317_424,
-  'linux-arm64': 1_046_993_459,
-  'linux-x64': 1_052_767_112,
-  'win-arm64': 222_828_616,
-  'win-x64': 228_295_160,
+  'mac-arm64': 260_000_000,
+  'mac-x64': 265_000_000,
+  'linux-arm64': 263_738_080,
+  'linux-x64': 275_000_000,
+  'win-arm64': 233_542_968,
+  'win-x64': 246_657_264,
 }
-const antigravityAcpTargets = targetRecord(antigravityAcp, ([id, os, suffix, digest]) => {
+const antigravityAcpTargets = targetRecord(antigravityAcp, ([id, dir, file, digest]) => {
   const target = id as RuntimeTargetId
   const windows = target.startsWith('win-')
-  const server = windows ? 'agy_acp_server.exe' : 'agy_acp_server.par'
+  const executable = windows ? 'antigravity.exe' : 'antigravity'
   return {
     id: target,
-    url: `https://dl.google.com/agy-extensions/releases/${os}/agy-acp-server-${ANTIGRAVITY_ACP_VERSION}-${suffix}.zip`,
-    archive: 'zip',
-    hash: { algorithm: 'sha256', digest, encoding: 'hex' },
+    url: `https://storage.googleapis.com/antigravity-public/antigravity-cli/${ANTIGRAVITY_ACP_VERSION}-${ANTIGRAVITY_CLI_BUILD_ID}/${dir}/${file}`,
+    archive: windows ? 'file' : 'tar.gz',
+    ...(windows ? { fileName: executable } : {}),
+    hash: { algorithm: 'sha512', digest, encoding: 'base64' },
     downloadBytes: antigravityAcpArchiveBytes[target],
     maxDownloadBytes: downloadCap(antigravityAcpArchiveBytes[target]),
     unpackedBytes: antigravityAcpUnpackedBytes[target],
-    criticalPaths: [server, windows ? 'localharness_external.exe' : 'localharness_external'],
-    executablePath: server,
+    criticalPaths: [executable],
+    executablePath: executable,
   }
 })
 

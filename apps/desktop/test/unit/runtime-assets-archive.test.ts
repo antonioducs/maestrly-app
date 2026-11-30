@@ -237,26 +237,32 @@ describe('HTTPS downloader', () => {
     expect(result.finalUrl).toBe('https://us.aws.cdn.hf.co/xet/abc')
   })
 
-  it('allows the Google download host for the Antigravity ACP server by default', async () => {
+  it('allows the Google download host for the Antigravity CLI by default', async () => {
     const body = Buffer.from('acp')
     const fetchMock = vi.fn(async () => new Response(body, { status: 200 }))
     const downloader = createHttpsDownloader({ fetch: fetchMock as unknown as typeof fetch })
     const result = await downloader(
       {
         ...target(createHash('sha256').update(body).digest('hex')),
-        url: 'https://dl.google.com/agy-extensions/x.zip',
+        url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-1/linux-x64/cli_linux_x64.tar.gz',
       },
       path.join(temporary, 'agy'),
       { signal: new AbortController().signal }
     )
-    expect(result.finalUrl).toBe('https://dl.google.com/agy-extensions/x.zip')
+    expect(result.finalUrl).toBe(
+      'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-1/linux-x64/cli_linux_x64.tar.gz'
+    )
   })
 
   it('rejects look-alike Google download hosts', async () => {
     const downloader = createHttpsDownloader({
       fetch: vi.fn(async () => new Response('x', { status: 200 })) as unknown as typeof fetch,
     })
-    for (const url of ['https://dl.google.com.evil.test/x.zip', 'https://evildl.google.com/x.zip']) {
+    for (const url of [
+      'https://storage.googleapis.com.evil.test/x.tar.gz',
+      'https://evilstorage.googleapis.com/x.tar.gz',
+      'https://dl.google.com/agy-extensions/x.zip',
+    ]) {
       await expect(
         downloader({ ...target('x'), url }, path.join(temporary, `g-${url.length}`), {
           signal: new AbortController().signal,

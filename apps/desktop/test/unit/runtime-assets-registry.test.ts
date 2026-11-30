@@ -141,7 +141,9 @@ describe('runtime asset registry', () => {
   it('pins the wake model like the dictation model, as one file on every local ML target', () => {
     const wake = RUNTIME_ASSET_REGISTRY['wake-model']
     expect(wake.version).toBe('small-q5-1')
-    expect(Object.keys(wake.targets).sort()).toEqual(Object.keys(RUNTIME_ASSET_REGISTRY['whisper-model'].targets).sort())
+    expect(Object.keys(wake.targets).sort()).toEqual(
+      Object.keys(RUNTIME_ASSET_REGISTRY['whisper-model'].targets).sort()
+    )
     for (const target of Object.values(wake.targets)) {
       expect(target).toMatchObject({
         archive: 'file',
@@ -177,27 +179,28 @@ describe('runtime asset registry', () => {
     expect(definition.targets['linux-x64']?.maxDownloadBytes).toBeGreaterThanOrEqual(175_385_311)
   })
 
-  it('pins the Antigravity ACP server for every desktop target', () => {
+  it('pins the Antigravity CLI for every desktop target', () => {
     const definition = RUNTIME_ASSET_REGISTRY['antigravity-acp-runtime']
-    expect(definition.version).toBe('1.2.1')
+    expect(definition.version).toBe('1.5.20')
     expect(Object.keys(definition.targets).sort()).toEqual([...RUNTIME_TARGET_IDS].sort())
-    for (const target of Object.values(definition.targets)) {
+    for (const [id, target] of Object.entries(definition.targets)) {
+      const windows = id.startsWith('win-')
       expect(target?.url).toMatch(
-        /^https:\/\/dl\.google\.com\/agy-extensions\/releases\/(macos|linux|windows)\/agy-acp-server-1\.2\.1-[a-z0-9_-]+\.zip$/
+        /^https:\/\/storage\.googleapis\.com\/antigravity-public\/antigravity-cli\/1\.5\.20-[0-9]+\/(darwin|linux|windows)-(arm|x64)\/cli_[a-z0-9_]+\.(tar\.gz|exe)$/
       )
-      expect(target?.archive).toBe('zip')
-      expect(target?.hash).toMatchObject({ algorithm: 'sha256', encoding: 'hex' })
-      expect(target?.hash.digest).toMatch(/^[0-9a-f]{64}$/)
+      expect(target?.archive).toBe(windows ? 'file' : 'tar.gz')
+      expect(target?.hash).toMatchObject({ algorithm: 'sha512', encoding: 'base64' })
+      expect(Buffer.from(target?.hash.digest ?? '', 'base64')).toHaveLength(64)
       expect(target?.criticalPaths).toContain(target?.executablePath)
       expect(target?.maxDownloadBytes).toBeGreaterThanOrEqual(target?.downloadBytes ?? Number.POSITIVE_INFINITY)
     }
-    expect(definition.targets['win-x64']?.executablePath).toBe('agy_acp_server.exe')
-    expect(definition.targets['linux-x64']?.executablePath).toBe('agy_acp_server.par')
+    expect(definition.targets['win-x64']?.executablePath).toBe('antigravity.exe')
+    expect(definition.targets['linux-x64']?.executablePath).toBe('antigravity')
     expect(definition.targets['mac-arm64']).toMatchObject({
-      url: 'https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.2.1-darwin-arm64.zip',
-      hash: { digest: '0fab9938812e6b32b3b543e65e4f3a0025ceef755413db13542d9a9b81ea803c' },
-      downloadBytes: 111_725_488,
-      unpackedBytes: 397_584_640,
+      url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/darwin-arm/cli_mac_arm64.tar.gz',
+      hash: { digest: 'BuhqbPbXojuBIoZ1YDvXVQvbXUkdePsBEA2tiICwfodDXED2Njmb80N6s3dxLV018YAEHHMkuKHEhgQo5gd5wA==' },
+      downloadBytes: 85_995_047,
+      unpackedBytes: 260_000_000,
     })
     expect(isUpdatableRuntimeAssetId('antigravity-acp-runtime')).toBe(true)
   })

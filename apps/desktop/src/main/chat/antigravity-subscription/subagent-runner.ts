@@ -2,7 +2,7 @@ import type { ToolSet } from 'ai'
 import { getConversation } from '../../store'
 import type { ChatModelRef } from '../../../shared/chat'
 import type { SubagentExecutionSnapshotV1 } from '../../../shared/subagent-profiles'
-import type { AcpPromptResult } from '../acp/protocol'
+import type { AcpPromptResult, AcpPromptUsage } from '../acp/protocol'
 import { isAcpMessageChunk } from '../acp/protocol'
 import type { ChatAgent } from '../agents'
 import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
@@ -23,13 +23,14 @@ import {
 } from './errors'
 import { type AntigravityHostToolset, registerAntigravityHostToolset } from './host-mcp'
 import {
-  ANTIGRAVITY_SESSION_META,
+  antigravitySessionMeta,
   type AntigravityAccountIdentity,
   type AntigravityConnection,
   type AntigravitySubscriptionManager,
 } from './manager'
 import { resolveAntigravityModelValue } from './models'
 import { assertAntigravityPromptFits } from './prompt-limit'
+import { buildAntigravitySystemPrompt } from './session'
 import { releasesApiFailure } from './stream-map'
 
 const FORBIDDEN_CHILD_TOOLS = new Set<string>([
@@ -65,8 +66,18 @@ export interface AntigravitySubagentResult {
   text: string
   error?: string
   model?: ChatModelRef
-  /** Shared subagent result shape; never set because the ACP server reports no token usage. */
   usage?: NormalizedAiUsage
+}
+
+function normalizePromptUsage(usage: AcpPromptUsage | undefined): NormalizedAiUsage | undefined {
+  if (!usage) return undefined
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0)
+  const input = num(usage.inputTokens)
+  const output = num(usage.outputTokens)
+  const cacheRead = num(usage.cachedReadTokens)
+  const cacheCreate = num(usage.cachedWriteTokens)
+  if (!input && !output && !cacheRead && !cacheCreate) return undefined
+  return { input, output, cacheRead, cacheCreate, totalInput: input + cacheRead + cacheCreate }
 }
 
 function abortedError(model: ChatModelRef): Error {
@@ -143,14 +154,15 @@ async function runAntigravitySubagentOnce(
       deferred: args.deferrableToolNames ? [...args.deferrableToolNames] : [],
     })
     toolset = childToolset
-    const prompt = `<maestrly_instructions>\n${instructions}\n</maestrly_instructions>\n\n${childToolset.catalog}\n\n# Task\n${args.task}`
+    const systemPrompt = buildAntigravitySystemPrompt(instructions, childToolset.catalog)
+    const prompt = `# Task\n${args.task}`
     assertAntigravityPromptFits([{ type: 'text', text: prompt }])
     connection = await args.manager.connection(args.signal)
     const { client } = connection
     const created = await connection.newSession({
       cwd: args.manager.workDir,
       mcpServers: [childToolset.mcpServer],
-      _meta: ANTIGRAVITY_SESSION_META,
+      _meta: antigravitySessionMeta(systemPrompt),
     })
     if (!created.sessionId) throw new Error('Google Antigravity did not create a session.')
     const id = created.sessionId
@@ -203,13 +215,16 @@ async function runAntigravitySubagentOnce(
     args.manager.assertAccountIdentity(args.accountIdentity)
     failure ??= apiFailure.settle()
     if (failure) throw failure
+    const usage = normalizePromptUsage(result.usage)
     if (!childToolset.wasInitialized()) {
-      return { result: { text, error: new AntigravityToolsUnavailableError().message, model } }
+      return {
+        result: { text, error: new AntigravityToolsUnavailableError().message, model, ...(usage ? { usage } : {}) },
+      }
     }
     if (result.stopReason === 'refusal') {
-      return { result: { text, error: 'Google declined to answer this request.', model } }
+      return { result: { text, error: 'Google declined to answer this request.', model, ...(usage ? { usage } : {}) } }
     }
-    return { result: { text: text.trim() || '(the subagent returned no text)', model } }
+    return { result: { text: text.trim() || '(the subagent returned no text)', model, ...(usage ? { usage } : {}) } }
   } catch (error) {
     toolAbort.abort()
     if (args.signal.aborted || (error instanceof Error && error.message === 'Subagent aborted')) {

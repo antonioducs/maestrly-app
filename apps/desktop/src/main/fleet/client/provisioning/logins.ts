@@ -51,7 +51,7 @@ function validate(attempt: FleetLoginAttempt): void {
       callback.path !== attempt.browser.callback.path ||
       (attempt.kind === 'codex' && (callback.port !== 1455 || callback.path !== '/auth/callback')) ||
       (attempt.kind === 'claude' && callback.path !== '/callback') ||
-      (attempt.kind === 'antigravity' && callback.path !== '/') ||
+      (attempt.kind === 'antigravity' && callback.path !== '/auth/callback' && callback.path !== '/') ||
       attempt.kind === 'grok'
     )
       throw macProvisioningError('login-unexpected-page', unexpected)

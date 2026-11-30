@@ -1,6 +1,7 @@
-import type { AcpContentBlock, AcpPromptResult } from '../acp/protocol'
+import type { AcpContentBlock, AcpPromptResult, AcpPromptUsage } from '../acp/protocol'
 import { isAcpMessageChunk } from '../acp/protocol'
 import type { IsolatedSummaryResult } from '../portable-summarizer'
+import type { NormalizedAiUsage } from '../subagent-runner'
 import {
   AntigravityModelUnavailableError,
   antigravityExecutionErrorChunk,
@@ -8,13 +9,13 @@ import {
   isAntigravityHarnessLost,
 } from './errors'
 import {
-  ANTIGRAVITY_SESSION_META,
+  antigravitySessionMeta,
   type AntigravityAccountIdentity,
   type AntigravityConnection,
   type AntigravitySubscriptionManager,
 } from './manager'
 import { resolveAntigravityModelValue } from './models'
-import { antigravityIsolatedPromptText, assertAntigravityPromptFits } from './prompt-limit'
+import { assertAntigravityPromptFits } from './prompt-limit'
 
 export interface AntigravityIsolatedPromptArgs {
   manager: AntigravitySubscriptionManager
@@ -31,14 +32,27 @@ function abortError(signal: AbortSignal): unknown {
   return signal.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })
 }
 
+function normalizePromptUsage(usage: AcpPromptUsage | undefined): NormalizedAiUsage | undefined {
+  if (!usage) return undefined
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0)
+  const input = num(usage.inputTokens)
+  const output = num(usage.outputTokens)
+  const cacheRead = num(usage.cachedReadTokens)
+  const cacheCreate = num(usage.cachedWriteTokens)
+  if (!input && !output && !cacheRead && !cacheCreate) return undefined
+  return { input, output, cacheRead, cacheCreate, totalInput: input + cacheRead + cacheCreate }
+}
+
 /**
  * One tool-less prompt in a throwaway ACP session (summaries, one-shot text, image descriptions). No MCP server is
- * attached and every built-in tool stays disabled; the session is deleted afterwards.
+ * attached and every built-in tool stays disabled; the session is closed and deleted afterwards.
  */
-export async function runAntigravityIsolatedPrompt(args: AntigravityIsolatedPromptArgs): Promise<{ text: string }> {
+export async function runAntigravityIsolatedPrompt(
+  args: AntigravityIsolatedPromptArgs
+): Promise<{ text: string; usage?: NormalizedAiUsage }> {
   if (args.signal.aborted) throw abortError(args.signal)
   const prompt: AcpContentBlock[] = [
-    { type: 'text', text: antigravityIsolatedPromptText(args.system, args.prompt) },
+    { type: 'text', text: args.prompt },
     ...(args.images ?? []).map((image) => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data })),
   ]
   assertAntigravityPromptFits(prompt)
@@ -58,7 +72,7 @@ async function runIsolatedPromptOnce(
   args: AntigravityIsolatedPromptArgs,
   prompt: AcpContentBlock[],
   modelValue: string
-): Promise<{ text: string }> {
+): Promise<{ text: string; usage?: NormalizedAiUsage }> {
   const release = args.manager.retain()
   let connection: AntigravityConnection | undefined
   let sessionId: string | undefined
@@ -67,7 +81,7 @@ async function runIsolatedPromptOnce(
     connection = await args.manager.connection(args.signal)
     const { client } = connection
     const created = await connection.newSession(
-      { cwd: args.manager.workDir, mcpServers: [], _meta: ANTIGRAVITY_SESSION_META },
+      { cwd: args.manager.workDir, mcpServers: [], _meta: antigravitySessionMeta(args.system) },
       { signal: args.signal }
     )
     if (!created.sessionId) throw new Error('Google Antigravity did not create a session.')
@@ -107,7 +121,8 @@ async function runIsolatedPromptOnce(
     failure ??= apiFailure.settle()
     if (failure) throw failure
     args.manager.assertAccountIdentity(args.accountIdentity)
-    return { text: text.trim() }
+    const usage = normalizePromptUsage(result.usage)
+    return { text: text.trim(), ...(usage ? { usage } : {}) }
   } catch (error) {
     throw args.manager.translateError(error)
   } finally {
@@ -118,9 +133,10 @@ async function runIsolatedPromptOnce(
   }
 }
 
-/** Portable summarizer entry point; the ACP server reports no token usage. */
+/** Portable summarizer entry point. */
 export async function summarizeWithAntigravityRuntime(
   args: AntigravityIsolatedPromptArgs
 ): Promise<IsolatedSummaryResult> {
-  return { text: (await runAntigravityIsolatedPrompt(args)).text }
+  const result = await runAntigravityIsolatedPrompt(args)
+  return { text: result.text, ...(result.usage ? { usage: result.usage } : {}) }
 }

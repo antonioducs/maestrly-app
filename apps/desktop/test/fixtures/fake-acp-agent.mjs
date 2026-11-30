@@ -26,9 +26,11 @@ import readline from 'node:readline'
 
 const scenario = process.env.FAKE_ACP_SCENARIO ?? 'default'
 const geminiHome = process.env.GEMINI_HOME || path.join(process.env.HOME ?? '.', '.gemini')
-const acpHome = path.join(geminiHome, 'antigravity-acp')
-const tokenPath = path.join(acpHome, 'acp_token.json')
+const acpHome = path.join(geminiHome, 'antigravity-cli')
+const tokenPath = path.join(acpHome, 'antigravity-oauth-token')
 const conversationsDir = path.join(acpHome, 'conversations')
+const agentArgIndex = process.argv.indexOf('--agent')
+const activeAgent = agentArgIndex >= 0 ? process.argv[agentArgIndex + 1] : null
 
 const MODEL_OPTIONS = [
   ['gemini-3.8-flash-high', 'Gemini 3.8 Flash (High)'],
@@ -102,6 +104,25 @@ const USAGE_REPORT = [
   '- **Claude and GPT models**',
   '  - **Weekly Limit Remaining:** 100% remaining',
 ].join('\n')
+
+// Non-interactive CLI mode (`antigravity -p "/usage" --output-format json`).
+const cliPromptIndex = process.argv.indexOf('-p')
+if (cliPromptIndex >= 0) {
+  const promptArg = process.argv[cliPromptIndex + 1] ?? ''
+  log({ method: 'cli/prompt', argv: process.argv.slice(2), prompt: promptArg })
+  if (/^\/usage(\s|$)/i.test(promptArg.trim())) {
+    if (!authenticated()) {
+      process.stdout.write(
+        'Authentication required. Please visit the URL to log in: https://accounts.google.com/o/oauth2/auth\n'
+      )
+      process.exit(1)
+    }
+    const response = usageEnabled() ? (process.env.FAKE_ACP_USAGE_REPORT ?? USAGE_REPORT) : ''
+    process.stdout.write(`${JSON.stringify({ conversation_id: '', status: 'COMPLETED', response })}\n`)
+    process.exit(0)
+  }
+  process.exit(0)
+}
 const isUsagePrompt = (prompt) =>
   usageEnabled() &&
   /^\/usage(\s|$)/i.test(
@@ -262,7 +283,9 @@ async function runPrompt(session, prompt) {
     return { stopReason: 'end_turn' }
   }
   if (verb === 'IMAGE' || verb === 'IMAGEPATH' || verb === 'IMAGE2') {
-    if (!(session.meta?.agy?.enabledTools ?? []).includes('generate_image')) {
+    const imageEnabled =
+      activeAgent === 'maestrly-image' || (session.meta?.agy?.enabledTools ?? []).includes('generate_image')
+    if (!imageEnabled) {
       chunk('I cannot generate images here.')
       return { stopReason: 'end_turn' }
     }
@@ -315,7 +338,9 @@ async function runPrompt(session, prompt) {
     return { stopReason: session.cancelled ? 'cancelled' : 'end_turn' }
   }
   if (verb === 'SEARCH' || verb === 'SEARCH2' || verb === 'SEARCHFAIL') {
-    if (!(session.meta?.agy?.enabledTools ?? []).includes('search_web')) {
+    const searchEnabled =
+      activeAgent === 'maestrly-search' || (session.meta?.agy?.enabledTools ?? []).includes('search_web')
+    if (!searchEnabled) {
       chunk('I cannot search the web here.')
       return { stopReason: 'end_turn' }
     }
@@ -390,6 +415,20 @@ async function runPrompt(session, prompt) {
     chunk('done')
     return { stopReason: 'end_turn' }
   }
+  if (verb === 'PROMPTUSAGE') {
+    chunk('billed answer')
+    return {
+      stopReason: 'end_turn',
+      usage: {
+        inputTokens: 5582,
+        outputTokens: 390,
+        cachedReadTokens: 962,
+        cachedWriteTokens: 0,
+        thoughtTokens: 55,
+        totalTokens: 6934,
+      },
+    }
+  }
   if (verb === 'ASKCLIENT') {
     const answer = await requestClient(rest[0], {})
     chunk(`client-answer:${JSON.stringify(answer)}`)
@@ -425,9 +464,10 @@ async function handle(message) {
           loadSession: true,
           promptCapabilities: { image: true, audio: true, embeddedContext: true },
           mcpCapabilities: { http: true, sse: true },
+          sessionCapabilities: { resume: {}, close: {} },
         },
         authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
-        agentInfo: { name: 'antigravity-acp', title: 'Google Antigravity', version: '1.2.1' },
+        agentInfo: { name: 'Antigravity ACP Server', title: 'Antigravity', version: '1.5.20' },
       })
     case 'authenticate':
       if (scenario === 'auth-browser') {
@@ -437,7 +477,7 @@ async function handle(message) {
             '-c',
             process.env.BROWSER.replace('%s', '"$1"'),
             'browser',
-            'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2F',
+            'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2Fauth%2Fcallback',
           ],
           { stdio: 'ignore' }
         )

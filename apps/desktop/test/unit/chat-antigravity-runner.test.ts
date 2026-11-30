@@ -110,6 +110,10 @@ const promptText = (entry: Record<string, unknown> | undefined) => {
   const params = entry?.params as { prompt?: Array<{ type: string; text?: string }> } | undefined
   return (params?.prompt ?? []).map((block) => block.text ?? '').join('\n')
 }
+const systemPromptText = (entry: Record<string, unknown> | undefined) => {
+  const params = entry?.params as { _meta?: { antigravity?: { systemPrompt?: { append?: string } } } } | undefined
+  return params?._meta?.antigravity?.systemPrompt?.append ?? ''
+}
 /** A resumed session gets the reminder and the current environment before the message, never the catalog again. */
 const expectResumedPrompt = (prompt: string, message: string) => {
   expect(prompt).not.toContain('<maestrly_instructions>')
@@ -263,18 +267,18 @@ describe('Antigravity chat runner', () => {
       })
     )
     expect(textOf(events)).toContain('Synthetic permission denial')
-    const prompt = promptText(fake.requests('session/prompt').at(-1))
-    expect(prompt).toContain('# Personal chat memory')
-    expect(prompt).toContain('- maestrly_memory_list:')
-    expect(prompt).toContain('- maestrly_memory_read:')
-    expect(prompt).toContain('- maestrly_memory_search:')
-    expect(prompt.includes('- maestrly_memory_upsert:')).toBe(mode === 'agent')
-    expect(prompt.includes('- maestrly_memory_forget:')).toBe(mode === 'agent')
-    expect(prompt).not.toContain('- maestrly_memory_write:')
-    expect(prompt).not.toContain('- maestrly_workspace_list:')
+    const systemPrompt = systemPromptText(sessionsWithTools().at(-1))
+    expect(systemPrompt).toContain('# Personal chat memory')
+    expect(systemPrompt).toContain('- maestrly_memory_list:')
+    expect(systemPrompt).toContain('- maestrly_memory_read:')
+    expect(systemPrompt).toContain('- maestrly_memory_search:')
+    expect(systemPrompt.includes('- maestrly_memory_upsert:')).toBe(mode === 'agent')
+    expect(systemPrompt.includes('- maestrly_memory_forget:')).toBe(mode === 'agent')
+    expect(systemPrompt).not.toContain('- maestrly_memory_write:')
+    expect(systemPrompt).not.toContain('- maestrly_workspace_list:')
   })
 
-  it('starts a session with built-in tools disabled, the host MCP server, and the tool catalog', async () => {
+  it('starts a session with the host MCP server and attaches instructions and tool catalog to systemPrompt', async () => {
     const { events, result } = await turn('ECHO oi')
     expect(kinds(events)[0]).toBe('message-start')
     expect(kinds(events)).toContain('text-start')
@@ -287,55 +291,65 @@ describe('Antigravity chat runner', () => {
       _meta: unknown
       mcpServers: Array<{ type: string; name: string; url: string }>
     }
-    expect(params._meta).toEqual({ agy: { enabledTools: [] } })
+    expect(params._meta).toEqual({ antigravity: { systemPrompt: { append: expect.any(String) } } })
     expect(params.mcpServers).toHaveLength(1)
     expect(params.mcpServers[0]).toMatchObject({ type: 'http', name: 'maestrly' })
     expect(params.cwd).toMatch(/[\\/]work$/)
     expect(params.cwd).not.toBe(cwd)
-    const prompt = promptText(fake.requests('session/prompt').at(-1))
-    expect(prompt).toContain('<maestrly_instructions>')
-    expect(prompt).toContain('<maestrly_tools>')
-    expect(prompt).toContain('- maestrly_echo: Echo text back.')
+    const systemPrompt = systemPromptText(created)
+    expect(systemPrompt).toContain('<maestrly_instructions>')
+    expect(systemPrompt).toContain('<maestrly_tools>')
+    expect(systemPrompt).toContain('- maestrly_echo: Echo text back.')
     expect(getAntigravitySessionBinding(conversationId)).toMatchObject({
       sessionId: result.sessionId,
       modelValue: 'gemini-3.8-flash-high',
     })
   })
 
-  it('publishes its own occupancy estimate after each model call instead of the number the server reports', async () => {
-    // Runtime 1.4.0 can fold two model calls into one report, so the second number is not the window.
+  it('publishes measured occupancy from usage_update after each model call', async () => {
     const { events } = await turn('USAGE 18000:1048576 260000:1048576', { contextWindow: 200_000 })
     const samples = events.flatMap((event) => (event.kind === 'context-usage' ? [event.snapshot] : []))
     expect(samples).toHaveLength(2)
-    const used = samples.map((sample) => sample.usedTokens)
-    expect(used[0]).toBeGreaterThan(0)
-    expect(used[1]).toBeGreaterThanOrEqual(used[0])
-    expect(used).not.toContain(18_000)
-    expect(used[1]).toBeLessThan(260_000)
+    expect(samples.map((sample) => sample.usedTokens)).toEqual([18_000, 260_000])
     expect(samples.at(-1)).toMatchObject({
       modelContextWindow: 200_000,
-      quality: 'estimated',
+      quality: 'measured',
       model: { providerId: 'builtin_antigravity_subscription', modelId: 'gemini-3.8-flash' },
     })
     expect(kinds(events).lastIndexOf('context-usage')).toBeLessThan(kinds(events).lastIndexOf('finish'))
     const assistant = listChatMessages(conversationId).find((message) => message.role === 'assistant')
     expect(assistant?.contextSnapshot).toMatchObject({
-      usedTokens: samples.at(-1)!.usedTokens,
+      usedTokens: 260_000,
       modelContextWindow: 200_000,
-      quality: 'estimated',
+      quality: 'measured',
     })
-    // Occupancy is no bill: the turn still reports no token usage of its own.
+    // Without prompt result usage, the assistant keeps usage undefined.
     expect(assistant?.usage).toBeUndefined()
   })
 
   it('keeps the server window without a manual limit and publishes no occupancy the server did not send', async () => {
     const measured = await turn('USAGE 24310:1048576')
     expect(measured.events.find((event) => event.kind === 'context-usage')).toMatchObject({
-      snapshot: { modelContextWindow: 1_048_576, quality: 'estimated' },
+      snapshot: { usedTokens: 24_310, modelContextWindow: 1_048_576, quality: 'measured' },
     })
     const unmeasured = await turn('ECHO oi')
     expect(textOf(unmeasured.events)).toBe('oi')
     expect(kinds(unmeasured.events)).not.toContain('context-usage')
+  })
+
+  it('emits real token usage from the CLI 1.5 session/prompt result', async () => {
+    const { events } = await turn('PROMPTUSAGE')
+    expect(textOf(events)).toBe('billed answer')
+    const finish = events.find((event) => event.kind === 'finish')
+    expect(finish).toMatchObject({
+      kind: 'finish',
+      usage: {
+        usageVersion: 2,
+        input: 5582,
+        cachedInput: 962,
+        output: 390,
+      },
+    })
   })
 
   it('runs Maestrly tools through the host server with one tool call id', async () => {
@@ -370,7 +384,7 @@ describe('Antigravity chat runner', () => {
   it('keeps the session when the memory core changes and sends the new core once', async () => {
     setMemoryCore('---\n# Memory\nSynthetic pinned fact A.')
     await turn('ECHO one')
-    expect(promptText(fake.requests('session/prompt').at(-1))).toContain('Synthetic pinned fact A.')
+    expect(systemPromptText(sessionsWithTools().at(-1))).toContain('Synthetic pinned fact A.')
     setMemoryCore('---\n# Memory\nSynthetic pinned fact B.')
     await turn('ECHO two')
     expect(sessionsWithTools()).toHaveLength(1)
@@ -396,8 +410,8 @@ describe('Antigravity chat runner', () => {
       .requests('session/new')
       .filter((entry) => (entry.params as { mcpServers: unknown[] }).mcpServers.length)
     expect(sessions).toHaveLength(2)
+    expect(systemPromptText(sessions.at(-1))).toContain('maestrly_extra')
     const prompt = promptText(fake.requests('session/prompt').at(-1))
-    expect(prompt).toContain('maestrly_extra')
     expect(prompt).toContain('first answer')
     expect(resolutions().at(-1)).toMatchObject({
       outcome: 'new',
@@ -409,7 +423,7 @@ describe('Antigravity chat runner', () => {
     await expect
       .poll(() =>
         fake
-          .requests('session/delete')
+          .requests('session/close')
           .some((entry) => (entry.params as { sessionId: string }).sessionId === firstSession)
       )
       .toBe(true)
@@ -516,15 +530,15 @@ describe('Antigravity chat runner', () => {
   it('lists MCP tools without schemas once the catalog outgrows its budget and serves them on request', async () => {
     h.mcpTools = { echo, ...syntheticMcpTools(60, 'Generates media on the synthetic server. ') }
     const { events } = await turn('TOOL get_tool_schemas {"names":["maestrly_mcp_tool_0007"]}')
-    const prompt = promptText(fake.requests('session/prompt').at(-1))
-    expect(prompt).toContain('- maestrly_mcp_tool_0007: Generates media on the synthetic server.\n')
-    expect(prompt).not.toMatch(/- maestrly_mcp_tool_0007: .+\n {2}arguments:/)
-    expect(prompt).toMatch(/- maestrly_get_tool_schemas: .+\n {2}arguments:/)
+    const systemPrompt = systemPromptText(sessionsWithTools().at(-1))
+    expect(systemPrompt).toContain('- maestrly_mcp_tool_0007: Generates media on the synthetic server.\n')
+    expect(systemPrompt).not.toMatch(/- maestrly_mcp_tool_0007: .+\n {2}arguments:/)
+    expect(systemPrompt).toMatch(/- maestrly_get_tool_schemas: .+\n {2}arguments:/)
     // The tools the prompt asks the model to use unprompted keep their schemas; the other app tools are listed by name.
-    expect(prompt).toMatch(/- maestrly_memory_search: .+\n {2}arguments:/)
-    expect(prompt).toMatch(/- maestrly_memory_list: .+\n/)
-    expect(prompt).not.toMatch(/- maestrly_memory_list: .+\n {2}arguments:/)
-    expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThan(ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES)
+    expect(systemPrompt).toMatch(/- maestrly_memory_search: .+\n {2}arguments:/)
+    expect(systemPrompt).toMatch(/- maestrly_memory_list: .+\n/)
+    expect(systemPrompt).not.toMatch(/- maestrly_memory_list: .+\n {2}arguments:/)
+    expect(Buffer.byteLength(systemPrompt, 'utf8')).toBeLessThan(ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES)
     expect(textOf(events)).toMatch(/^tool-result:- maestrly_mcp_tool_0007: Generates media .+\n {2}arguments: \{/)
     // The lookup is the host's own: no tool card.
     expect(kinds(events)).not.toContain('tool-call')
@@ -676,7 +690,7 @@ describe('Antigravity chat runner', () => {
       }
     )
     const first = await turn('ECHO warm-up')
-    const catalog = promptText(fake.requests('session/prompt').at(-1))
+    const catalog = systemPromptText(sessionsWithTools().at(-1))
     const agent = /"agent":\{"type":"string","enum":\["([^"]+)"/.exec(catalog)?.[1]
     expect(agent).toBeTruthy()
     expect(first.events.at(-1)?.kind).toBe('finish')
@@ -698,7 +712,7 @@ describe('Antigravity chat runner', () => {
   it('deletes an ACP session and its files from the account home', async () => {
     const { result } = await turn('ECHO bye')
     const sessionId = result.sessionId as string
-    const meta = path.join(manager.root, '.gemini', 'antigravity-acp', 'conversations', `${sessionId}.meta`)
+    const meta = path.join(manager.root, '.gemini', 'antigravity-cli', 'conversations', `${sessionId}.meta`)
     expect(existsSync(meta)).toBe(true)
     await manager.deleteSession(sessionId)
     expect(existsSync(meta)).toBe(false)

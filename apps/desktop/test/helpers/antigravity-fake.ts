@@ -36,9 +36,12 @@ export function createFakeAntigravity(): FakeAntigravity {
       const manager = new AntigravitySubscriptionManager({
         accountId: null,
         userDataPath: () => userData,
-        resolveRuntime: async () => {
+        resolveRuntime: async (resolveOptions) => {
           fake.runtimeStarts++
-          return { command: process.execPath, args: [FAKE_ACP_AGENT], release() {} }
+          const args = resolveOptions?.agent
+            ? [FAKE_ACP_AGENT, 'acp', '--agent', resolveOptions.agent]
+            : [FAKE_ACP_AGENT, 'acp']
+          return { command: process.execPath, args, release() {} }
         },
         processEnv: (root) => ({ ...buildAntigravityProcessEnv(root), FAKE_ACP_LOG: logFile, ...fake.env }),
         ...options,

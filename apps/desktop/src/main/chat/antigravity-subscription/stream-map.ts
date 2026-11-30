@@ -1,6 +1,6 @@
 import type { ChatStreamEvent } from '../../../shared/chat'
 import { type AcpSessionUpdate, isAcpMessageChunk, isAcpToolCallUpdate } from '../acp/protocol'
-import { ANTIGRAVITY_HOST_MCP_SERVER_NAME } from './permissions'
+import { isMaestrlyHostMcpTool } from './permissions'
 
 /** The context occupancy reported by a `usage_update`, or null for any other update or a malformed one. */
 export function readAntigravityContextUsage(update: AcpSessionUpdate): { used: number; size?: number } | null {
@@ -88,10 +88,10 @@ export function createAntigravityStreamMapper(messageId: string): AntigravityStr
       return events
     }
     if (isAcpToolCallUpdate(update)) {
-      if (update._meta?.mcp?.server === ANTIGRAVITY_HOST_MCP_SERVER_NAME) return []
+      if (isMaestrlyHostMcpTool(update)) return []
       if (update.sessionUpdate === 'tool_call' && !nativeToolCalls.has(update.toolCallId)) {
         nativeToolCalls.add(update.toolCallId)
-        state.ignoredNativeTools.push(update.title ?? update.toolCallId)
+        state.ignoredNativeTools.push(update.title ?? update.name ?? update.toolCallId)
       }
       return []
     }

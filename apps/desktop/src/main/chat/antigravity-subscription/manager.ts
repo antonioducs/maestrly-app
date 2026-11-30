@@ -1,18 +1,17 @@
 /**
- * Per-account owner of Google's Antigravity ACP server process.
+ * Per-account owner of Google's Antigravity CLI (`antigravity acp --process-per-session`).
  *
- * Every account gets an isolated home (`HOME`/`GEMINI_HOME` under userData) with the OAuth token kept in a file, so
- * accounts never share credentials, conversations, or the user's own `~/.gemini`. One shared process serves all
- * chat sessions of an account; sign-in uses a dedicated process because `authenticate` blocks until the browser
- * flow finishes.
+ * Every account gets an isolated home (`HOME`/`GEMINI_HOME` under userData) with the OAuth token kept in a file
+ * (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`), so accounts never share credentials, conversations, or the user's own
+ * `~/.gemini`. Managed agent profiles under `.gemini/antigravity-cli/agents/` strip built-in tools for chat sessions
+ * (`maestrly-chat`) while preserving Maestrly's HTTP MCP tools, and expose only `generate_image` / `search_web` for
+ * short-lived helper processes (`maestrly-image`, `maestrly-search`).
  *
- * The server cannot close or delete a session (it implements neither `session/close` nor `session/delete`), and every
- * session keeps a `localharness` process alive until the server exits. The model catalog, the subscription tier,
- * and the `/usage` report therefore share one probe session per server process instead of opening one per request,
- * and a process that has opened {@link DEFAULT_MAX_SESSIONS_PER_PROCESS} sessions is replaced: new requests start a
- * fresh one while the old one exits once its last caller releases it. Busy bots never leave the process idle, so
- * without that the harnesses pile up until the machine swaps.
+ * Each session runs in its own worker process and is explicitly torn down with `session/close` when a disposable
+ * session ends or a live session is dropped. Account quota (`/usage`) is fetched directly through the CLI
+ * (`antigravity -p "/usage" --output-format json`) without opening an ACP session or consuming a model turn.
  */
+import { spawn } from 'node:child_process'
 import { mkdir, rm, chmod } from 'node:fs/promises'
 import path from 'node:path'
 import { app } from 'electron'
@@ -48,12 +47,14 @@ import {
 import type { AntigravityHostToolset } from './host-mcp'
 import { type AntigravityModelEntry, antigravityModelEntriesFromSession } from './models'
 import {
+  ANTIGRAVITY_CHAT_AGENT,
   antigravityAccountRoot,
   antigravityAccountsRoot,
   antigravityAcpHome,
   antigravityFingerprint,
   antigravityWorkDir,
   buildAntigravityProcessEnv,
+  ensureAntigravityAgentProfiles,
   isStrictlyInside,
   readAntigravityProjectId,
 } from './paths'
@@ -61,22 +62,26 @@ import { captureAntigravityBrowser } from './remote-login'
 import { decideAntigravityPermission } from './permissions'
 import { type AntigravityRuntimeCommand, resolveAntigravityRuntime } from './runtime'
 
-/** Every ACP session disables all built-in Antigravity tools; Maestrly's tools arrive over MCP. */
-export const ANTIGRAVITY_SESSION_META = Object.freeze({ agy: Object.freeze({ enabledTools: Object.freeze([]) }) })
+/** Base `_meta` for Antigravity ACP sessions; built-in tools are controlled via the managed `--agent` profile. */
+export const ANTIGRAVITY_SESSION_META: Readonly<Record<string, unknown>> = Object.freeze({})
+
+/** Builds `session/new` / `session/resume` `_meta` carrying Maestrly's system prompt append text. */
+export function antigravitySessionMeta(systemPromptAppend?: string): Record<string, unknown> {
+  if (!systemPromptAppend) return {}
+  return { antigravity: { systemPrompt: { append: systemPromptAppend } } }
+}
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DEFAULT_IDLE_CLOSE_MS = 10 * 60_000
-/** Each harness holds 40–100 MB; this bounds one server process to a few gigabytes. */
+/** Bounds concurrent live session workers on one front process before rotating to a fresh process. */
 const DEFAULT_MAX_SESSIONS_PER_PROCESS = 24
 /**
- * Catalog lifetime once its server process is gone, and for forced refreshes. While that process runs, a regular
- * request keeps its probe's catalog; each forced refresh costs another session process until the server exits.
+ * Catalog lifetime once its server process is gone, and for forced refreshes.
  */
 const MODEL_CACHE_MS = 10 * 60_000
 const USAGE_CACHE_MS = 60_000
-const USAGE_TIMEOUT_MS = 30_000
-/** The server advertises slash commands right after `session/new` answers. */
-const COMMANDS_WAIT_MS = 3_000
+const USAGE_TIMEOUT_MS = 20_000
+const SESSION_CLOSE_TIMEOUT_MS = 5_000
 /** Sessions whose advertised commands each connection remembers. */
 const COMMANDS_MEMORY = 64
 const CLIENT_INFO = { name: 'maestrly', version: app.getVersion?.() || '0.0.0' }
@@ -92,15 +97,26 @@ export interface AntigravityConnection {
   subscribe(sessionId: string, listener: (update: AcpSessionUpdate) => void): () => void
   /** Slash commands the server advertised for a session; empty when none arrived within `timeoutMs`. */
   availableCommands(sessionId: string, timeoutMs: number): Promise<readonly string[]>
-  /** `session/new`, counted toward this process's session budget. */
+  /** `session/new`, tracked against this process's live session budget. */
   newSession(params: unknown, options?: { signal?: AbortSignal }): Promise<AcpSessionSetupResult>
-  /** `session/resume`, which also starts a harness, counted like a new session. */
+  /** `session/resume`, tracked like a new session. */
   resumeSession(params: unknown, options?: { signal?: AbortSignal }): Promise<unknown>
+  /** `session/close`, tearing down the session's worker process immediately. */
+  closeSession(sessionId: string): Promise<void>
   /**
    * Ends this caller's use of the process. A replaced process exits once every caller released it, so callers must
    * release in `finally`; an unreleased handle only delays that exit until the idle close or shutdown.
    */
   release(): void
+}
+
+/** Short-lived ACP process running a dedicated managed agent profile (e.g. `maestrly-image`, `maestrly-search`). */
+export interface AntigravityAgentConnection {
+  readonly client: AcpClient
+  subscribe(sessionId: string, listener: (update: AcpSessionUpdate) => void): () => void
+  newSession(params: unknown, options?: { signal?: AbortSignal }): Promise<AcpSessionSetupResult>
+  closeSession(sessionId: string): Promise<void>
+  close(): Promise<void>
 }
 
 interface AntigravityProbe {
@@ -122,7 +138,7 @@ export interface AntigravityLiveSession {
 export interface AntigravityManagerOptions {
   accountId: string | null
   userDataPath?: () => string
-  resolveRuntime?: () => Promise<AntigravityRuntimeCommand>
+  resolveRuntime?: (options?: { readonly agent?: string }) => Promise<AntigravityRuntimeCommand>
   processEnv?: (root: string) => NodeJS.ProcessEnv
   idleCloseMs?: number
   maxSessionsPerProcess?: number
@@ -189,7 +205,7 @@ export class AntigravitySubscriptionManager {
   readonly accountId: string | null
   readonly root: string
   private readonly userData: string
-  private readonly resolveRuntime: () => Promise<AntigravityRuntimeCommand>
+  private readonly resolveRuntime: (options?: { readonly agent?: string }) => Promise<AntigravityRuntimeCommand>
   private readonly processEnv: (root: string) => NodeJS.ProcessEnv
   private readonly idleCloseMs: number
   private readonly maxSessionsPerProcess: number
@@ -312,12 +328,13 @@ export class AntigravitySubscriptionManager {
     let client: AcpClient | null = null
     let browser: Awaited<ReturnType<typeof captureAntigravityBrowser>> | null = null
     try {
-      runtime = await this.resolveRuntime()
+      runtime = await this.resolveRuntime({ agent: ANTIGRAVITY_CHAT_AGENT })
       await ensurePrivateDirectory(this.root)
       await ensurePrivateDirectory(this.workDir)
+      await ensureAntigravityAgentProfiles(this.root)
       controller.signal.throwIfAborted()
-      if (onBrowserUrl) browser = await captureAntigravityBrowser(onBrowserUrl)
       const options = this.startOptions(runtime)
+      if (onBrowserUrl) browser = await captureAntigravityBrowser(onBrowserUrl, options.env)
       client = (await AcpClient.start({ ...options, env: { ...options.env, ...browser?.env } }, controller.signal))
         .client
       const authenticated = await client.request<{ _meta?: unknown } | null>(
@@ -372,6 +389,68 @@ export class AntigravitySubscriptionManager {
     this.usage = null
     this.epoch++
     this.emitAuthChanged()
+  }
+
+  /**
+   * Opens a short-lived ACP process with a dedicated managed agent profile (such as `maestrly-image` or
+   * `maestrly-search`) so built-in helper tools are isolated from the shared chat process.
+   */
+  async openAgentConnection(agent: string, signal?: AbortSignal): Promise<AntigravityAgentConnection> {
+    this.runtimeUses++
+    signal?.throwIfAborted()
+    if (this.disposed) throw new Error('Google AI is shutting down.')
+    if (!this.currentProjectId() || this.authenticationRequired) throw new AntigravityAuthRequiredError()
+    const runtime = await this.resolveRuntime({ agent })
+    let client: AcpClient
+    try {
+      await ensurePrivateDirectory(this.workDir)
+      await ensureAntigravityAgentProfiles(this.root)
+      client = (await AcpClient.start(this.startOptions(runtime), signal)).client
+    } catch (error) {
+      runtime.release()
+      throw error
+    }
+    const subscribers = new Map<string, Set<(update: AcpSessionUpdate) => void>>()
+    client.onNotification((method, params) => {
+      if (method !== 'session/update') return
+      const notification = params as AcpSessionNotification | null
+      if (!notification?.update) return
+      for (const listener of subscribers.get(notification.sessionId) ?? []) listener(notification.update)
+    })
+    client.setRequestHandler('session/request_permission', async (params) => this.decidePermission(params))
+    let closed = false
+    return {
+      client,
+      newSession: (params, options) => client.request<AcpSessionSetupResult>('session/new', params, options),
+      closeSession: async (sessionId) => {
+        if (!client.alive) return
+        await client
+          .request('session/close', { sessionId }, { timeoutMs: SESSION_CLOSE_TIMEOUT_MS })
+          .catch(() => undefined)
+      },
+      subscribe(sessionId, listener) {
+        let listeners = subscribers.get(sessionId)
+        if (!listeners) {
+          listeners = new Set()
+          subscribers.set(sessionId, listeners)
+        }
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+          if (listeners.size === 0 && subscribers.get(sessionId) === listeners) subscribers.delete(sessionId)
+        }
+      },
+      async close() {
+        if (closed) return
+        closed = true
+        subscribers.clear()
+        try {
+          await client.close().catch(() => undefined)
+        } finally {
+          runtime.release()
+        }
+      },
+    }
   }
 
   /** Shared ACP connection, started on demand and replaced (with a new generation) when the process died. */
@@ -528,16 +607,14 @@ export class AntigravitySubscriptionManager {
         epoch,
         entries: antigravityModelEntriesFromSession(session),
       }
+      if (probe.sessionId) {
+        await connection.closeSession(probe.sessionId)
+        void this.removeSessionFiles(probe.sessionId)
+      }
       if (epoch !== this.epoch) return probe
       this.models = { at: this.now(), epoch, generation: connection.generation, entries: probe.entries }
       this.recordTier(session._meta)
-      if (probe.sessionId) {
-        const previous = this.probe
-        this.probe = probe
-        if (previous?.sessionId && previous.generation === connection.generation) {
-          this.removeSessionFilesAfterExit(connection.client, previous.sessionId)
-        }
-      }
+      this.probe = probe
       return probe
     })().finally(() => {
       if (this.probing?.promise === promise) this.probing = null
@@ -548,38 +625,126 @@ export class AntigravitySubscriptionManager {
 
   private async fetchUsage(epoch: number): Promise<ChatSubscriptionUsageWindow[] | null> {
     const release = this.retain()
-    let unsubscribe: (() => void) | null = null
-    let connection: AntigravityConnection | null = null
+    let runtime: AntigravityRuntimeCommand | null = null
     const remember = (windows: ChatSubscriptionUsageWindow[] | null) => {
       if (epoch === this.epoch) this.usage = { at: this.now(), epoch, windows }
       return windows
     }
     try {
-      connection = await this.connection()
-      const { sessionId } = await this.openProbe(connection, true)
-      if (!sessionId) return remember(null)
-      const commands = await connection.availableCommands(sessionId, COMMANDS_WAIT_MS)
-      if (!commands.includes(ANTIGRAVITY_USAGE_COMMAND)) return remember(null)
-      let report = ''
-      unsubscribe = connection.subscribe(sessionId, (update) => {
-        if (update.sessionUpdate !== 'agent_message_chunk') return
-        const content = (update as { content?: { type?: string; text?: unknown } }).content
-        if (content?.type === 'text' && typeof content.text === 'string') report += content.text
-      })
-      await connection.client.request(
-        'session/prompt',
-        { sessionId, prompt: [{ type: 'text', text: `/${ANTIGRAVITY_USAGE_COMMAND}` }] },
-        { timeoutMs: USAGE_TIMEOUT_MS }
-      )
+      if (this.disposed) throw new Error('Google AI is shutting down.')
+      if (!this.currentProjectId() || this.authenticationRequired) throw new AntigravityAuthRequiredError()
+      runtime = await this.resolveRuntime({ agent: ANTIGRAVITY_CHAT_AGENT })
+      await ensurePrivateDirectory(this.workDir)
+      const acpIndex = runtime.args.indexOf('acp')
+      const prefix = acpIndex >= 0 ? runtime.args.slice(0, acpIndex) : runtime.args
+      const usageArgs = [...prefix, '-p', `/${ANTIGRAVITY_USAGE_COMMAND}`, '--output-format', 'json']
+      const stdout = await this.runUsageCli(runtime.command, usageArgs)
+      const report = this.extractUsageReport(stdout)
+      if (report === null) return remember(null)
       const parsed = parseAntigravityUsageReport(report)
       if (parsed.error) throw new Error(parsed.error)
       return remember(parsed.windows)
     } catch (error) {
       throw this.translateError(error)
     } finally {
-      unsubscribe?.()
-      connection?.release()
+      runtime?.release()
       release()
+    }
+  }
+
+  private runUsageCli(command: string, args: readonly string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(command, args, {
+        cwd: this.workDir,
+        env: this.processEnv(this.root),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+      let stdout = ''
+      let stderr = ''
+      let settled = false
+      const finish = (err: Error | null, output?: string) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (err) reject(err)
+        else resolve(output ?? '')
+      }
+      const killChild = () => {
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          // Process already exited.
+        }
+      }
+      const checkAuthPrompt = (chunk: string) => {
+        if (/authentication required|please visit the url to log in/i.test(chunk)) {
+          killChild()
+          this.markAuthenticationRequired()
+          finish(new AntigravityAuthRequiredError())
+        }
+      }
+      const timer = setTimeout(() => {
+        killChild()
+        finish(new Error('Google AI quota request timed out.'))
+      }, USAGE_TIMEOUT_MS)
+      timer.unref?.()
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8')
+        stdout += text
+        checkAuthPrompt(text)
+      })
+      child.stderr?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8')
+        stderr += text
+        checkAuthPrompt(text)
+      })
+      child.once('error', (error) => finish(error))
+      child.once('close', (code) => {
+        if (settled) return
+        if (code !== 0 && !stdout.trim()) {
+          if (/authentication|unauthorized|unauthenticated/i.test(stderr)) {
+            this.markAuthenticationRequired()
+            finish(new AntigravityAuthRequiredError())
+            return
+          }
+          finish(new Error(stderr.trim() || `Google Antigravity CLI exited with code ${code ?? 'unknown'}.`))
+          return
+        }
+        finish(null, stdout)
+      })
+    })
+  }
+
+  private extractUsageReport(stdout: string): string | null {
+    const trimmed = stdout.trim()
+    if (!trimmed) return null
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    const candidate = [...lines].reverse().find((line) => line.startsWith('{') && line.endsWith('}')) ?? trimmed
+    try {
+      const parsed = JSON.parse(candidate) as {
+        status?: unknown
+        response?: unknown
+        error?: unknown
+      } | null
+      if (!parsed || typeof parsed !== 'object') return null
+      if (parsed.status === 'ERROR' || (typeof parsed.error === 'string' && parsed.error.trim())) {
+        const msg = typeof parsed.error === 'string' ? parsed.error.trim() : 'Unable to read Google AI quota.'
+        if (/authentication|unauthorized|unauthenticated/i.test(msg)) {
+          this.markAuthenticationRequired()
+          throw new AntigravityAuthRequiredError()
+        }
+        throw new Error(msg)
+      }
+      return typeof parsed.response === 'string' && parsed.response.trim() ? parsed.response : null
+    } catch (error) {
+      if (error instanceof AntigravityAuthRequiredError) throw error
+      if (error instanceof Error && !/JSON/i.test(error.message)) throw error
+      // Plain TSV or Markdown fallback if the CLI emitted raw text.
+      return trimmed
     }
   }
 
@@ -614,6 +779,9 @@ export class AntigravitySubscriptionManager {
     if (!live) return undefined
     this.liveSessions.delete(conversationId)
     live.toolset.dispose()
+    if (this.conn?.client.alive && this.conn.generation === live.generation) {
+      void this.conn.handle.closeSession(live.sessionId)
+    }
     this.scheduleIdleClose()
     return live
   }
@@ -640,21 +808,17 @@ export class AntigravitySubscriptionManager {
   }
 
   /**
-   * Deletes one ACP session: through the running server when possible, then its files in this account's
-   * GEMINI_HOME (the server keeps them even for sessions it no longer has in memory).
+   * Closes one ACP session's worker via `session/close` when possible, then removes its persisted files in this
+   * account's Antigravity CLI home.
    */
   async deleteSession(sessionId: string): Promise<void> {
     if (this.conn?.client.alive) {
-      await this.conn.client.request('session/delete', { sessionId }, { timeoutMs: 10_000 }).catch(() => undefined)
+      await this.conn.handle.closeSession(sessionId)
     }
     await this.removeSessionFiles(sessionId)
   }
 
-  private removeSessionFilesAfterExit(client: AcpClient, sessionId: string): void {
-    void client.exited.then(() => this.removeSessionFiles(sessionId))
-  }
-
-  private async removeSessionFiles(sessionId: string): Promise<void> {
+  async removeSessionFiles(sessionId: string): Promise<void> {
     if (!SESSION_ID_PATTERN.test(sessionId)) return
     const acpHome = antigravityAcpHome(this.root)
     const conversations = path.join(acpHome, 'conversations')
@@ -719,10 +883,11 @@ export class AntigravitySubscriptionManager {
 
   private async openConnection(): Promise<ConnectionState> {
     if (this.conn) this.discardConnection(this.conn)
-    const runtime = await this.resolveRuntime()
+    const runtime = await this.resolveRuntime({ agent: ANTIGRAVITY_CHAT_AGENT })
     let client: AcpClient
     try {
       await ensurePrivateDirectory(this.workDir)
+      await ensureAntigravityAgentProfiles(this.root)
       client = (await AcpClient.start(this.startOptions(runtime))).client
     } catch (error) {
       runtime.release()
@@ -754,6 +919,16 @@ export class AntigravitySubscriptionManager {
       resumeSession: (params, options) => {
         this.noteSessionOpened(state)
         return client.request('session/resume', params, options)
+      },
+      closeSession: async (sessionId) => {
+        if (!client.alive) return
+        try {
+          await client.request('session/close', { sessionId }, { timeoutMs: SESSION_CLOSE_TIMEOUT_MS })
+        } catch {
+          // Session may already be closed or the process exited.
+        } finally {
+          state.sessions = Math.max(0, state.sessions - 1)
+        }
       },
       subscribe(sessionId, listener) {
         let listeners = subscribers.get(sessionId)
@@ -816,7 +991,6 @@ export class AntigravitySubscriptionManager {
     const probe = this.probe
     if (probe?.generation === state.generation) {
       this.probe = null
-      if (probe.sessionId) this.removeSessionFilesAfterExit(state.client, probe.sessionId)
     }
     state.subscribers.clear()
     state.commands.clear()
