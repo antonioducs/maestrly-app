@@ -14,6 +14,7 @@ export const ANTIGRAVITY_USAGE_COMMAND = 'usage'
 
 const ACCOUNT_INFO_FILE = 'maestrly-account.json'
 const WEEK_MINS = 7 * 24 * 60
+const FIVE_HOUR_MINS = 5 * 60
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -77,9 +78,35 @@ function safeId(value: string): string {
   )
 }
 
+function pushQuotaWindow(
+  windows: ChatSubscriptionUsageWindow[],
+  seen: Set<string>,
+  group: string,
+  rawBucketName: string,
+  remaining: number,
+  rawReset: string | undefined
+): void {
+  if (!Number.isFinite(remaining)) return
+  const bucketName = rawBucketName.replace(/\s+remaining$/i, '').trim()
+  const weekly = /\bweekly\b/i.test(bucketName)
+  const fiveHour = /\b(?:five\s+hour|5\s*-?\s*hour|5h)\b/i.test(bucketName)
+  const id = safeId(`${group}-${bucketName}`)
+  if (seen.has(id)) return
+  seen.add(id)
+  windows.push({
+    id,
+    kind: weekly ? 'weekly-model' : 'other',
+    usedPercent: Math.min(100, Math.max(0, 100 - remaining)),
+    resetsAt: resetTimestamp(rawReset),
+    durationMins: weekly ? WEEK_MINS : fiveHour ? FIVE_HOUR_MINS : null,
+    label: weekly ? group || bucketName : [group, bucketName].filter(Boolean).join(' · '),
+  })
+}
+
 /**
- * Quota windows from the Markdown report of `/usage`: a `### Quota Limits` section listing model groups
- * (`- **Gemini Models**`) and their buckets (`  - **Weekly Limit Remaining:** 91% remaining (resets ...)`).
+ * Quota windows from `/usage`: supports both the Antigravity CLI's TSV table
+ * (`Gemini Models\tWeekly Limit Remaining\t72%\t2026-12-03T12:38:53Z`) and the legacy Markdown report
+ * (`### Quota Limits` / `- **Gemini Models**` / `  - **Weekly Limit Remaining:** 91% remaining (resets ...)`).
  * Buckets reported as absolute units, disabled, or in an unknown shape are skipped. `error` carries the reason
  * the server gave when it could not read the quota.
  */
@@ -93,6 +120,17 @@ export function parseAntigravityUsageReport(report: string): {
   let inLimits = false
   let group = ''
   for (const line of report.split(/\r?\n/)) {
+    // Antigravity CLI `/usage` TSV rows: "<group>\t<bucket>\t<remaining>%\t<ISO reset>"
+    if (line.includes('\t')) {
+      const cols = line.split('\t')
+      if (cols.length >= 3) {
+        const pct = /^(\d+(?:\.\d+)?)%$/.exec(cols[2].trim())
+        if (pct) {
+          pushQuotaWindow(windows, seen, cols[0].trim(), cols[1].trim(), Number(pct[1]), cols[3])
+          continue
+        }
+      }
+    }
     if (/^#{1,6}\s/.test(line)) {
       inLimits = /^#{1,6}\s+quota limits\s*$/i.test(line)
       group = ''
@@ -111,21 +149,7 @@ export function parseAntigravityUsageReport(report: string): {
     }
     const bucket = /^\s+- \*\*(.+?):\*\*\s+(\d+(?:\.\d+)?)% remaining(?:\s+\(resets (.+)\))?\s*$/i.exec(line)
     if (!bucket) continue
-    const remaining = Number(bucket[2])
-    if (!Number.isFinite(remaining)) continue
-    const bucketName = bucket[1].replace(/\s+remaining$/i, '').trim()
-    const weekly = /\bweekly\b/i.test(bucketName)
-    const id = safeId(`${group}-${bucketName}`)
-    if (seen.has(id)) continue
-    seen.add(id)
-    windows.push({
-      id,
-      kind: weekly ? 'weekly-model' : 'other',
-      usedPercent: Math.min(100, Math.max(0, 100 - remaining)),
-      resetsAt: resetTimestamp(bucket[3]),
-      durationMins: weekly ? WEEK_MINS : null,
-      label: weekly ? group || bucketName : [group, bucketName].filter(Boolean).join(' · '),
-    })
+    pushQuotaWindow(windows, seen, group, bucket[1], Number(bucket[2]), bucket[3])
   }
   return { windows, error: windows.length ? null : error }
 }

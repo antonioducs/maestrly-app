@@ -26,7 +26,7 @@ describe('AntigravitySubscriptionManager', () => {
     expect(fake.runtimeStarts).toBe(0)
   })
 
-  it('signs in through a dedicated process and exposes a project fingerprint', async () => {
+  it('signs in through a dedicated process and exposes an account fingerprint', async () => {
     const manager = fake.manager()
     const events: string[] = []
     manager.onAuthChanged(() => events.push(manager.getStatus().state))
@@ -34,12 +34,12 @@ describe('AntigravitySubscriptionManager', () => {
     expect(result).toEqual({ ok: true, status: { state: 'signed-in', authenticated: true } })
     expect(result).not.toHaveProperty('authUrl')
     expect(manager.getStatus()).toEqual({ state: 'signed-in', authenticated: true })
-    expect(manager.getAccountIdentity()).toMatchObject({ fingerprint: expect.stringMatching(/^project:/), epoch: 1 })
+    expect(manager.getAccountIdentity()).toMatchObject({ fingerprint: expect.stringMatching(/^account:/), epoch: 1 })
     expect(events).toEqual(['signing-in', 'signed-in'])
     expect(fake.requests('authenticate')).toEqual([expect.objectContaining({ params: { methodId: 'oauth-personal' } })])
   })
 
-  it('lists grouped models from one probe session with all built-in tools disabled', async () => {
+  it('lists grouped models from one probe session and closes it right away', async () => {
     const manager = fake.manager()
     await manager.login()
     const models = await manager.listModels()
@@ -50,8 +50,9 @@ describe('AntigravitySubscriptionManager', () => {
       'gemini-3.1-pro',
     ])
     const created = fake.requests('session/new')[0]?.params as { cwd: string } | undefined
-    expect(created).toMatchObject({ mcpServers: [], _meta: { agy: { enabledTools: [] } } })
+    expect(created).toMatchObject({ mcpServers: [] })
     expect(created?.cwd).toMatch(/[\\/]work$/)
+    await expect.poll(() => fake.requests('session/close').length).toBe(1)
     await manager.listModels()
     await manager.listModels(true)
     expect(fake.requests('session/new')).toHaveLength(1)
@@ -82,16 +83,15 @@ describe('AntigravitySubscriptionManager', () => {
     expect(fake.requests('session/new')).toHaveLength(2)
   })
 
-  it('answers from the catalog without restarting a closed process, then removes the probe files', async () => {
+  it('answers from the catalog without restarting a closed process, and removes the probe files', async () => {
     let now = 1_000_000
     const manager = fake.manager({ now: () => now })
     await manager.login()
     const signInStarts = fake.runtimeStarts
     await manager.listModels()
-    const conversations = path.join(manager.root, '.gemini', 'antigravity-acp', 'conversations')
-    expect(readdirSync(conversations).filter((name) => name.endsWith('.meta'))).toHaveLength(1)
-    await manager.closeSessions()
+    const conversations = path.join(manager.root, '.gemini', 'antigravity-cli', 'conversations')
     await expect.poll(() => readdirSync(conversations).filter((name) => name.endsWith('.meta'))).toHaveLength(0)
+    await manager.closeSessions()
     await manager.listModels()
     expect(fake.runtimeStarts - signInStarts).toBe(1)
     now += 11 * 60_000
@@ -124,12 +124,11 @@ describe('AntigravitySubscriptionManager', () => {
     expect(events).toEqual(['Google AI Ultra'])
   })
 
-  it('reads quota windows through /usage on the probe session', async () => {
+  it('reads quota windows through the Antigravity CLI /usage command', async () => {
     fake.env.FAKE_ACP_USAGE = '1'
     let now = 1_000_000
     const manager = fake.manager({ now: () => now })
     await manager.login()
-    await manager.listModels()
     const [windows, again] = await Promise.all([manager.readUsage(), manager.readUsage()])
     expect(windows).toEqual([
       {
@@ -150,25 +149,26 @@ describe('AntigravitySubscriptionManager', () => {
       },
     ])
     expect(again).toBe(windows)
-    const prompts = fake.requests('session/prompt')
-    expect(prompts).toHaveLength(1)
-    const probe = fake.requests('session/new')
-    expect(probe).toHaveLength(1)
-    expect(prompts[0]?.params).toMatchObject({ prompt: [{ type: 'text', text: '/usage' }] })
+    const cliCalls = fake.requests('cli/prompt')
+    expect(cliCalls).toHaveLength(1)
+    expect(cliCalls[0]).toMatchObject({
+      prompt: '/usage',
+      argv: expect.arrayContaining(['-p', '/usage', '--output-format', 'json']),
+    })
+    expect(fake.requests('session/prompt')).toHaveLength(0)
     await manager.readUsage()
     now += 2 * 60_000
     await manager.readUsage()
     await manager.readUsage(true)
-    expect(fake.requests('session/prompt')).toHaveLength(3)
-    expect(fake.requests('session/new')).toHaveLength(1)
+    expect(fake.requests('cli/prompt')).toHaveLength(3)
   })
 
-  it('never sends /usage to a runtime that does not advertise it', async () => {
+  it('returns null when the CLI /usage report is empty', async () => {
     const manager = fake.manager()
     await manager.login()
     await expect(manager.readUsage()).resolves.toBeNull()
+    expect(fake.requests('cli/prompt')).toHaveLength(1)
     expect(fake.requests('session/prompt')).toHaveLength(0)
-    expect(fake.requests('session/new')).toHaveLength(1)
   })
 
   it('cancels a pending sign-in and kills its process', async () => {
@@ -261,7 +261,9 @@ it.skipIf(process.platform === 'win32')(
     const controller = new AbortController()
     const pending = manager.login(controller.signal, (url) => urls.push(url))
     await expect.poll(() => urls.length).toBe(1)
-    expect(urls[0]).toBe('https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2F')
+    expect(urls[0]).toBe(
+      'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2Fauth%2Fcallback'
+    )
     expect(fake.requests('authenticate')[0]).toMatchObject({ params: { methodId: 'oauth-personal' } })
     controller.abort()
     await expect(pending).resolves.toMatchObject({ ok: false, error: 'Google sign-in was cancelled.' })

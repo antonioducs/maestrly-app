@@ -244,12 +244,20 @@ export function antigravityMemoryRefreshText(memoryCore: string): string {
 export const ANTIGRAVITY_MESSAGE_ANCHOR =
   "Based on the instructions and context above, reply to the user's message below."
 
+/** Builds the text appended to Antigravity's system prompt via `_meta.antigravity.systemPrompt.append`. */
+export function buildAntigravitySystemPrompt(instructions: string, toolCatalog?: string): string {
+  return [
+    instructions.trim() ? `<maestrly_instructions>\n${instructions}\n</maestrly_instructions>` : '',
+    toolCatalog?.trim() ? toolCatalog : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 /**
- * Prompt blocks for one turn. A new session carries Maestrly's instructions, the tool catalog, (when the
- * conversation already has history) a transcript seed, and the current environment, then a short bridge to the
- * user's message; resumed sessions get the reminder and the environment before the message. Gemini follows long
- * prompts best with the context first and the request last. Attached images are native `image` blocks unless the
- * model cannot see images.
+ * Prompt blocks for one turn. When `systemPromptAttached` is true, Maestrly's instructions and tool catalog are
+ * already delivered through `_meta.antigravity.systemPrompt.append` on `session/new`/`session/resume` and stay out
+ * of the 192 KB user-prompt budget; otherwise they travel in the first user prompt of the session.
  */
 export function buildAntigravityPromptBlocks(args: {
   conversationId: string
@@ -260,6 +268,8 @@ export function buildAntigravityPromptBlocks(args: {
   seedTranscript: string
   /** The seed lost tool outputs or older turns; adds the note pointing to the history tools. */
   seedCondensed?: boolean
+  /** True when `instructions` and `toolCatalog` were sent via `_meta.antigravity.systemPrompt.append`. */
+  systemPromptAttached?: boolean
   dropImages: boolean
   environment?: string
   turnReminder?: string
@@ -268,7 +278,7 @@ export function buildAntigravityPromptBlocks(args: {
 }): AcpContentBlock[] {
   const textParts: string[] = []
   const images: AcpContentBlock[] = []
-  if (args.newSession) {
+  if (args.newSession && !args.systemPromptAttached) {
     textParts.push(`<maestrly_instructions>\n${args.instructions}\n</maestrly_instructions>`)
     if (args.toolCatalog) textParts.push(args.toolCatalog)
   }

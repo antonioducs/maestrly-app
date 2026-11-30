@@ -128,4 +128,22 @@ describe('Antigravity model catalog', () => {
       reasoningEfforts: [],
     })
   })
+
+  it('supports xhigh effort variants and keeps high as default when available', () => {
+    const parsed = parseAntigravityModelOptions([
+      { value: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+      { value: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+      { value: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+    ])
+    expect(parsed).toEqual([
+      {
+        id: 'gemini-4-neon',
+        displayName: 'Gemini 4 Neon',
+        efforts: { xhigh: 'gemini-4-neon-xhigh', high: 'gemini-4-neon-high', low: 'gemini-4-neon-low' },
+        defaultEffort: 'high',
+      },
+    ])
+    expect(antigravityModelMeta(parsed[0]).reasoningEfforts).toEqual(['low', 'high', 'xhigh'])
+    expect(resolveAntigravityModelValue(parsed, 'gemini-4-neon', 'xhigh')).toBe('gemini-4-neon-xhigh')
+  })
 })

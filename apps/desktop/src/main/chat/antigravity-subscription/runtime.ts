@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { acquireRuntimeAssetLease, readyRuntimeAsset } from '../../runtime-assets/app-service'
 import { hostRuntimeTarget, RUNTIME_ASSET_REGISTRY } from '../../runtime-assets/registry'
-import { antigravityLaunchArgs, antigravityServerExecutable } from './paths'
+import { ANTIGRAVITY_CHAT_AGENT, antigravityLaunchArgs, antigravityServerExecutable } from './paths'
 
 export const ANTIGRAVITY_RUNTIME_ASSET_ID = 'antigravity-acp-runtime' as const
 /** Development override: a directory holding an extracted Antigravity ACP server. */
@@ -33,12 +33,15 @@ export async function selectedAntigravityRuntimePath(): Promise<string> {
  * Resolves the ACP server executable. There is no bundled or PATH fallback: outside the development override, only
  * the verified managed runtime asset runs, leased for the lifetime of the process.
  */
-export async function resolveAntigravityRuntime(): Promise<AntigravityRuntimeCommand> {
+export async function resolveAntigravityRuntime(
+  options: { readonly agent?: string } = {}
+): Promise<AntigravityRuntimeCommand> {
+  const agent = options.agent ?? ANTIGRAVITY_CHAT_AGENT
   const override = antigravityRuntimeOverrideDir()
   if (override) {
     return {
       command: path.join(override, antigravityServerExecutable()),
-      args: antigravityLaunchArgs(),
+      args: antigravityLaunchArgs(agent),
       source: 'override',
       release() {},
     }
@@ -48,7 +51,7 @@ export async function resolveAntigravityRuntime(): Promise<AntigravityRuntimeCom
   const target = RUNTIME_ASSET_REGISTRY[ANTIGRAVITY_RUNTIME_ASSET_ID].targets[hostRuntimeTarget()]
   return {
     command: path.join(lease.path, target?.executablePath ?? antigravityServerExecutable()),
-    args: antigravityLaunchArgs(),
+    args: antigravityLaunchArgs(agent),
     version: asset.version,
     source: 'managed',
     release: () => lease.release(),

@@ -34,6 +34,7 @@ import { AcpRpcError } from '../acp/client'
 import {
   ACP_RESOURCE_NOT_FOUND_CODE,
   type AcpPromptResult,
+  type AcpPromptUsage,
   type AcpSessionUpdate,
   isAcpMessageChunk,
 } from '../acp/protocol'
@@ -85,7 +86,7 @@ import {
 } from './errors'
 import { type AntigravityHostToolset, registerAntigravityHostToolset } from './host-mcp'
 import {
-  ANTIGRAVITY_SESSION_META,
+  antigravitySessionMeta,
   type AntigravityAccountIdentity,
   type AntigravityLiveSession,
   type AntigravitySubscriptionManager,
@@ -101,6 +102,7 @@ import {
   buildAntigravityInstructions,
   buildAntigravityPromptBlocks,
   buildAntigravitySeedTranscript,
+  buildAntigravitySystemPrompt,
   estimateAntigravityContextTokens,
   pruneAntigravitySeedHistory,
 } from './session'
@@ -241,6 +243,10 @@ function toolNamesDiff(conversationId: string, toolset: AntigravityHostToolset):
   }
 }
 
+function nonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
 function subagentOnlyUsage(subagents: ReadonlyMap<string, ChatSubagentUsage>): ChatUsage | undefined {
   if (!subagents.size) return undefined
   const usages = [...subagents.values()].sort((a, b) =>
@@ -258,6 +264,39 @@ function subagentOnlyUsage(subagents: ReadonlyMap<string, ChatSubagentUsage>): C
     ...(subCachedInput ? { subCachedInput } : {}),
     ...(subCacheCreate ? { subCacheCreate } : {}),
     subagentUsage: usages,
+  }
+}
+
+function buildAntigravityTurnUsage(
+  promptUsage: AcpPromptUsage | undefined,
+  subagents: ReadonlyMap<string, ChatSubagentUsage>,
+  contextInput: number,
+  modelContextWindow: number
+): ChatUsage | undefined {
+  const input = nonNegativeInt(promptUsage?.inputTokens)
+  const output = nonNegativeInt(promptUsage?.outputTokens)
+  const cachedInput = nonNegativeInt(promptUsage?.cachedReadTokens)
+  const cacheCreate = nonNegativeInt(promptUsage?.cachedWriteTokens)
+  const hasMainUsage = input > 0 || output > 0 || cachedInput > 0 || cacheCreate > 0
+  if (!hasMainUsage) return subagentOnlyUsage(subagents)
+  const sub = subagentOnlyUsage(subagents)
+  return {
+    usageVersion: 2,
+    input,
+    output,
+    ...(contextInput > 0 ? { contextInput } : {}),
+    ...(modelContextWindow > 0 ? { modelContextWindow } : {}),
+    ...(cachedInput > 0 ? { cachedInput } : {}),
+    ...(cacheCreate > 0 ? { cacheCreate } : {}),
+    ...(sub
+      ? {
+          subInput: sub.subInput,
+          subOutput: sub.subOutput,
+          ...(sub.subCachedInput ? { subCachedInput: sub.subCachedInput } : {}),
+          ...(sub.subCacheCreate ? { subCacheCreate: sub.subCacheCreate } : {}),
+          subagentUsage: sub.subagentUsage,
+        }
+      : {}),
   }
 }
 
@@ -674,13 +713,14 @@ export async function runAntigravitySubscriptionChat(
     } else if (live) {
       args.manager.dropLiveSession(args.conversationId)
     }
+    const sessionMeta = antigravitySessionMeta(buildAntigravitySystemPrompt(instructions, turnToolset.catalog))
     if (!current && compatible) {
       try {
         await connection.resumeSession({
           sessionId: binding.sessionId,
           cwd: workDir,
           mcpServers: [turnToolset.mcpServer],
-          _meta: ANTIGRAVITY_SESSION_META,
+          _meta: sessionMeta,
         })
         current = {
           sessionId: binding.sessionId,
@@ -717,7 +757,7 @@ export async function runAntigravitySubscriptionChat(
       const created = await connection.newSession({
         cwd: workDir,
         mcpServers: [turnToolset.mcpServer],
-        _meta: ANTIGRAVITY_SESSION_META,
+        _meta: sessionMeta,
       })
       if (!created.sessionId) throw new Error('Google Antigravity did not create a session.')
       sessionCreated = true
@@ -769,6 +809,7 @@ export async function runAntigravitySubscriptionChat(
         newSession,
         instructions,
         toolCatalog: activeToolset.catalog,
+        systemPromptAttached: true,
         seedTranscript:
           newSession && withSeed
             ? buildAntigravitySeedTranscript(pruned?.history ?? history, compactedSeed ? messages[0] : undefined)
@@ -827,25 +868,35 @@ export async function runAntigravitySubscriptionChat(
         catalogBytes: Buffer.byteLength(activeToolset.catalog, 'utf8'),
       })
     }
+    if (newSession) {
+      const setupBytes = Buffer.byteLength(buildAntigravitySystemPrompt(instructions, activeToolset.catalog), 'utf8')
+      if (setupBytes > ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES) {
+        chatDiag({
+          kind: 'antigravity-prompt-too-large',
+          conv: args.conversationId,
+          bytes: setupBytes,
+          fixedBytes: setupBytes,
+          setupBytes,
+          cause: 'setup',
+        })
+        throw new AntigravityPromptTooLargeError(setupBytes, 'setup')
+      }
+    }
     let prompt = buildPrompt()
     const promptBytes = antigravityPromptTextBytes(prompt)
     if (promptBytes > ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES) {
       // Compaction only shrinks the seed: when the rest of the prompt alone exceeds the limit, it cannot help.
       const fixedBytes = antigravityPromptTextBytes(buildPrompt(false))
       if (fixedBytes > ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES) {
-        const setupBytes = newSession
-          ? Buffer.byteLength(instructions, 'utf8') + Buffer.byteLength(activeToolset.catalog, 'utf8')
-          : 0
-        const cause = setupBytes >= fixedBytes - setupBytes ? 'setup' : 'message'
         chatDiag({
           kind: 'antigravity-prompt-too-large',
           conv: args.conversationId,
           bytes: promptBytes,
           fixedBytes,
-          setupBytes,
-          cause,
+          setupBytes: 0,
+          cause: 'message',
         })
-        throw new AntigravityPromptTooLargeError(promptBytes, cause)
+        throw new AntigravityPromptTooLargeError(promptBytes, 'message')
       }
       if (newSession && history.length > 1) {
         pruneSeed = true
@@ -910,13 +961,13 @@ export async function runAntigravitySubscriptionChat(
         backgroundPrefix.notifyAfterPersist()
       },
     })
-    // The server's report marks the end of a model call; the occupancy itself is Maestrly's estimate of the session
-    // (instructions, tools and history), because the reported number can fold two calls together.
     const observeContext = contextProgress.observeAttempt()
     // The server ends a failed turn normally and sends the failure as its last text, which must not read as the answer.
     let executionError = null as AntigravityExecutionError | null
     const apiFailure = createAntigravityApiFailureHold<AcpSessionUpdate>()
     const readUsage = createAntigravityUsageReader()
+    let lastContextUsed = 0
+    let lastContextWindow = 0
     unsubscribe = connection.subscribe(session.sessionId, (update) => {
       const reported = readAntigravityContextUsage(update)
       if (reported) {
@@ -927,6 +978,9 @@ export async function runAntigravitySubscriptionChat(
           assistant: messages[0],
         })
         const usage = readUsage(reported.used)
+        const windowSize = contextWindowFor(reported.size)
+        if (reported.used > 0) lastContextUsed = reported.used
+        if (windowSize) lastContextWindow = windowSize
         chatDiag({
           kind: 'antigravity-context-usage',
           conv: args.conversationId,
@@ -937,9 +991,9 @@ export async function runAntigravitySubscriptionChat(
           estimated,
         })
         observeContext({
-          usedTokens: estimated,
-          modelContextWindow: contextWindowFor(reported.size),
-          quality: 'estimated',
+          usedTokens: reported.used > 0 ? reported.used : estimated,
+          modelContextWindow: windowSize,
+          quality: reported.used > 0 ? 'measured' : 'estimated',
         })
       }
       if (releasesApiFailure(update)) {
@@ -978,7 +1032,7 @@ export async function runAntigravitySubscriptionChat(
     args.signal.removeEventListener('abort', cancel)
     pending.catch(() => undefined)
     const aborted = args.signal.aborted || outcome.result?.stopReason === 'cancelled'
-    const usage = subagentOnlyUsage(subagentUsage)
+    const usage = buildAntigravityTurnUsage(outcome.result?.usage, subagentUsage, lastContextUsed, lastContextWindow)
     executionError ??= apiFailure.settle()
 
     if (!aborted && executionError) {

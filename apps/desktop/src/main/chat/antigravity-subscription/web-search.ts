@@ -7,11 +7,17 @@
  */
 import type { AcpPromptResult, AcpSessionUpdate } from '../acp/protocol'
 import { antigravityErrorMessage, isAntigravityQuotaError, redactAntigravityCredentials } from './errors'
-import type { AntigravityAccountIdentity, AntigravityConnection, AntigravitySubscriptionManager } from './manager'
+import {
+  antigravitySessionMeta,
+  type AntigravityAccountIdentity,
+  type AntigravityAgentConnection,
+  type AntigravitySubscriptionManager,
+} from './manager'
 import { pickAntigravityHelperModel, resolveAntigravityModelValue } from './models'
+import { ANTIGRAVITY_SEARCH_AGENT } from './paths'
 import { ANTIGRAVITY_SEARCH_TOOL, createAntigravitySearchPermissionPolicy } from './permissions'
 
-/** Search sessions enable exactly one built-in tool. */
+/** Retained for compatibility; built-in tool access is enforced by the `--agent maestrly-search` profile. */
 export const ANTIGRAVITY_SEARCH_SESSION_META = Object.freeze({
   agy: Object.freeze({ enabledTools: Object.freeze([ANTIGRAVITY_SEARCH_TOOL]) }),
 })
@@ -22,8 +28,8 @@ const MODEL_TEXT_LIMIT = 300
 
 const SEARCH_INSTRUCTIONS =
   `You are a web search runner inside Maestrly. Call the ${ANTIGRAVITY_SEARCH_TOOL} tool EXACTLY ONCE with the ` +
-  'query below, as given, as its query. Then stop. Never answer from memory, do not ask questions and do not write ' +
-  'any explanation: the search result itself is the only deliverable.'
+  'query below, as given, as its query. Then answer concisely using ONLY the grounded search results, including ' +
+  'source links in Markdown. Never answer from memory and do not ask follow-up questions.'
 
 const QUOTA_MESSAGE =
   'Google AI web search limit reached. Wait for the limit to reset, or choose another web search provider in Maestrly settings.'
@@ -77,12 +83,12 @@ function failure(error: unknown): Error {
   return new Error(antigravityErrorMessage(error).message)
 }
 
-/** One web search on a Google AI account; resolves with the grounded answer as the tool wrote it. */
+/** One web search on a Google AI account; resolves with the grounded answer. */
 export async function searchWebWithAntigravityRuntime(args: AntigravitySearchArgs): Promise<{ text: string }> {
   const { manager, signal } = args
   if (signal.aborted) throw abortError(signal)
   const release = manager.retain()
-  let connection: AntigravityConnection | undefined
+  let connection: AntigravityAgentConnection | undefined
   let sessionId: string | undefined
   let unsubscribe: (() => void) | undefined
   let removePolicy: (() => void) | undefined
@@ -92,10 +98,14 @@ export async function searchWebWithAntigravityRuntime(args: AntigravitySearchArg
     const model = pickAntigravityHelperModel(models)
     const modelValue = model && resolveAntigravityModelValue(models, model.modelId, model.effort)
     if (!modelValue) throw new Error('Google AI has no model available to search the web.')
-    connection = await manager.connection(signal)
+    connection = await manager.openAgentConnection(ANTIGRAVITY_SEARCH_AGENT, signal)
     const { client } = connection
     const created = await connection.newSession(
-      { cwd: manager.workDir, mcpServers: [], _meta: ANTIGRAVITY_SEARCH_SESSION_META },
+      {
+        cwd: manager.workDir,
+        mcpServers: [],
+        _meta: { ...ANTIGRAVITY_SEARCH_SESSION_META, ...antigravitySessionMeta(SEARCH_INSTRUCTIONS) },
+      },
       { signal }
     )
     if (!created.sessionId) throw new Error('Google Antigravity did not create a session.')
@@ -110,9 +120,9 @@ export async function searchWebWithAntigravityRuntime(args: AntigravitySearchArg
 
     let event: AntigravitySearchToolEvent | null = null
     let modelText = ''
-    let finished!: () => void
-    const toolFinished = new Promise<void>((resolve) => {
-      finished = resolve
+    let earlyStop!: () => void
+    const toolReturnedPayload = new Promise<void>((resolve) => {
+      earlyStop = resolve
     })
     unsubscribe = connection.subscribe(id, (update) => {
       if (update.sessionUpdate === 'agent_message_chunk') {
@@ -121,22 +131,26 @@ export async function searchWebWithAntigravityRuntime(args: AntigravitySearchArg
         return
       }
       if (event) return
-      event = parseAntigravitySearchToolUpdate(update)
-      if (event) finished()
+      const parsed = parseAntigravitySearchToolUpdate(update)
+      if (!parsed) return
+      event = parsed
+      // Cancel early only when the tool event itself already carries the grounded text or a failure;
+      // Antigravity CLI 1.5.20 omits tool rawOutput and streams the grounded answer in assistant text instead.
+      if (parsed.status === 'failed' || parsed.text) earlyStop()
     })
     const cancel = () => client.notify('session/cancel', { sessionId: id })
     // The query goes last, on one line, so a multi-line query cannot pose as more instructions.
     const query = args.query.replace(/\s+/g, ' ').trim()
     const prompt = client.request<AcpPromptResult>(
       'session/prompt',
-      { sessionId: id, prompt: [{ type: 'text', text: `<system>\n${SEARCH_INSTRUCTIONS}\n</system>\n\n${query}` }] },
+      { sessionId: id, prompt: [{ type: 'text', text: query }] },
       { signal }
     )
     void prompt.catch(() => undefined)
     signal.addEventListener('abort', cancel, { once: true })
     let result: AcpPromptResult | undefined
     try {
-      result = await Promise.race([prompt, toolFinished.then(() => undefined)])
+      result = await Promise.race([prompt, toolReturnedPayload.then(() => undefined)])
     } finally {
       signal.removeEventListener('abort', cancel)
     }
@@ -144,7 +158,7 @@ export async function searchWebWithAntigravityRuntime(args: AntigravitySearchArg
     // Cast: TS narrows `event` to `null` because the listener assigns it.
     const outcome = event as AntigravitySearchToolEvent | null
     if (outcome && !result) {
-      // The search result is in; the model's restatement of it is not worth waiting for.
+      // The search result is already in `outcome`; the model's closing remark is not worth waiting for.
       cancel()
       await Promise.race([prompt.catch(() => undefined), delay(CANCEL_GRACE_MS)])
     }
@@ -162,18 +176,19 @@ export async function searchWebWithAntigravityRuntime(args: AntigravitySearchArg
       const detail = outcome.error ? `: ${redactAntigravityCredentials(outcome.error).slice(0, MODEL_TEXT_LIMIT)}` : '.'
       throw new Error(`Google AI web search failed${detail}`)
     }
-    if (!outcome.text) throw new Error('Google AI returned no search results.')
+    const text = (outcome.text || modelText).trim()
+    if (!text) throw new Error('Google AI returned no search results.')
     manager.assertAccountIdentity(args.accountIdentity)
-    return { text: outcome.text }
+    return { text }
   } catch (error) {
     if (signal.aborted) throw abortError(signal)
     throw failure(manager.translateError(error))
   } finally {
     unsubscribe?.()
     removePolicy?.()
-    // The server cannot delete sessions; this removes the session's files.
-    if (sessionId) void manager.deleteSession(sessionId)
-    connection?.release()
+    if (sessionId && connection) await connection.closeSession(sessionId).catch(() => undefined)
+    await connection?.close().catch(() => undefined)
+    if (sessionId) void manager.removeSessionFiles(sessionId)
     release()
   }
 }

@@ -91,7 +91,7 @@ describe('Antigravity image generation', () => {
   it('removes the session files, the server copy of the image included', async () => {
     await generate('IMAGE a teal robot')
     const id = promptedSessionId()
-    await expect.poll(() => fake.requests('session/delete').length).toBe(1)
+    await expect.poll(() => fake.requests('session/close').length).toBeGreaterThan(0)
     await expect.poll(() => existsSync(path.join(antigravityAcpHome(manager.root), 'brain', id))).toBe(false)
   })
 

@@ -1,5 +1,6 @@
 import { isRecord, isStableRuntimeVersion, RuntimeReleaseDiscoveryError } from './npm-registry'
 import {
+  ANTIGRAVITY_CLI_BUILD_ID,
   RUNTIME_ASSET_REGISTRY,
   type RuntimeAssetDefinition,
   type RuntimeAssetTarget,
@@ -7,22 +8,44 @@ import {
 } from './registry'
 import type { RuntimeArtifactMetadata, RuntimeReleaseProfile } from './release-profile'
 
-export const ANTIGRAVITY_RELEASE_METADATA_URL =
-  'https://raw.githubusercontent.com/agentclientprotocol/registry/main/antigravity-acp/agent.json'
-export const ANTIGRAVITY_MAX_DOWNLOAD_BYTES = 768 * 1024 * 1024
-export const ANTIGRAVITY_MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
+export const ANTIGRAVITY_RELEASE_MANIFEST_ORIGIN =
+  'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app'
+export const ANTIGRAVITY_ARTIFACT_PREFIX = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/'
+export const ANTIGRAVITY_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+export const ANTIGRAVITY_MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 export const ANTIGRAVITY_TARGETS = {
-  'mac-arm64': ['darwin-aarch64', 'macos', 'darwin-arm64'],
-  'mac-x64': ['darwin-x86_64', 'macos', 'darwin-x86_64'],
-  'linux-arm64': ['linux-aarch64', 'linux', 'linux-arm64'],
-  'linux-x64': ['linux-x86_64', 'linux', 'linux-x86_64'],
-  'win-arm64': ['windows-aarch64', 'windows', 'windows-arm64'],
-  'win-x64': ['windows-x86_64', 'windows', 'windows-x86_64'],
+  'mac-arm64': ['darwin_arm64', 'darwin-arm', 'cli_mac_arm64.tar.gz'],
+  'mac-x64': ['darwin_amd64', 'darwin-x64', 'cli_mac_x64.tar.gz'],
+  'linux-arm64': ['linux_arm64', 'linux-arm', 'cli_linux_arm64.tar.gz'],
+  'linux-x64': ['linux_amd64', 'linux-x64', 'cli_linux_x64.tar.gz'],
+  'win-arm64': ['windows_arm64', 'windows-arm', 'cli_windows_arm64.exe'],
+  'win-x64': ['windows_amd64', 'windows-x64', 'cli_windows_x64.exe'],
 } as const
 
-export function antigravityArtifactUrl(version: string, target: RuntimeTargetId): string {
-  const [, os, suffix] = ANTIGRAVITY_TARGETS[target]
-  return `https://dl.google.com/agy-extensions/releases/${os}/agy-acp-server-${version}-${suffix}.zip`
+const SHA512_HEX = /^[a-f0-9]{128}$/i
+
+export function antigravityManifestUrl(target: RuntimeTargetId): string {
+  const [manifestKey] = ANTIGRAVITY_TARGETS[target]
+  return `${ANTIGRAVITY_RELEASE_MANIFEST_ORIGIN}/manifests/${manifestKey}.json`
+}
+
+export function antigravityArtifactUrl(
+  version: string,
+  target: RuntimeTargetId,
+  buildId: string = ANTIGRAVITY_CLI_BUILD_ID
+): string {
+  const [, dir, file] = ANTIGRAVITY_TARGETS[target]
+  return `${ANTIGRAVITY_ARTIFACT_PREFIX}${version}-${buildId}/${dir}/${file}`
+}
+
+export function isValidAntigravityArtifactUrl(url: string, version: string, target: RuntimeTargetId): boolean {
+  if (!Object.hasOwn(ANTIGRAVITY_TARGETS, target) || !isStableRuntimeVersion(version)) return false
+  const [, dir, file] = ANTIGRAVITY_TARGETS[target]
+  const escapedVersion = version.replaceAll('.', '\\.')
+  const escapedFile = file.replaceAll('.', '\\.')
+  return new RegExp(
+    `^https://storage\\.googleapis\\.com/antigravity-public/antigravity-cli/${escapedVersion}-[0-9]+/${dir}/${escapedFile}$`
+  ).test(url)
 }
 
 export function createAntigravityTarget(
@@ -30,68 +53,39 @@ export function createAntigravityTarget(
   version: string,
   metadata: RuntimeArtifactMetadata
 ): RuntimeAssetTarget {
-  const integrity = metadata.googleIntegrity
-  if (!integrity) throw new Error('Missing Google artifact provenance')
+  if (!metadata.sha512Base64) throw new Error('Missing Antigravity SHA-512 digest')
+  const url = metadata.url ?? antigravityArtifactUrl(version, target)
+  if (!isValidAntigravityArtifactUrl(url, version, target)) {
+    throw new Error(`Invalid Antigravity artifact URL: ${url}`)
+  }
   const windows = target.startsWith('win-')
-  const server = windows ? 'agy_acp_server.exe' : 'agy_acp_server.par'
+  const executable = windows ? 'antigravity.exe' : 'antigravity'
   return Object.freeze({
     id: target,
-    url: antigravityArtifactUrl(version, target),
-    archive: 'zip',
-    hash:
-      'sha256' in integrity
-        ? { algorithm: 'sha256' as const, encoding: 'hex' as const, digest: integrity.sha256 }
-        : { algorithm: 'sha256' as const, encoding: 'hex' as const, provenance: 'google-origin-pending' as const },
+    url,
+    archive: windows ? 'file' : 'tar.gz',
+    ...(windows ? { fileName: executable } : {}),
+    hash: { algorithm: 'sha512' as const, encoding: 'base64' as const, digest: metadata.sha512Base64 },
     downloadBytes: metadata.downloadBytes,
     maxDownloadBytes: metadata.maxDownloadBytes,
     unpackedBytes: metadata.unpackedBytes,
-    criticalPaths: [server, windows ? 'localharness_external.exe' : 'localharness_external'],
-    executablePath: server,
+    criticalPaths: [executable],
+    executablePath: executable,
   })
 }
 
 export const ANTIGRAVITY_RELEASE_PROFILE: RuntimeReleaseProfile = Object.freeze({
   id: 'antigravity-acp-runtime',
-  label: 'Google Antigravity ACP',
+  label: 'Google Antigravity CLI',
   maxDownloadBytes: ANTIGRAVITY_MAX_DOWNLOAD_BYTES,
   maxUnpackedBytes: ANTIGRAVITY_MAX_UNPACKED_BYTES,
   supportsTarget: (target: RuntimeTargetId) => Object.hasOwn(ANTIGRAVITY_TARGETS, target),
   artifactUrl: antigravityArtifactUrl,
+  isValidArtifactUrl: isValidAntigravityArtifactUrl,
   createTarget: createAntigravityTarget,
 })
 
-/** The sole hashless installation contract: canonical Google HTTPS artifact, fixed layout and bounded sizes. */
-export function isPendingAntigravityArtifact(definition: RuntimeAssetDefinition, target: RuntimeTargetId): boolean {
-  const entry = definition.targets[target]
-  if (definition.id !== 'antigravity-acp-runtime' || !isStableRuntimeVersion(definition.version) || !entry) return false
-  if (entry.hash.provenance !== 'google-origin-pending') return false
-  const canonical = createAntigravityTarget(target, definition.version, {
-    googleIntegrity: { pending: true },
-    downloadBytes: entry.downloadBytes,
-    maxDownloadBytes: entry.maxDownloadBytes,
-    unpackedBytes: entry.unpackedBytes,
-  })
-  return (
-    entry.id === target &&
-    entry.url === canonical.url &&
-    entry.archive === 'zip' &&
-    entry.hash.algorithm === 'sha256' &&
-    entry.hash.encoding === 'hex' &&
-    entry.hash.digest === undefined &&
-    entry.stripPrefix === undefined &&
-    entry.fileName === undefined &&
-    entry.executablePath === canonical.executablePath &&
-    JSON.stringify(entry.criticalPaths) === JSON.stringify(canonical.criticalPaths) &&
-    [entry.downloadBytes, entry.maxDownloadBytes, entry.unpackedBytes].every(
-      (value) => Number.isSafeInteger(value) && value > 0
-    ) &&
-    entry.downloadBytes <= entry.maxDownloadBytes &&
-    entry.maxDownloadBytes <= ANTIGRAVITY_MAX_DOWNLOAD_BYTES &&
-    entry.unpackedBytes <= ANTIGRAVITY_MAX_UNPACKED_BYTES
-  )
-}
-
-/** Reads only bounded registry metadata. Google publishes no digest; HTTPS provenance is explicit until acceptance. */
+/** Reads the bounded platform manifest from Google's official Antigravity CLI auto-updater, including its SHA-512 digest. */
 export async function discoverAntigravityRelease(
   target: RuntimeTargetId,
   signal?: AbortSignal,
@@ -105,7 +99,7 @@ export async function discoverAntigravityRelease(
     throw new RuntimeReleaseDiscoveryError('Unsupported Antigravity target')
   const combined = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(dependencies.timeoutMs ?? 10_000)])
   const maxBytes = dependencies.maxResponseBytes ?? 64 * 1024
-  const response = await (dependencies.fetch ?? fetch)(ANTIGRAVITY_RELEASE_METADATA_URL, {
+  const response = await (dependencies.fetch ?? fetch)(antigravityManifestUrl(target), {
     signal: combined,
     redirect: 'manual',
   })
@@ -133,30 +127,32 @@ export async function discoverAntigravityRelease(
   } finally {
     await reader.cancel().catch(() => undefined)
   }
-  const metadata: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  if (!isRecord(metadata) || metadata.id !== 'antigravity-acp' || !isStableRuntimeVersion(metadata.version))
-    throw new RuntimeReleaseDiscoveryError('Invalid Antigravity release identity or version')
-  const binary =
-    isRecord(metadata.distribution) && isRecord(metadata.distribution.binary) ? metadata.distribution.binary : null
-  for (const [id, [key]] of Object.entries(ANTIGRAVITY_TARGETS)) {
-    const entry = binary?.[key]
-    const expectedArgs = id.startsWith('linux-') ? ['--uid='] : []
-    if (
-      !isRecord(entry) ||
-      entry.archive !== antigravityArtifactUrl(metadata.version, id as RuntimeTargetId) ||
-      entry.cmd !== (id.startsWith('win-') ? './agy_acp_server.exe' : './agy_acp_server.par') ||
-      JSON.stringify(entry.args ?? []) !== JSON.stringify(expectedArgs)
-    )
-      throw new RuntimeReleaseDiscoveryError(`Invalid Antigravity ${key} distribution`)
+  let metadata: unknown
+  try {
+    metadata = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch (error) {
+    throw new RuntimeReleaseDiscoveryError('Invalid Antigravity release manifest JSON', { cause: error })
+  }
+  if (
+    !isRecord(metadata) ||
+    !isStableRuntimeVersion(metadata.version) ||
+    typeof metadata.url !== 'string' ||
+    !isValidAntigravityArtifactUrl(metadata.url, metadata.version, target) ||
+    typeof metadata.sha512 !== 'string' ||
+    !SHA512_HEX.test(metadata.sha512)
+  ) {
+    throw new RuntimeReleaseDiscoveryError('Invalid Antigravity release manifest fields')
   }
   const embedded = RUNTIME_ASSET_REGISTRY['antigravity-acp-runtime']
   if (metadata.version === embedded.version) return embedded
+  const sha512Base64 = Buffer.from(metadata.sha512, 'hex').toString('base64')
   return Object.freeze({
     id: 'antigravity-acp-runtime',
     version: metadata.version,
     targets: Object.freeze({
       [target]: createAntigravityTarget(target, metadata.version, {
-        googleIntegrity: { pending: true },
+        url: metadata.url,
+        sha512Base64,
         downloadBytes: embedded.targets[target]?.downloadBytes ?? ANTIGRAVITY_MAX_DOWNLOAD_BYTES,
         maxDownloadBytes: ANTIGRAVITY_MAX_DOWNLOAD_BYTES,
         unpackedBytes: ANTIGRAVITY_MAX_UNPACKED_BYTES,

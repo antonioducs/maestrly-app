@@ -1,40 +1,37 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import os from 'node:os'
-import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   ANTIGRAVITY_RELEASE_PROFILE,
   ANTIGRAVITY_TARGETS,
   antigravityArtifactUrl,
+  antigravityManifestUrl,
   discoverAntigravityRelease,
 } from '../../src/main/runtime-assets/antigravity-releases'
-import { createHttpsDownloader } from '../../src/main/runtime-assets/downloader'
 import { RUNTIME_ASSET_REGISTRY, type RuntimeTargetId } from '../../src/main/runtime-assets/registry'
 import { RuntimeReleaseStore } from '../../src/main/runtime-assets/release-store'
 import { CODEX_RELEASE_PROFILE } from '../../src/main/runtime-assets/codex-releases'
 
-function metadata(version = '1.3.0') {
+const SAMPLE_SHA512_HEX = 'ab'.repeat(64)
+const SAMPLE_SHA512_BASE64 = Buffer.from(SAMPLE_SHA512_HEX, 'hex').toString('base64')
+const OTHER_SHA512_BASE64 = Buffer.from('cd'.repeat(64), 'hex').toString('base64')
+
+function manifest(
+  target: RuntimeTargetId = 'mac-arm64',
+  version = '1.6.0',
+  overrides: Partial<{ version: string; url: string; sha512: string }> = {}
+) {
   return {
-    id: 'antigravity-acp',
     version,
-    distribution: {
-      binary: Object.fromEntries(
-        Object.entries(ANTIGRAVITY_TARGETS).map(([target, [key]]) => [
-          key,
-          {
-            archive: antigravityArtifactUrl(version, target as RuntimeTargetId),
-            cmd: target.startsWith('win-') ? './agy_acp_server.exe' : './agy_acp_server.par',
-            ...(target.startsWith('linux-') ? { args: ['--uid='] } : {}),
-          },
-        ])
-      ),
-    },
+    url: antigravityArtifactUrl(version, target, '9999999999999999'),
+    sha512: SAMPLE_SHA512_HEX,
+    ...overrides,
   }
 }
-function discovery(body: unknown = metadata()) {
+
+function discovery(body: unknown = manifest()) {
   const fetch = vi.fn(async () => Response.json(body))
   return { fetch: fetch as unknown as typeof globalThis.fetch, spy: fetch }
 }
+
 function memoryStore(raw: string | null = null, profile = ANTIGRAVITY_RELEASE_PROFILE) {
   let value = raw
   const options = {
@@ -52,51 +49,59 @@ function memoryStore(raw: string | null = null, profile = ANTIGRAVITY_RELEASE_PR
 }
 
 describe('Antigravity release discovery and persisted provenance', () => {
-  it.each(Object.keys(ANTIGRAVITY_TARGETS) as RuntimeTargetId[])('checks only metadata for %s', async (target) => {
-    const deps = discovery()
-    const release = await discoverAntigravityRelease(target, undefined, deps)
-    expect(deps.spy).toHaveBeenCalledTimes(1)
-    expect(deps.spy).toHaveBeenCalledWith(
-      expect.stringContaining('/agent.json'),
-      expect.objectContaining({ redirect: 'manual' })
-    )
-    expect(release.targets[target]?.hash).toEqual({
-      algorithm: 'sha256',
-      encoding: 'hex',
-      provenance: 'google-origin-pending',
-    })
-    expect(release.targets[target]?.criticalPaths).toHaveLength(2)
-  })
-  it('retains authoritative embedded checksums', async () => {
-    expect(await discoverAntigravityRelease('mac-arm64', undefined, discovery(metadata('1.2.1')))).toBe(
+  it.each(Object.keys(ANTIGRAVITY_TARGETS) as RuntimeTargetId[])(
+    'fetches the target manifest and parses SHA-512 base64 for %s',
+    async (target) => {
+      const deps = discovery(manifest(target))
+      const release = await discoverAntigravityRelease(target, undefined, deps)
+      expect(deps.spy).toHaveBeenCalledTimes(1)
+      expect(deps.spy).toHaveBeenCalledWith(
+        antigravityManifestUrl(target),
+        expect.objectContaining({ redirect: 'manual' })
+      )
+      expect(release.version).toBe('1.6.0')
+      expect(release.targets[target]?.hash).toEqual({
+        algorithm: 'sha512',
+        encoding: 'base64',
+        digest: SAMPLE_SHA512_BASE64,
+      })
+      expect(release.targets[target]?.archive).toBe(target.startsWith('win-') ? 'file' : 'tar.gz')
+      expect(release.targets[target]?.criticalPaths).toEqual([
+        target.startsWith('win-') ? 'antigravity.exe' : 'antigravity',
+      ])
+    }
+  )
+
+  it('retains authoritative embedded checksums for the embedded version', async () => {
+    expect(await discoverAntigravityRelease('mac-arm64', undefined, discovery(manifest('mac-arm64', '1.5.20')))).toBe(
       RUNTIME_ASSET_REGISTRY['antigravity-acp-runtime']
     )
   })
-  it.each(['1.2.3-beta', '../1.2.3', '01.2.3', '9999999999.0.0'])('rejects invalid version %s', async (version) => {
-    await expect(discoverAntigravityRelease('mac-arm64', undefined, discovery(metadata(version)))).rejects.toThrow()
+
+  it.each(['1.6.0-beta', '../1.6.0', '01.6.0', '9999999999.0.0'])('rejects invalid version %s', async (version) => {
+    await expect(
+      discoverAntigravityRelease('mac-arm64', undefined, discovery(manifest('mac-arm64', version)))
+    ).rejects.toThrow()
   })
+
   it.each([
-    'http://dl.google.com/x',
-    'https://dl.google.com.evil.test/x',
-    'https://dl.google.com/../x',
-    'https://user@dl.google.com/x',
-  ])('rejects malicious artifact URL %s', async (archive) => {
-    const body = metadata()
-    body.distribution.binary['darwin-aarch64'].archive = archive
-    await expect(discoverAntigravityRelease('mac-arm64', undefined, discovery(body))).rejects.toThrow()
+    'http://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-1/darwin-arm/cli_mac_arm64.tar.gz',
+    'https://storage.googleapis.com.evil.test/antigravity-public/antigravity-cli/1.6.0-1/darwin-arm/cli_mac_arm64.tar.gz',
+    'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-1/linux-x64/cli_linux_x64.tar.gz',
+    'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.0-1/darwin-arm/cli_mac_arm64.tar.gz',
+    'https://dl.google.com/agy-extensions/x.zip',
+  ])('rejects invalid or mismatched artifact URL %s', async (url) => {
+    await expect(
+      discoverAntigravityRelease('mac-arm64', undefined, discovery(manifest('mac-arm64', '1.6.0', { url })))
+    ).rejects.toThrow()
   })
-  it('rejects identity, commands, arguments and missing platforms', async () => {
-    const identity = metadata()
-    identity.id = 'other'
-    const command = metadata()
-    command.distribution.binary['darwin-aarch64'].cmd = './shell'
-    const args = metadata()
-    args.distribution.binary['linux-aarch64'].args = ['--credentials=/private']
-    const missing = metadata()
-    delete missing.distribution.binary['windows-aarch64']
-    for (const body of [identity, command, args, missing])
-      await expect(discoverAntigravityRelease('mac-arm64', undefined, discovery(body))).rejects.toThrow()
+
+  it.each(['', 'abc', 'z'.repeat(128), 'ab'.repeat(32)])('rejects invalid sha512 digest %s', async (sha512) => {
+    await expect(
+      discoverAntigravityRelease('mac-arm64', undefined, discovery(manifest('mac-arm64', '1.6.0', { sha512 })))
+    ).rejects.toThrow()
   })
+
   it('rejects redirects, declared and streamed oversized metadata', async () => {
     for (const response of [
       new Response(null, { status: 302, headers: { location: 'https://evil.test' } }),
@@ -108,6 +113,7 @@ describe('Antigravity release discovery and persisted provenance', () => {
       ).rejects.toThrow()
     }
   })
+
   it('bounds metadata request time and propagates cancellation', async () => {
     const fetch: typeof globalThis.fetch = async (_url, options) =>
       new Promise((_, reject) => {
@@ -122,74 +128,38 @@ describe('Antigravity release discovery and persisted provenance', () => {
     await expect(checking).rejects.toThrow('cancelled')
   })
 
-  it('round-trips pending candidates but never accepts them; stored digests override rediscovery', async () => {
+  it('round-trips candidates and locks accepted digests against mutation', async () => {
     const release = await discoverAntigravityRelease('mac-arm64', undefined, discovery())
     const h = memoryStore()
     h.store.recordCheck(release)
     expect(h.reload().candidate()).toEqual(release)
-    expect(() => h.store.accept(release, 1)).toThrow(/Pending/)
-    const target = release.targets['mac-arm64']!
-    const accepted = {
+    h.store.accept(release, 2)
+    expect(h.reload().acceptedDefinition('1.6.0')).toEqual(release)
+
+    const mutated = {
       ...release,
       targets: {
         'mac-arm64': {
-          ...target,
-          hash: { algorithm: 'sha256' as const, encoding: 'hex' as const, digest: 'a'.repeat(64) },
+          ...release.targets['mac-arm64']!,
+          hash: { algorithm: 'sha512' as const, encoding: 'base64' as const, digest: OTHER_SHA512_BASE64 },
         },
       },
     }
-    h.store.accept(accepted, 1)
-    h.store.recordCheck(release)
-    expect(h.reload().candidate()).toEqual(accepted)
-    expect(h.reload().acceptedDefinition('1.3.0')).toEqual(accepted)
-    expect(() =>
-      h.store.accept(
-        {
-          ...accepted,
-          targets: {
-            'mac-arm64': { ...target, hash: { algorithm: 'sha256', encoding: 'hex', digest: 'b'.repeat(64) } },
-          },
-        },
-        1
-      )
-    ).toThrow(/cannot change/)
-    const state = JSON.parse(h.value()!)
-    state.accepted[0].artifact = state.candidate.artifact
-    expect(memoryStore(JSON.stringify(state)).store.acceptedDefinition('1.3.0')).toBeNull()
+    expect(() => h.store.accept(mutated, 2)).toThrow(/cannot change/)
   })
-  it('rejects pending provenance in npm stores and invalid size ceilings', async () => {
+
+  it('rejects malformed persisted URLs and invalid size ceilings', async () => {
     const release = await discoverAntigravityRelease('mac-arm64', undefined, discovery())
     const h = memoryStore()
     h.store.recordCheck(release)
     expect(memoryStore(h.value(), CODEX_RELEASE_PROFILE).store.candidate()).toBeNull()
+    const badUrl = JSON.parse(h.value()!)
+    badUrl.candidate.artifact.url = 'https://evil.test/antigravity.tar.gz'
+    expect(memoryStore(JSON.stringify(badUrl)).store.candidate()).toBeNull()
     for (const size of [-1, 0, 1.5, Number.MAX_SAFE_INTEGER]) {
       const state = JSON.parse(h.value()!)
       state.candidate.artifact.maxDownloadBytes = size
       expect(memoryStore(JSON.stringify(state)).store.candidate()).toBeNull()
-    }
-  })
-  it('does not follow Google archive redirects and computes the accepted local digest', async () => {
-    const release = await discoverAntigravityRelease('mac-arm64', undefined, discovery())
-    const target = release.targets['mac-arm64']!
-    const temporary = await mkdtemp(path.join(os.tmpdir(), 'agy-download-'))
-    try {
-      const redirect = vi.fn(
-        async () => new Response(null, { status: 302, headers: { location: 'https://dl.google.com/elsewhere' } })
-      )
-      await expect(
-        createHttpsDownloader({ fetch: redirect })(target, path.join(temporary, 'redirect'), {
-          signal: new AbortController().signal,
-        })
-      ).rejects.toThrow(/redirect/)
-      expect(redirect).toHaveBeenCalledTimes(1)
-      const downloaded = await createHttpsDownloader({ fetch: vi.fn(async () => new Response('abc')) })(
-        target,
-        path.join(temporary, 'archive'),
-        { signal: new AbortController().signal }
-      )
-      expect(downloaded.digest).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
-    } finally {
-      await rm(temporary, { recursive: true, force: true })
     }
   })
 })

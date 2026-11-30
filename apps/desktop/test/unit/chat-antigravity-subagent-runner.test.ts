@@ -80,6 +80,13 @@ const lastPromptText = () => {
   return params?.prompt?.[0]?.text ?? ''
 }
 
+const lastSystemPromptText = () => {
+  const params = fake.requests('session/new').at(-1)?.params as
+    | { _meta?: { antigravity?: { systemPrompt?: { append?: string } } } }
+    | undefined
+  return params?._meta?.antigravity?.systemPrompt?.append ?? ''
+}
+
 describe('Antigravity subagent runner', () => {
   it.each([false, true])(
     'uses personal guidance and preserves child memory restrictions (readOnly=%s)',
@@ -111,11 +118,11 @@ describe('Antigravity subagent runner', () => {
           memory_upsert: tool({ description: 'Save memory.', inputSchema: z.object({}), execute: async () => 'saved' }),
         },
       })
-      const prompt = lastPromptText()
-      expect(prompt).toContain(PERSONAL_MEMORY_TOOL_GUIDANCE)
-      expect(prompt).not.toContain(MEMORY_TOOL_GUIDANCE)
-      expect(prompt).toContain('- maestrly_memory_read:')
-      expect(prompt.includes('- maestrly_memory_upsert:')).toBe(!readOnly)
+      const systemPrompt = lastSystemPromptText()
+      expect(systemPrompt).toContain(PERSONAL_MEMORY_TOOL_GUIDANCE)
+      expect(systemPrompt).not.toContain(MEMORY_TOOL_GUIDANCE)
+      expect(systemPrompt).toContain('- maestrly_memory_read:')
+      expect(systemPrompt.includes('- maestrly_memory_upsert:')).toBe(!readOnly)
     }
   )
 
@@ -134,24 +141,25 @@ describe('Antigravity subagent runner', () => {
     expect(readExecute).toHaveBeenCalledTimes(1)
     expect(progress).toEqual(['Starting subagent worker', 'read started'])
     expect(updates.length).toBeGreaterThan(0)
+    const systemPrompt = lastSystemPromptText()
     const prompt = lastPromptText()
-    expect(prompt).toContain(MEMORY_TOOL_GUIDANCE)
-    expect(prompt).toContain('You are the delegated Maestrly subagent "worker"')
-    expect(prompt).toContain(subagentEnvironment({ cwd: input.cwd, standalone: false, commandShell: false }))
-    expect(prompt).toContain('- maestrly_read:')
-    expect(prompt).toContain('- maestrly_write:')
-    expect(prompt).not.toContain('maestrly_task')
+    expect(systemPrompt).toContain(MEMORY_TOOL_GUIDANCE)
+    expect(systemPrompt).toContain('You are the delegated Maestrly subagent "worker"')
+    expect(systemPrompt).toContain(subagentEnvironment({ cwd: input.cwd, standalone: false, commandShell: false }))
+    expect(systemPrompt).toContain('- maestrly_read:')
+    expect(systemPrompt).toContain('- maestrly_write:')
+    expect(systemPrompt).not.toContain('maestrly_task')
     expect(prompt.endsWith('# Task\nTOOL read {"path":"a.ts"}')).toBe(true)
     expect(fake.requests('session/set_config_option').at(-1)?.params).toMatchObject({ value: 'gemini-3.1-pro-low' })
-    await expect.poll(() => fake.requests('session/delete').length).toBeGreaterThan(0)
+    await expect.poll(() => fake.requests('session/close').length).toBeGreaterThan(0)
   })
 
   it('hides mutating tools from a read-only child', async () => {
     await runAntigravitySubagent(args('ECHO done', { readOnly: true }))
-    const prompt = lastPromptText()
-    expect(prompt).toContain('- maestrly_read:')
-    expect(prompt).not.toContain('maestrly_write')
-    expect(prompt).toContain('strictly read-only')
+    const systemPrompt = lastSystemPromptText()
+    expect(systemPrompt).toContain('- maestrly_read:')
+    expect(systemPrompt).not.toContain('maestrly_write')
+    expect(systemPrompt).toContain('strictly read-only')
   })
 
   it('cancels the child session when aborted', async () => {

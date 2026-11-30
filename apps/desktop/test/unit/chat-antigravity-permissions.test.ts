@@ -53,6 +53,30 @@ describe('Antigravity permission policy', () => {
   it('treats malformed requests as rejected', () => {
     expect(decideAntigravityPermission(null)).toEqual({ outcome: { outcome: 'cancelled' } })
   })
+
+  it('allows CLI 1.5 mcp_maestrly_* tool calls identified by name or title without _meta.mcp', () => {
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', name: 'mcp_maestrly_read', title: 'Read file', kind: 'other' },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', title: 'Run mcp_maestrly_edit?', kind: 'other' },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', name: 'mcp_other_read', title: 'Run mcp_other_read?', kind: 'other' },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+  })
 })
 
 describe('Antigravity image session permission policy', () => {

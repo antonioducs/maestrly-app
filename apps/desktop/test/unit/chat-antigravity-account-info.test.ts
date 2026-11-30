@@ -94,6 +94,43 @@ describe('Antigravity /usage report', () => {
     ).toEqual({ windows: [], error: 'Google AI could not read the quota: User not onboarded (no project ID)' })
   })
 
+  it('parses Antigravity CLI 1.5 TSV quota lines including weekly and five-hour buckets', () => {
+    const tsv = [
+      'Gemini 3 Pro\tWeekly\t84%\t2026-12-06T00:00:00Z',
+      'Gemini 3 Pro\tFive Hour\t60%\t2026-11-30T05:00:00Z',
+      'Claude and GPT\tWeekly\t100%\t',
+    ].join('\n')
+    expect(parseAntigravityUsageReport(tsv)).toEqual({
+      error: null,
+      windows: [
+        {
+          id: 'gemini-3-pro-weekly',
+          kind: 'weekly-model',
+          usedPercent: 16,
+          resetsAt: Date.parse('2026-12-06T00:00:00Z'),
+          durationMins: 10_080,
+          label: 'Gemini 3 Pro',
+        },
+        {
+          id: 'gemini-3-pro-five-hour',
+          kind: 'other',
+          usedPercent: 40,
+          resetsAt: Date.parse('2026-11-30T05:00:00Z'),
+          durationMins: 300,
+          label: 'Gemini 3 Pro · Five Hour',
+        },
+        {
+          id: 'claude-and-gpt-weekly',
+          kind: 'weekly-model',
+          usedPercent: 0,
+          resetsAt: null,
+          durationMins: 10_080,
+          label: 'Claude and GPT',
+        },
+      ],
+    })
+  })
+
   it('returns no windows for empty, unrelated, or unparseable reports', () => {
     expect(parseAntigravityUsageReport('')).toEqual({ windows: [], error: null })
     expect(parseAntigravityUsageReport('### Quota Limits\n- No quota limits reported.')).toEqual({

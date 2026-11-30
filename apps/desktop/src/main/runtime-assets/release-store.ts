@@ -22,9 +22,7 @@ export type RuntimeRejectionReason = 'failed' | 'rollback'
 
 interface StoredArtifact {
   readonly url: string
-  readonly sha512?: string
-  readonly sha256?: string
-  readonly googleOriginPending?: true
+  readonly sha512: string
   readonly downloadBytes: number
   readonly maxDownloadBytes: number
   readonly unpackedBytes: number
@@ -93,22 +91,13 @@ function parseArtifact(
   target: RuntimeTargetId
 ): StoredArtifact | null {
   if (!isRecord(value)) return null
-  const { url, sha512, sha256, googleOriginPending, downloadBytes, maxDownloadBytes, unpackedBytes } = value
-  if (url !== profile.artifactUrl(version, target)) return null
-  if (profile.id === 'antigravity-acp-runtime') {
-    if (sha512 !== undefined) return null
-    if (
-      googleOriginPending === true ? sha256 !== undefined : typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)
-    )
-      return null
-    if (googleOriginPending !== undefined && googleOriginPending !== true) return null
-  } else if (
-    typeof sha512 !== 'string' ||
-    !SHA512_BASE64.test(sha512) ||
-    sha256 !== undefined ||
-    googleOriginPending !== undefined
-  )
-    return null
+  const { url, sha512, downloadBytes, maxDownloadBytes, unpackedBytes } = value
+  if (typeof url !== 'string') return null
+  const validUrl = profile.isValidArtifactUrl
+    ? profile.isValidArtifactUrl(url, version, target)
+    : url === profile.artifactUrl(version, target)
+  if (!validUrl) return null
+  if (typeof sha512 !== 'string' || !SHA512_BASE64.test(sha512)) return null
   for (const size of [downloadBytes, maxDownloadBytes, unpackedBytes]) {
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) return null
   }
@@ -117,9 +106,7 @@ function parseArtifact(
   if ((unpackedBytes as number) > profile.maxUnpackedBytes) return null
   return {
     url,
-    ...(typeof sha512 === 'string' ? { sha512 } : {}),
-    ...(typeof sha256 === 'string' ? { sha256 } : {}),
-    ...(googleOriginPending === true ? { googleOriginPending: true as const } : {}),
+    sha512,
     downloadBytes: downloadBytes as number,
     maxDownloadBytes: maxDownloadBytes as number,
     unpackedBytes: unpackedBytes as number,
@@ -152,8 +139,7 @@ function parseState(profile: RuntimeReleaseProfile, raw: string | null, automati
   const accepted: StoredRelease[] = []
   for (const entry of Array.isArray(parsed.accepted) ? parsed.accepted : []) {
     const versioned = parseVersioned(profile, entry)
-    if (!versioned || versioned.artifact.googleOriginPending || !isRecord(entry) || !isTimestamp(entry.acceptedAt))
-      continue
+    if (!versioned || !isRecord(entry) || !isTimestamp(entry.acceptedAt)) continue
     const revision = entry.compatibilityRevision
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) continue
     if (accepted.some((item) => item.version === versioned.version && item.target === versioned.target)) continue
@@ -196,10 +182,6 @@ function toArtifact(
           ...(entry.hash.algorithm === 'sha512' && entry.hash.encoding === 'base64'
             ? { sha512: entry.hash.digest }
             : {}),
-          ...(entry.hash.algorithm === 'sha256' && entry.hash.encoding === 'hex' && entry.hash.digest
-            ? { sha256: entry.hash.digest }
-            : {}),
-          ...(entry.hash.provenance === 'google-origin-pending' ? { googleOriginPending: true } : {}),
           downloadBytes: entry.downloadBytes,
           maxDownloadBytes: entry.maxDownloadBytes,
           unpackedBytes: entry.unpackedBytes,
@@ -225,12 +207,8 @@ function toDefinition(
     version,
     targets: Object.freeze({
       [target]: profile.createTarget(target, version, {
+        url: artifact.url,
         sha512Base64: artifact.sha512,
-        ...(artifact.sha256
-          ? { googleIntegrity: { sha256: artifact.sha256 } }
-          : artifact.googleOriginPending
-            ? { googleIntegrity: { pending: true as const } }
-            : {}),
         downloadBytes: artifact.downloadBytes,
         maxDownloadBytes: artifact.maxDownloadBytes,
         unpackedBytes: artifact.unpackedBytes,
@@ -330,7 +308,6 @@ export class RuntimeReleaseStore {
   accept(definition: RuntimeAssetDefinition, compatibilityRevision: number): void {
     if (definition.id === this.profile.id && definition.version === this.embedded.version) return
     const artifact = toArtifact(this.profile, definition, this.target)
-    if (artifact.googleOriginPending) throw new Error('Pending Google artifacts cannot be accepted')
     const existing = this.acceptedDefinition(definition.version)
     if (
       existing &&

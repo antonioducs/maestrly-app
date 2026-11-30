@@ -1,7 +1,7 @@
 import type { ChatModelMeta } from '../../../shared/chat'
 import type { AcpConfigSelectOption, AcpSessionSetupResult } from '../acp/protocol'
 
-export type AntigravityEffort = 'low' | 'medium' | 'high'
+export type AntigravityEffort = 'low' | 'medium' | 'high' | 'xhigh'
 
 /**
  * One Maestrly model backed by one or more ACP `model` options. Antigravity encodes the thinking level in the
@@ -16,8 +16,8 @@ export interface AntigravityModelEntry {
   defaultEffort?: AntigravityEffort
 }
 
-const EFFORT_ORDER: readonly AntigravityEffort[] = ['low', 'medium', 'high']
-const EFFORT_SUFFIX = /^(.*\S)\s*\((High|Medium|Low)\)$/i
+const EFFORT_ORDER: readonly AntigravityEffort[] = ['low', 'medium', 'high', 'xhigh']
+const EFFORT_SUFFIX = /^(.*\S)\s*\((XHigh|High|Medium|Low)\)$/i
 
 export function parseAntigravityModelOptions(options: readonly AcpConfigSelectOption[]): AntigravityModelEntry[] {
   const entries: AntigravityModelEntry[] = []
@@ -45,7 +45,7 @@ export function parseAntigravityModelOptions(options: readonly AcpConfigSelectOp
     entry.efforts[effort] ??= option.value
   }
   for (const entry of entries) {
-    const defaultEffort = (['high', 'medium', 'low'] as const).find((effort) => entry.efforts[effort])
+    const defaultEffort = (['high', 'medium', 'low', 'xhigh'] as const).find((effort) => entry.efforts[effort])
     if (defaultEffort) entry.defaultEffort = defaultEffort
   }
   return entries

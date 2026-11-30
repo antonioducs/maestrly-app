@@ -1,7 +1,40 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { app } from 'electron'
+
+/** Managed Antigravity CLI agent profiles written inside each account's private home. */
+export const ANTIGRAVITY_CHAT_AGENT = 'maestrly-chat'
+export const ANTIGRAVITY_IMAGE_AGENT = 'maestrly-image'
+export const ANTIGRAVITY_SEARCH_AGENT = 'maestrly-search'
+
+const MANAGED_AGENTS: Readonly<Record<string, string>> = Object.freeze({
+  [ANTIGRAVITY_CHAT_AGENT]: [
+    '---',
+    `name: ${ANTIGRAVITY_CHAT_AGENT}`,
+    'description: Maestrly chat agent with built-in tools disabled',
+    'tools: []',
+    '---',
+    '',
+  ].join('\n'),
+  [ANTIGRAVITY_IMAGE_AGENT]: [
+    '---',
+    `name: ${ANTIGRAVITY_IMAGE_AGENT}`,
+    'description: Maestrly image generation helper',
+    'tools: [generate_image]',
+    '---',
+    '',
+  ].join('\n'),
+  [ANTIGRAVITY_SEARCH_AGENT]: [
+    '---',
+    `name: ${ANTIGRAVITY_SEARCH_AGENT}`,
+    'description: Maestrly web search helper',
+    'tools: [search_web]',
+    '---',
+    '',
+  ].join('\n'),
+})
 
 /** accountId becomes a directory name; separators or `..` would allow path traversal during logout. */
 const FILESYSTEM_SAFE_ACCOUNT_ID = /^[A-Za-z0-9_-]+$/
@@ -55,25 +88,43 @@ export function antigravityAccountRoot(accountId: string | null, userData: strin
 export const antigravityGeminiHome = (root: string): string => path.join(root, '.gemini')
 /** Scratch cwd of every ACP session: the server loads hooks from its cwd, so it must never be a user project. */
 export const antigravityWorkDir = (root: string): string => path.join(root, 'work')
-export const antigravityAcpHome = (root: string): string => path.join(antigravityGeminiHome(root), 'antigravity-acp')
-export const antigravityTokenPath = (root: string): string => path.join(antigravityAcpHome(root), 'acp_token.json')
+export const antigravityAcpHome = (root: string): string => path.join(antigravityGeminiHome(root), 'antigravity-cli')
+export const antigravityAgentsDir = (root: string): string => path.join(antigravityAcpHome(root), 'agents')
+export const antigravityTokenPath = (root: string): string =>
+  path.join(antigravityAcpHome(root), 'antigravity-oauth-token')
+
+/** Writes Maestrly's managed agent profiles (`maestrly-chat`, `maestrly-image`, `maestrly-search`) into the account home. */
+export async function ensureAntigravityAgentProfiles(root: string): Promise<void> {
+  const dir = antigravityAgentsDir(root)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await Promise.all(
+    Object.entries(MANAGED_AGENTS).map(([name, content]) =>
+      writeFile(path.join(dir, `${name}.md`), content, { mode: 0o600 })
+    )
+  )
+}
 
 /**
- * Reads only the non-secret `project_id` of the ACP token file. The refresh token and client secret are never
- * returned, logged, or copied.
+ * Reads only the non-secret account identifier (`id_token_email`, or `project_id` fallback) of the CLI token file.
+ * The OAuth access/refresh token is never returned, logged, or copied.
  */
 export function readAntigravityProjectId(root: string): string | null {
   try {
-    const parsed = JSON.parse(readFileSync(antigravityTokenPath(root), 'utf8')) as { project_id?: unknown } | null
+    const parsed = JSON.parse(readFileSync(antigravityTokenPath(root), 'utf8')) as {
+      id_token_email?: unknown
+      project_id?: unknown
+    } | null
+    const email = parsed?.id_token_email
+    if (typeof email === 'string' && email.trim()) return email.trim()
     const projectId = parsed?.project_id
-    return typeof projectId === 'string' && projectId.trim() ? projectId : null
+    return typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null
   } catch {
     return null
   }
 }
 
-export function antigravityFingerprint(projectId: string): string {
-  return `project:${createHash('sha256').update(projectId).digest('hex').slice(0, 32)}`
+export function antigravityFingerprint(accountKey: string): string {
+  return `account:${createHash('sha256').update(accountKey.toLowerCase()).digest('hex').slice(0, 32)}`
 }
 
 export function buildAntigravityProcessEnv(root: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -84,18 +135,25 @@ export function buildAntigravityProcessEnv(root: string, base: NodeJS.ProcessEnv
   env.HOME = root
   env.USERPROFILE = root
   env.GEMINI_HOME = antigravityGeminiHome(root)
-  // Keeps the OAuth token in the per-account directory instead of the shared macOS Keychain.
-  env.AGY_ACP_FORCE_FILE_STORAGE = '1'
+  // Keeps the OAuth token in the per-account directory instead of the OS Keychain, and disables CLI self-updates.
+  env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = '1'
   return env
 }
 
-/** The ACP registry launches the Linux build with an empty `--uid=` argument. */
-export function antigravityLaunchArgs(platform: NodeJS.Platform = process.platform): string[] {
-  return platform === 'linux' ? ['--uid='] : []
+/** Launches the official Antigravity CLI in per-session ACP mode with telemetry and default customizations disabled. */
+export function antigravityLaunchArgs(agent: string = ANTIGRAVITY_CHAT_AGENT): string[] {
+  return [
+    'acp',
+    '--process-per-session',
+    '--disable-telemetry',
+    '--include-default-customizations=false',
+    ...(agent ? ['--agent', agent] : []),
+  ]
 }
 
 export function antigravityServerExecutable(platform: NodeJS.Platform = process.platform): string {
-  return platform === 'win32' ? 'agy_acp_server.exe' : 'agy_acp_server.par'
+  return platform === 'win32' ? 'antigravity.exe' : 'antigravity'
 }
 
 /** Guards destructive cleanup: the path must be strictly inside `parent`. */

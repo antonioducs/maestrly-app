@@ -8,8 +8,7 @@ import { RUNTIME_ASSET_REGISTRY } from '../../src/main/runtime-assets/registry'
 let installation: string
 beforeEach(async () => {
   installation = await mkdtemp(path.join(os.tmpdir(), 'agy-compatibility-'))
-  for (const name of ['agy_acp_server.par', 'localharness_external'])
-    await writeFile(path.join(installation, name), 'fixture', { mode: 0o700 })
+  await writeFile(path.join(installation, 'antigravity'), 'fixture', { mode: 0o700 })
 })
 afterEach(async () => {
   await rm(installation, { recursive: true, force: true })
@@ -17,12 +16,12 @@ afterEach(async () => {
 const definition = RUNTIME_ASSET_REGISTRY['antigravity-acp-runtime']
 const initialize = {
   protocolVersion: 1,
-  agentInfo: { name: 'antigravity-acp', version: '1.2.1' },
+  agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
   authMethods: [{ id: 'oauth-personal', name: 'Google' }],
   agentCapabilities: {
     promptCapabilities: { image: true },
     mcpCapabilities: { http: true },
-    sessionCapabilities: { resume: {} },
+    sessionCapabilities: { resume: {}, close: {} },
   },
 }
 
@@ -35,10 +34,16 @@ describe('Antigravity isolated compatibility gate', () => {
       expect(options.cwd).not.toBe(installation)
       expect(options.env.HOME).toBe(path.join(temporary, 'home'))
       expect(options.env.GEMINI_HOME).toBe(path.join(temporary, 'home', '.gemini'))
-      expect(options.env.AGY_ACP_FORCE_FILE_STORAGE).toBe('1')
+      expect(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
+      expect(options.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1')
       for (const key of ['GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'NODE_OPTIONS', 'HTTPS_PROXY', 'DISPLAY'])
         expect(options.env[key]).toBeUndefined()
-      expect(options.args).toEqual(['--uid='])
+      expect(options.args).toEqual([
+        'acp',
+        '--process-per-session',
+        '--disable-telemetry',
+        '--include-default-customizations=false',
+      ])
       await mkdir(options.env.GEMINI_HOME, { recursive: true })
       await writeFile(path.join(options.env.GEMINI_HOME, 'probe'), 'synthetic state')
       return { client: { close }, initialize }
@@ -62,10 +67,12 @@ describe('Antigravity isolated compatibility gate', () => {
   })
   it.each([
     { ...initialize, protocolVersion: 2 },
-    { ...initialize, agentInfo: { name: 'antigravity-acp', version: '1.2.2' } },
+    { ...initialize, agentInfo: { name: 'antigravity-acp', version: '1.5.20' } },
+    { ...initialize, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.21' } },
     { ...initialize, agentCapabilities: {} },
     { ...initialize, authMethods: [] },
     { ...initialize, agentCapabilities: { ...initialize.agentCapabilities, sessionCapabilities: {} } },
+    { ...initialize, agentCapabilities: { ...initialize.agentCapabilities, sessionCapabilities: { resume: {} } } },
     { ...initialize, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: false } } },
   ])('rejects incompatible initialize responses and closes the process', async (result) => {
     const close = vi.fn(async () => undefined)
@@ -77,15 +84,15 @@ describe('Antigravity isolated compatibility gate', () => {
     ).rejects.toThrow(/Incompatible/)
     expect(close).toHaveBeenCalled()
   })
-  it('rejects a missing or non-executable helper before launching', async () => {
+  it('rejects a missing or non-executable binary before launching', async () => {
     const start = vi.fn()
-    await rm(path.join(installation, 'localharness_external'))
+    await rm(path.join(installation, 'antigravity'))
     await expect(
       validateAntigravityRuntime(installation, definition, new AbortController().signal, { target: 'mac-arm64', start })
     ).rejects.toThrow()
     if (process.platform !== 'win32') {
-      await writeFile(path.join(installation, 'localharness_external'), 'fixture')
-      await chmod(path.join(installation, 'localharness_external'), 0o600)
+      await writeFile(path.join(installation, 'antigravity'), 'fixture')
+      await chmod(path.join(installation, 'antigravity'), 0o600)
       await expect(
         validateAntigravityRuntime(installation, definition, new AbortController().signal, {
           target: 'mac-arm64',

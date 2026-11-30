@@ -1219,22 +1219,20 @@ selection, and integrity or manifest checks where their upstream format permits.
 The package wrapper stages one target architecture, rejects foreign native
 packages, verifies resources outside the ASAR, and enforces size/leakage budgets.
 
-The Google Antigravity ACP server is downloaded on sign-in and can be updated
-independently of Maestrly. Discovery reads bounded metadata from the ACP
-registry's `antigravity-acp/agent.json` on `raw.githubusercontent.com`, requiring a
-stable version and canonical per-platform `dl.google.com` archive URLs and launch
-arguments. Google does not publish checksums for these archives. The built-in
-version has measured SHA-256 pins; new versions rely on Google's HTTPS origin
-with redirects prohibited, then record a locally computed digest after layout
-checks and a credential-free ACP handshake. This is origin trust, not publisher
-signature verification. Subsequent downloads of an accepted version must match
-its recorded digest; accepted metadata and current/previous pointers support
-offline verification and rollback. Codex and Claude still require npm's published
-SHA-512 integrity.
+The Google Antigravity CLI is downloaded on sign-in and can be updated
+independently of Maestrly. Discovery reads bounded per-platform manifests from
+Google's official auto-updater (`antigravity-cli-auto-updater-974169037036.us-central1.run.app`),
+requiring a stable version, canonical `storage.googleapis.com/antigravity-public/antigravity-cli/`
+artifact URLs, and Google's published SHA-512 digest. Downloads verify that SHA-512
+digest before extracting the binary, running layout checks, and completing a
+credential-free `antigravity acp --process-per-session` handshake. Accepted metadata
+and current/previous pointers support offline verification and rollback, matching
+the SHA-512 verification used by Codex and Claude.
 
 The ACP validation process has a temporary home and working directory and no
 account credentials. It checks protocol, agent version and required advertised
-capabilities; it cannot prove authenticated model/tool behavior. An incompatible
+capabilities (including `session/close`, `session/resume`, HTTP MCP, and image
+prompts); it cannot prove authenticated model/tool behavior. An incompatible
 candidate is not activated. Desktop updates are manual by default; bots update
 installed ACP runtimes automatically. Active processes keep their leases until
 they exit. Bots recycle them only while idle; account homes and sign-in survive.

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  ANTIGRAVITY_CHAT_AGENT,
+  ANTIGRAVITY_IMAGE_AGENT,
   antigravityAccountRoot,
   antigravityFingerprint,
   antigravityLaunchArgs,
@@ -45,14 +47,20 @@ describe('Antigravity account paths', () => {
       HOME: root,
       USERPROFILE: root,
       GEMINI_HOME: path.join(root, '.gemini'),
-      AGY_ACP_FORCE_FILE_STORAGE: '1',
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+      AGY_CLI_DISABLE_AUTO_UPDATE: '1',
     })
   })
 
-  it('reads only a valid project id from the token file', () => {
+  it('reads id_token_email or project_id from the CLI token file', () => {
     const root = antigravityAccountRoot(null, temporary)
     expect(readAntigravityProjectId(root)).toBeNull()
     mkdirSync(path.dirname(antigravityTokenPath(root)), { recursive: true })
+    writeFileSync(
+      antigravityTokenPath(root),
+      JSON.stringify({ refresh_token: 's', id_token_email: 'user@example.test', project_id: 'p' })
+    )
+    expect(readAntigravityProjectId(root)).toBe('user@example.test')
     writeFileSync(antigravityTokenPath(root), JSON.stringify({ refresh_token: 's', project_id: 'p' }))
     expect(readAntigravityProjectId(root)).toBe('p')
     writeFileSync(antigravityTokenPath(root), '{not json')
@@ -61,17 +69,30 @@ describe('Antigravity account paths', () => {
     expect(readAntigravityProjectId(root)).toBeNull()
   })
 
-  it('derives a stable fingerprint that does not reveal the project id', () => {
-    expect(antigravityFingerprint('p')).toMatch(/^project:[0-9a-f]{32}$/)
+  it('derives a stable fingerprint that does not reveal the account identity', () => {
+    expect(antigravityFingerprint('user@example.test')).toMatch(/^account:[0-9a-f]{32}$/)
     expect(antigravityFingerprint('p')).toBe(antigravityFingerprint('p'))
     expect(antigravityFingerprint('p')).not.toContain('p:')
     expect(antigravityFingerprint('p')).not.toBe(antigravityFingerprint('q'))
   })
 
-  it('passes the Linux uid argument the ACP registry requires', () => {
-    expect(antigravityLaunchArgs('linux')).toEqual(['--uid='])
-    expect(antigravityLaunchArgs('darwin')).toEqual([])
-    expect(antigravityLaunchArgs('win32')).toEqual([])
+  it('builds Antigravity CLI ACP launch arguments with the managed agent profile', () => {
+    expect(antigravityLaunchArgs()).toEqual([
+      'acp',
+      '--process-per-session',
+      '--disable-telemetry',
+      '--include-default-customizations=false',
+      '--agent',
+      ANTIGRAVITY_CHAT_AGENT,
+    ])
+    expect(antigravityLaunchArgs(ANTIGRAVITY_IMAGE_AGENT)).toEqual([
+      'acp',
+      '--process-per-session',
+      '--disable-telemetry',
+      '--include-default-customizations=false',
+      '--agent',
+      ANTIGRAVITY_IMAGE_AGENT,
+    ])
   })
 
   it('guards destructive paths and reads the development override', () => {
