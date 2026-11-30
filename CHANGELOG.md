@@ -5,6 +5,21 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-11-30
+
+### Fixed
+
+- **Antigravity CLI 1.5.20 full tool availability**: limits declared MCP
+  tool schemas to a 45 KB budget (keeping core, skill, delegation, memory,
+  history, and plan tools declared) and routes remaining tools through
+  `get_tool_schemas` and `call_tool` so Antigravity's 20,000-token toolbox
+  limit no longer drops large tools such as `start_conversations`,
+  `memory_upsert`, `create_workspace`, and `todo_write`. Declared schemas also
+  drop regex patterns rejected by Go's RE2 engine (such as lookaheads in
+  `create_workspace`) while preserving full host-side validation. Existing
+  Google AI sessions start fresh once because of the updated tool signature.
+  See [Antigravity](docs/antigravity.md).
+
 ## [0.44.0] - 2026-11-30
 
 ### Changed
