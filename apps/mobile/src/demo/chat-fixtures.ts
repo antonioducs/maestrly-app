@@ -333,12 +333,12 @@ export const DEMO_CHATS: DemoChat[] = [
     '`30 8 * * 1-5` runs at 08:30 Monday to Friday, in the server’s time zone. Routines in Maestrly use a weekly schedule instead, so you pick the days and the time without writing cron.'
   ),
   quick(
-    'c-pricing',
-    'Pricing tiers for teams',
+    'c-hosting',
+    'Where to host my bot server',
     9 * DAY,
     sonnetAsk,
-    'Suggest pricing tiers for a team plan.',
-    '- **Starter:** 3 seats, community support\n- **Team:** 10 seats, shared environments, email support\n- **Business:** unlimited seats, SSO and an uptime commitment\n\nCompare them side by side:\n\n```inline-html\n<style>.tiers{display:flex;gap:12px}.tier{flex:1;padding:12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius)}</style>\n<div class="tiers"><div class="tier"><b>Starter</b><p>3 seats</p></div><div class="tier"><b>Team</b><p>10 seats</p><button onclick="maestrly.send(\'Tell me about Team\')">Ask about Team</button></div><div class="tier"><b>Business</b><p>Unlimited</p></div></div>\n```'
+    'Where should I run my bot server?',
+    '- **Laptop:** the quickest start, but the bots stop when it sleeps\n- **Home server:** always on and fully yours, with a bit of setup\n- **Cloud VPS:** reachable from anywhere, and you manage the machine\n\nCompare them side by side:\n\n```inline-html\n<style>.opts{display:flex;gap:12px}.opt{flex:1;padding:12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius)}</style>\n<div class="opts"><div class="opt"><b>Laptop</b><p>Quickest start</p></div><div class="opt"><b>Home server</b><p>Always on</p><button onclick="maestrly.send(\'Tell me about a home server\')">Ask more</button></div><div class="opt"><b>Cloud VPS</b><p>Reachable anywhere</p></div></div>\n```'
   ),
   quick(
     'c-docker',
@@ -483,12 +483,12 @@ export const DEMO_CHATS: DemoChat[] = [
   },
   quick(
     'c-faq',
-    'Pricing FAQ section',
+    'FAQ section for the landing page',
     11 * DAY,
     { ...codexAgent, mode: 'design' },
-    'Add an FAQ section under the pricing plans.',
-    'Added six questions under the plans, collapsed by default. The prototype is in `prototypes/pricing-faq/`; nothing in the site changed yet.',
-    { id: 'landing', branch: 'chat/pricing-faq' }
+    'Add an FAQ section under the features list.',
+    'Added six questions under the features list, collapsed by default. The prototype is in `prototypes/landing-faq/`; nothing in the site changed yet.',
+    { id: 'landing', branch: 'chat/landing-faq' }
   ),
   {
     ...quick(

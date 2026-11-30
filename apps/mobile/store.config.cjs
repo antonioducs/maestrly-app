@@ -16,13 +16,21 @@ const FIRST_VERSION = '0.1.0'
  */
 const RELEASE_NOTES = {
   '0.1.1': {
-    'en-US': `• Create bots from the phone in an environment your server already runs.
+    'en-US': `• A notifications center and an app badge show what waits on you.
+• Help a bot through its screen: see what it sees and take control from the phone.
+• Review a plan in a sheet with line comments and edits.
+• See your subscriptions' usage, the files your bots share, their routine runs and the conversations they start.
+• Create bots from the phone in an environment your server already runs.
 • Paste images into a message, choose the branch of a new workspace chat and see chats grouped by branch.
-• On iOS 26, dictation uses Apple's newest speech recognition.
+• Dictate through your server with OpenAI or Groq, or with Apple's newest speech recognition on iOS 26.
 • Approval cards show multi-line commands exactly as they will run.`,
-    'pt-BR': `• Crie bots pelo celular num ambiente que seu servidor já roda.
+    'pt-BR': `• Uma central de notificações e um selo no ícone mostram o que espera por você.
+• Ajude um bot pela tela dele: veja o que ele vê e assuma o controle pelo celular.
+• Revise um plano numa folha, com comentários por linha e edições.
+• Veja o consumo das suas assinaturas, os arquivos que seus bots compartilham, as rotinas deles e as conversas que iniciam.
+• Crie bots pelo celular num ambiente que seu servidor já roda.
 • Cole imagens numa mensagem, escolha a branch de um novo chat de workspace e veja os chats agrupados por branch.
-• No iOS 26, o ditado usa o reconhecimento de voz mais recente da Apple.
+• Dite pelo seu servidor com OpenAI ou Groq, ou com o reconhecimento de voz mais recente da Apple no iOS 26.
 • Os cartões de aprovação mostram comandos de várias linhas exatamente como vão rodar.`,
   },
 }
@@ -81,7 +89,7 @@ REGULATED INDUSTRY OR THIRD-PARTY MATERIAL
 Not applicable: the app does not operate in a regulated industry and contains no protected third-party material.
 
 BUSINESS MODEL
-The app, the Maestrly desktop app and the bot server are free and open source. Nothing can be bought, subscribed to or unlocked, in the app or outside it: there is no In-App Purchase, subscription, advertising, account, license key or link to buy anything. The bot server runs its AI agents with AI model accounts the person already has with third parties (an API key or an existing ChatGPT or Claude plan). The person signs in to them on the server, not in the app, and the app cannot buy, upgrade or manage them; Settings > "Subscriptions" only shows how much of those plans' limits the server has used. Sample chats on the demo server, such as "Pricing tiers for teams", are example content: the plans in them are not Maestrly plans and are not sold anywhere.`
+The app, the Maestrly desktop app and the bot server are free and open source. Nothing can be bought, subscribed to or unlocked, in the app or outside it: there is no In-App Purchase, subscription, advertising, account, license key or link to buy anything. The bot server runs its AI agents with AI model accounts the person already has with third parties (an API key or an existing ChatGPT or Claude plan). The person signs in to them on the server, not in the app, and the app cannot buy, upgrade or manage them; Settings > "Subscriptions" only shows how much of those plans' limits the server has used. The demo server's sample content, such as the weekly AI spend report of its "Ledger" bot, only shows a person's own AI provider costs: nothing in it is sold by Maestrly.`
 
 module.exports = {
   configVersion: 0,
