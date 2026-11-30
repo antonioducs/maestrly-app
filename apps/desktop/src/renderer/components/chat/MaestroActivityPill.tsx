@@ -69,7 +69,7 @@ export function MaestroActivityPill({
   }
 
   return (
-    <div ref={rootRef} className="absolute bottom-3 right-3 z-10">
+    <div ref={rootRef} className="absolute bottom-3 right-[max(0.75rem,calc((100%_-_var(--container-3xl))/2))] z-10">
       {open && (
         <div className="absolute bottom-full right-0 mb-2 flex max-h-[60vh] w-[min(30rem,calc(100vw-3rem))] flex-col overflow-hidden rounded-xl border border-white/[0.1] bg-[#15151a] shadow-xl">
           {total > 0 ? (
