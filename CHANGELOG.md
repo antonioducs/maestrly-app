@@ -5,6 +5,27 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-11-30
+
+### Changed
+
+- **Google AI subscription migrated to Antigravity CLI `1.5.20` (breaking)**:
+  replaces the legacy Python Antigravity ACP server with Google's official
+  native Go Antigravity CLI (`antigravity acp --process-per-session`). Downloads
+  verify SHA-512 digests from Google's official auto-updater manifests, account
+  quotas are read directly via `/usage`, turns report real token usage, context
+  occupancy, and `xhigh` reasoning effort, and finished sessions tear down
+  workers with `session/close`. Legacy `.gemini/antigravity-acp/acp_token.json`
+  tokens are not migrated, so existing Google AI users must sign in again after
+  updating. See [Antigravity](docs/antigravity.md).
+
+### Fixed
+
+- **Maestro swarm activity pill alignment**: aligns the Maestro swarm activity
+  badge and popover with the right edge of the centered `max-w-3xl` prompt
+  composer rather than pinning them to the right edge of the full chat
+  viewport.
+
 ## [0.43.2] - 2026-11-29
 
 ### Fixed
