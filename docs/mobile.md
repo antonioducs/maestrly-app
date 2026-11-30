@@ -428,8 +428,8 @@ For App Review and the stores:
   purpose and audience, setup and access, external services, regional
   differences and regulated material. A **Business model** section answers
   App Review's questions under Guideline 2.1(b): nothing is sold, and the demo
-  server's sample chats, such as **Pricing tiers for teams**, are not Maestrly
-  plans. Edit the notes in `store.config.cjs`, not in App Store Connect,
+  server's sample content, such as its weekly AI spend report, shows only a
+  person's own AI provider costs. Keep pricing or plan chats out of the demo. Edit the notes in `store.config.cjs`, not in App Store Connect,
   because each `submit` overwrites them.
 - The age rating's newer questions (social media, shared location, and dating
   and relationships) are answered **No** in App Store Connect, because the

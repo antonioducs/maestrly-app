@@ -66,8 +66,8 @@ try {
   await shoot('03-approval')
 
   await menuTab('drawer.chats')
-  await button(/^Pricing tiers for teams/).click()
-  await page.frameLocator('iframe[title="Interactive answer"]').getByText('Starter').waitFor()
+  await button(/^Where to host my bot server/).click()
+  await page.frameLocator('iframe[title="Interactive answer"]').getByText('Laptop').waitFor()
   await shoot('04-interactive-answer')
 
   await button(/^Setup:/).click()

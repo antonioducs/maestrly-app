@@ -391,11 +391,11 @@ try {
   await step('use an interactive answer', async () => {
     await openMenu()
     await page.getByRole('tab', { name: /^Chats/ }).click()
-    await button(/^Pricing tiers for teams/).click()
+    await button(/^Where to host my bot server/).click()
     // The block runs in a sandboxed frame of its own, not as source in the page.
     const frame = page.frameLocator('iframe[title="Interactive answer"]')
-    await frame.getByText('Starter').waitFor()
-    if (await page.getByText('<div class="tiers">').count()) throw new Error('The interface showed as source')
+    await frame.getByText('Laptop').waitFor()
+    if (await page.getByText('<div class="opts">').count()) throw new Error('The interface showed as source')
     // What it asks to send waits for the person to agree.
     const asked = new Promise((resolve) =>
       page.once('dialog', (dialog) => {
@@ -403,11 +403,11 @@ try {
         void dialog.accept()
       })
     )
-    await frame.getByRole('button', { name: 'Ask about Team' }).click()
-    if (!String(await asked).includes('Tell me about Team')) throw new Error('The confirmation did not show the message')
-    await page.getByText('Tell me about Team', { exact: true }).waitFor()
+    await frame.getByRole('button', { name: 'Ask more' }).click()
+    if (!String(await asked).includes('Tell me about a home server')) throw new Error('The confirmation did not show the message')
+    await page.getByText('Tell me about a home server', { exact: true }).waitFor()
     await button('Show code').click()
-    await page.getByText(/<div class="tiers">/).waitFor()
+    await page.getByText(/<div class="opts">/).waitFor()
     await button('Hide code').click()
   })
 
@@ -419,15 +419,15 @@ try {
     await button(/^Read-only role for auditors/).click()
     await page.getByText(/Auditors need to see accounts, invoices and the audit log/).waitFor()
     await openMenu()
-    if (await button(/^Pricing tiers for teams/).count()) throw new Error('Company listed a chat of Personal')
+    if (await button(/^Where to host my bot server/).count()) throw new Error('Company listed a chat of Personal')
     await button(/^Company, Running\. Choose a workspaces environment/).click()
     await page.getByRole('radio', { name: /^Personal/ }).click()
-    await button(/^Pricing tiers for teams/).waitFor()
+    await button(/^Where to host my bot server/).waitFor()
   })
 
   await step('review notifications, open a new item, and dismiss with undo', async () => {
-    //Wait for Pricing tiers for teams click to close drawer and reveal header bell.
-    await button(/^Pricing tiers for teams/).click()
+    //Wait for Where to host my bot server click to close drawer and reveal header bell.
+    await button(/^Where to host my bot server/).click()
     // Ensure background demo script (junoNightly) has settled so badge count is stable during the check.
     await button(/^Notifications, \d+ pending$/).waitFor()
     const bell = button(/^Notifications, \d+ pending$/)
