@@ -27,6 +27,7 @@ describe('Maestro swarm renderer contract', () => {
     expect(pill).toContain('chatMaestroSwarmStop(')
     expect(pill).toContain('openConversationById(')
     expect(pill).toContain('SubagentActivityList')
+    expect(pill).toContain('right-[max(0.75rem,calc((100%_-_var(--container-3xl))/2))]')
     expect(pill).not.toContain('OrchestrationGroups')
     expect(pill).not.toContain('maestro.run.')
   })
