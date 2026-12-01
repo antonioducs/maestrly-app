@@ -280,6 +280,17 @@ export class AntigravitySubscriptionManager {
     return true
   }
 
+  /**
+   * Lets a repair replace the installation this process runs from. Only an idle process closes: live sessions resume
+   * on the next one, while a running request or sign-in keeps it and the repair reports the runtime as in use.
+   */
+  async releaseRuntime(): Promise<boolean> {
+    if (this.loginController || this.uses > 0) return false
+    this.models = null
+    await this.closeConnection()
+    return true
+  }
+
   getStatus(): ChatSubscriptionAuthStatus {
     if (this.loginController) return { state: 'signing-in', authenticated: false }
     return this.statusAfterLogin()
@@ -1079,6 +1090,12 @@ export function getAntigravitySubscriptionManager(accountId: string | null = nul
 
 export function listAntigravitySubscriptionManagers(): AntigravitySubscriptionManager[] {
   return [...instances.values()]
+}
+
+/** Closes every idle account process before a repair; false when some account is still running a request. */
+export async function releaseAntigravityRuntimes(): Promise<boolean> {
+  const results = await Promise.all([...instances.values()].map((manager) => manager.releaseRuntime()))
+  return results.every(Boolean)
 }
 
 export async function disposeAntigravitySubscriptionManager(accountId: string | null): Promise<void> {

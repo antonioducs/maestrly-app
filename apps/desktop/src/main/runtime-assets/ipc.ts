@@ -13,6 +13,8 @@ import { isListedRuntimeAssetId, listedRuntimeAssetIds } from './visibility'
 
 export interface RuntimeAssetIpcDependencies {
   readonly emitChanged: (info: RuntimeAssetInfo) => void
+  /** Closes idle processes running from the installation, which would otherwise keep a repair from replacing it. */
+  readonly releaseRuntime?: (id: RuntimeAssetId) => Promise<unknown>
 }
 
 /** Bot-only runtimes are unknown outside bots, exactly like an id that does not exist. */
@@ -69,7 +71,12 @@ export function registerRuntimeAssetIpc(reg: IpcRegistrar, dependencies: Runtime
       isUpdatableRuntimeAssetId(valid) ? runtimeUpdates(valid).installInitial() : service.install(valid)
     )
   )
-  reg.mhandle('runtime-assets:repair', (_event, id) => operation(id, (valid) => service.repair(valid)))
+  reg.mhandle('runtime-assets:repair', (_event, id) =>
+    operation(id, async (valid) => {
+      await dependencies.releaseRuntime?.(valid)
+      return service.repair(valid)
+    })
+  )
   reg.mhandle('runtime-assets:remove', (_event, id) =>
     operation(id, async (valid) => {
       await service.remove(valid)

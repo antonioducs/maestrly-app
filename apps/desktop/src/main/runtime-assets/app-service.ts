@@ -1,4 +1,9 @@
-import { ANTIGRAVITY_COMPATIBILITY_REVISION, validateAntigravityRuntime } from './antigravity-compatibility'
+import {
+  ANTIGRAVITY_COMPATIBILITY_REVISION,
+  ANTIGRAVITY_SELF_UPDATE_ERROR,
+  antigravitySelfUpdated,
+  validateAntigravityRuntime,
+} from './antigravity-compatibility'
 import { ANTIGRAVITY_RELEASE_PROFILE, discoverAntigravityRelease } from './antigravity-releases'
 import { FLEET_BOT_ENV } from '@maestrly/bot-fleet-protocol'
 import { app } from 'electron'
@@ -378,6 +383,11 @@ async function buildRuntimeAssetInfo(id: RuntimeAssetId, includeDiskUsage: boole
     ? await directoryBytes(path.join(runtimeService.root, id))
     : (diskUsageCache.get(id) ?? 0)
   if (includeDiskUsage) diskUsageCache.set(id, diskUsageBytes)
+  const selfUpdated =
+    id === 'antigravity-acp-runtime' &&
+    status.state === 'corrupt' &&
+    !!status.path &&
+    (await antigravitySelfUpdated(status.path))
   const safeStatus: RuntimeAssetPublicStatus = {
     id,
     state: status.state,
@@ -385,8 +395,9 @@ async function buildRuntimeAssetInfo(id: RuntimeAssetId, includeDiskUsage: boole
     bytesDownloaded: status.bytesDownloaded,
     totalBytes: status.totalBytes,
     diskUsageBytes,
-    error:
-      status.error?.startsWith('Insufficient disk space') || status.error?.includes('cancelled')
+    error: selfUpdated
+      ? ANTIGRAVITY_SELF_UPDATE_ERROR
+      : status.error?.startsWith('Insufficient disk space') || status.error?.includes('cancelled')
         ? status.error
         : status.error
           ? 'Component operation failed. Retry or repair the component.'

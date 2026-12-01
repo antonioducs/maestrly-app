@@ -566,7 +566,7 @@ export class RuntimeAssetService {
   async repair(id: RuntimeAssetId, signal?: AbortSignal): Promise<RuntimeAssetStatus> {
     const current = await this.status(id)
     if (current.path && this.leases.has(current.path)) {
-      throw new Error(`Cannot repair ${id} while its installation is leased`)
+      throw new Error(`Cannot repair ${id} while it is in use. Wait for the requests using it to finish and retry.`)
     }
     return this.startInstall(id, true, signal)
   }

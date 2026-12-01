@@ -2,7 +2,10 @@ import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { validateAntigravityRuntime } from '../../src/main/runtime-assets/antigravity-compatibility'
+import {
+  antigravitySelfUpdated,
+  validateAntigravityRuntime,
+} from '../../src/main/runtime-assets/antigravity-compatibility'
 import { RUNTIME_ASSET_REGISTRY } from '../../src/main/runtime-assets/registry'
 
 let installation: string
@@ -25,6 +28,18 @@ const initialize = {
   },
 }
 
+describe('Antigravity self-update detection', () => {
+  it('recognizes the binary the CLI updater leaves behind, and nothing else', async () => {
+    expect(await antigravitySelfUpdated(installation)).toBe(false)
+    await writeFile(path.join(installation, 'antigravity.old'), 'fixture')
+    await writeFile(path.join(installation, 'other.1796155661585324000.old'), 'fixture')
+    expect(await antigravitySelfUpdated(installation)).toBe(false)
+    await writeFile(path.join(installation, 'antigravity.1796155661585324000.old'), 'fixture')
+    expect(await antigravitySelfUpdated(installation)).toBe(true)
+    expect(await antigravitySelfUpdated(path.join(installation, 'missing'))).toBe(false)
+  })
+})
+
 describe('Antigravity isolated compatibility gate', () => {
   it('uses a fresh credential-free home and scratch cwd, closes the process and removes its state', async () => {
     const close = vi.fn(async () => undefined)
@@ -35,7 +50,7 @@ describe('Antigravity isolated compatibility gate', () => {
       expect(options.env.HOME).toBe(path.join(temporary, 'home'))
       expect(options.env.GEMINI_HOME).toBe(path.join(temporary, 'home', '.gemini'))
       expect(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
-      expect(options.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1')
+      expect(options.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
       for (const key of ['GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'NODE_OPTIONS', 'HTTPS_PROXY', 'DISPLAY'])
         expect(options.env[key]).toBeUndefined()
       expect(options.args).toEqual([

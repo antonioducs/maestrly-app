@@ -48,7 +48,7 @@ describe('Antigravity account paths', () => {
       USERPROFILE: root,
       GEMINI_HOME: path.join(root, '.gemini'),
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
-      AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+      AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
     })
   })
 

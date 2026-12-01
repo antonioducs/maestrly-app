@@ -172,6 +172,29 @@ describe('runtime asset IPC', () => {
     expect(emitChanged).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'github-copilot-runtime' }))
   })
 
+  it('releases the processes running from an installation before repairing it', async () => {
+    const order: string[] = []
+    const releaseRuntime = vi.fn(async (id: RuntimeAssetId) => {
+      order.push(`release:${id}`)
+    })
+    mocks.service.repair.mockImplementationOnce(async (id: RuntimeAssetId) => {
+      order.push(`repair:${id}`)
+      return { id, state: 'ready' }
+    })
+    const repairs = new Map<string, (...args: unknown[]) => unknown>()
+    registerRuntimeAssetIpc(
+      {
+        handle: vi.fn(),
+        mhandle: (channel: string, fn: (...args: unknown[]) => unknown) => repairs.set(channel, fn),
+        on: vi.fn(),
+        mon: vi.fn(),
+      } as unknown as IpcRegistrar,
+      { emitChanged, releaseRuntime }
+    )
+    await repairs.get('runtime-assets:repair')?.({}, 'antigravity-acp-runtime')
+    expect(order).toEqual(['release:antigravity-acp-runtime', 'repair:antigravity-acp-runtime'])
+  })
+
   it('routes Codex first installs through the release controller only', async () => {
     await mutations.get('runtime-assets:install')?.({}, 'codex-runtime')
     expect(mocks.updates.installInitial).toHaveBeenCalledTimes(1)

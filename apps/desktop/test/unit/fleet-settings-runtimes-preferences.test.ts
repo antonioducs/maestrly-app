@@ -11,6 +11,10 @@ const fake = vi.hoisted(() => ({
   controllers: new Map<string, ReturnType<typeof controller>>(),
   inUse: [] as { version: string; source: 'managed' }[],
   read: vi.fn(),
+  releaseAntigravity: vi.fn(async () => true),
+}))
+vi.mock('../../src/main/chat/antigravity-subscription/manager', () => ({
+  releaseAntigravityRuntimes: fake.releaseAntigravity,
 }))
 vi.mock('../../src/main/runtime-assets/app-service', () => ({
   runtimeAssetProgressInfo: (id: string) => {
@@ -59,6 +63,7 @@ beforeEach(() => {
   fake.controllers.clear()
   fake.inUse = []
   fake.read.mockClear()
+  fake.releaseAntigravity.mockClear()
   for (const id of assets) {
     fake.infos.set(id, {
       id,
@@ -98,6 +103,37 @@ describe('environment runtime settings', () => {
     const google = result.runtimes[2]
     await runtimeAction({ id: google.id, expectedRevision: google.revision, action: 'install' })
     expect(fake.controllers.get('antigravity-acp-runtime')!.installInitial).toHaveBeenCalledOnce()
+  })
+
+  it('releases idle Google processes before reinstalling a damaged installation in place', async () => {
+    const order: string[] = []
+    fake.releaseAntigravity.mockImplementationOnce(async () => {
+      order.push('release')
+      return true
+    })
+    const control = fake.controllers.get('antigravity-acp-runtime')!
+    control.installInitial.mockImplementationOnce(async () => {
+      order.push('install')
+      return fake.infos.get('antigravity-acp-runtime')!.status
+    })
+    fake.infos.get('antigravity-acp-runtime')!.status = {
+      id: 'antigravity-acp-runtime',
+      state: 'corrupt',
+      version: '1.0.0',
+      diskUsageBytes: 0,
+    }
+    const damaged = await row('antigravity-acp')
+    expect(damaged).toMatchObject({ state: 'error', error: 'install-failed' })
+    expect(damaged.allowedActions).toContain('install')
+    await runtimeAction({ id: damaged.id, expectedRevision: damaged.revision, action: 'install' })
+    await vi.waitFor(() => expect(order).toEqual(['release', 'install']))
+
+    const codex = fake.infos.get('codex-runtime')!
+    codex.status = { id: codex.id, state: 'corrupt', version: '1.0.0', diskUsageBytes: 0 }
+    const other = await row('codex')
+    await runtimeAction({ id: 'codex', expectedRevision: other.revision, action: 'install' })
+    expect(fake.controllers.get('codex-runtime')!.installInitial).toHaveBeenCalledOnce()
+    expect(fake.releaseAntigravity).toHaveBeenCalledOnce()
   })
 
   it.each(ids)('starts %s updates promptly and permits polling/cancellation', async (id) => {

@@ -66,6 +66,31 @@ describe('Antigravity runtime recycling', () => {
     expect(fake.requests('authenticate')).toHaveLength(1)
   })
 
+  it('releases the runtime lease for a repair only once no request is running', async () => {
+    const leases: ReturnType<typeof vi.fn>[] = []
+    const manager = fake.manager({
+      resolveRuntime: async () => {
+        const release = vi.fn()
+        leases.push(release)
+        return { command: process.execPath, args: [FAKE_ACP_AGENT], release }
+      },
+    })
+    await manager.login()
+    const identity = manager.getAccountIdentity()
+    const releaseTurn = manager.retain()
+    const first = await manager.connection()
+    expect(await manager.releaseRuntime()).toBe(false)
+    expect(first.client.alive).toBe(true)
+    expect(leases[1]).not.toHaveBeenCalled()
+    releaseTurn()
+    expect(await manager.releaseRuntime()).toBe(true)
+    await first.client.exited
+    expect(leases[1]).toHaveBeenCalledTimes(1)
+    expect(manager.getAccountIdentity()).toEqual(identity)
+    const second = await manager.connection()
+    expect(second.generation).toBeGreaterThan(first.generation)
+  })
+
   it('does not recycle a request admitted after the environment idle snapshot, even if it already ended', async () => {
     const manager = fake.manager()
     await manager.login()

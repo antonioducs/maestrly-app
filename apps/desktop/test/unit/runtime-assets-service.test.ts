@@ -456,7 +456,7 @@ describe('RuntimeAssetService', () => {
     expect(await service.status('whisper-model')).toMatchObject({ state: 'ready', path: installed.path })
     const lease = await service.acquireLease('whisper-model')
 
-    await expect(service.repair('whisper-model')).rejects.toThrow(/leased/i)
+    await expect(service.repair('whisper-model')).rejects.toThrow(/while it is in use/i)
 
     expect(await service.status('whisper-model')).toMatchObject({ state: 'ready', path: installed.path })
     expect(deps.downloader).toHaveBeenCalledTimes(1)
