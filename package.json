@@ -83,6 +83,7 @@
   "overrides": {
     "glob@>=9 <14.0.6": "14.0.7",
     "minimatch@>=9 <11.0.8": "11.0.10",
+    "tar@>=7.5.22 <8": "7.5.21",
     "@connectrpc/connect-node": {
       "undici": "6.28.1"
     },
