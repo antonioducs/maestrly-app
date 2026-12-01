@@ -137,7 +137,9 @@ export function buildAntigravityProcessEnv(root: string, base: NodeJS.ProcessEnv
   env.GEMINI_HOME = antigravityGeminiHome(root)
   // Keeps the OAuth token in the per-account directory instead of the OS Keychain, and disables CLI self-updates.
   env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'
-  env.AGY_CLI_DISABLE_AUTO_UPDATE = '1'
+  // Only the literal `true` disables it (1.5.20 and 1.5.21 ignore `1`). A self-update rewrites the managed binary
+  // in place, which fails its verification and leaves the runtime unusable until it is repaired.
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true'
   return env
 }
 

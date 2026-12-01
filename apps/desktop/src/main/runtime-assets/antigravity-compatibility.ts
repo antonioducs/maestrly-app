@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AcpClient, type AcpClientOptions } from '../chat/acp/client'
@@ -18,7 +18,7 @@ export function antigravityValidationEnvironment(
     HOME: home,
     GEMINI_HOME: path.join(home, '.gemini'),
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
-    AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
     USERPROFILE: home,
     XDG_CONFIG_HOME: path.join(home, 'config'),
     XDG_CACHE_HOME: path.join(home, 'cache'),
@@ -34,6 +34,21 @@ export function antigravityValidationEnvironment(
   if (inherited.SystemRoot) env.SystemRoot = inherited.SystemRoot
   if (inherited.WINDIR) env.WINDIR = inherited.WINDIR
   return env
+}
+
+/** The CLI's own updater keeps the binary it replaced next to the new one as `antigravity.<timestamp>.old`. */
+const SELF_UPDATE_LEFTOVER = /^antigravity(?:\.exe)?\.\d+\.old$/
+
+export const ANTIGRAVITY_SELF_UPDATE_ERROR =
+  'The Antigravity CLI updated itself outside Maestrly. Repair the component to restore the verified version.'
+
+/** Whether a damaged installation was rewritten by the CLI's self-update rather than corrupted otherwise. */
+export async function antigravitySelfUpdated(installationPath: string): Promise<boolean> {
+  try {
+    return (await readdir(installationPath)).some((entry) => SELF_UPDATE_LEFTOVER.test(entry))
+  } catch {
+    return false
+  }
 }
 
 /**

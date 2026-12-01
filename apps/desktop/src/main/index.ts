@@ -283,6 +283,7 @@ import {
 import { cleanupToolOutputs } from './chat/tool-output-store'
 import { attachmentPreviewRoot, clearAttachmentPreviews } from './chat/attachment-artifacts'
 import { registerRuntimeAssetIpc } from './runtime-assets/ipc'
+import { releaseAntigravityRuntimes } from './chat/antigravity-subscription/manager'
 import { registerBotIpc } from './bot/ipc'
 import { FLEET_OWNER_SEEN_FEATURE } from '@maestrly/bot-fleet-protocol'
 import { fleetScopedRegistrar, registerFleetClientIpc } from './fleet/client/ipc'
@@ -1242,6 +1243,9 @@ function registerIpc(): void {
     emitChanged: (info) => {
       broadcast('runtime-assets:changed', info)
       if (info.id === 'wake-model' || info.id === 'local-ml-runtime') void wake()?.apply()
+    },
+    releaseRuntime: async (id) => {
+      if (id === 'antigravity-acp-runtime') await releaseAntigravityRuntimes()
     },
   })
   registerBotIpc(reg)

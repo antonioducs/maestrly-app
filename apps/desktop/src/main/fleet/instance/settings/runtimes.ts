@@ -1,5 +1,6 @@
 import type { FleetEnvironmentSettingsService, FleetSettingsOutput } from '@maestrly/bot-fleet-protocol'
 import type { UpdatableRuntimeAssetId } from '../../../../shared/runtime-assets'
+import { releaseAntigravityRuntimes } from '../../../chat/antigravity-subscription/manager'
 import { runtimeAssetProgressInfo, runtimeUpdates } from '../../../runtime-assets/app-service'
 import { runtimesInUse } from '../runtimes'
 import { InstanceHttpError } from '../server'
@@ -137,7 +138,13 @@ export const runtimeAction: FleetEnvironmentSettingsService['runtimeAction'] = a
         )
     }
     try {
-      const task = action === 'install' ? controller.installInitial() : controller[action]()
+      // A damaged installation is reinstalled in place: idle processes still running from it would keep it leased.
+      const task =
+        action !== 'install'
+          ? controller[action]()
+          : assetId === 'antigravity-acp-runtime'
+            ? releaseAntigravityRuntimes().then(() => controller.installInitial())
+            : controller.installInitial()
       void task
         .then((result) => {
           if (result.error && result.error !== 'cancelled') fail()
