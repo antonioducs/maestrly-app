@@ -5,6 +5,27 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.44.2] - 2026-12-02
+
+### Fixed
+
+- **Antigravity managed runtime self-update prevention**: passes
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` (instead of `1`, which Antigravity CLI
+  `1.5.20` and `1.5.21` ignored during `/usage` probes) to every Antigravity
+  process and compatibility check so the CLI no longer overwrites its managed
+  installation outside Maestrly. **Repair** on desktop and **Install** under a
+  bot environment's runtimes now close idle Antigravity processes first (or
+  report the runtime as in use while a request or sign-in is active), and
+  damaged installations with `antigravity.<timestamp>.old` leftovers report that
+  the CLI updated itself outside Maestrly. Already-affected installations still
+  need one **Repair** on desktop (or **Install** in a bot environment) after
+  updating. See [Antigravity](docs/antigravity.md).
+- **Security dependency updates**: updates `ws` (`8.22.2` → `8.23.1`),
+  `node-forge` (`1.4.3` → `1.4.4`), `cross-spawn` (`7.0.6` → `7.1.2`), and
+  `terser` (`5.51.2` → `5.51.4`), raises the `glob` (`14.0.7`) and `minimatch`
+  (`11.0.10`) overrides, and pins build-time `tar` to `7.5.21` to clear
+  published security advisories.
+
 ## [0.44.1] - 2026-11-30
 
 ### Fixed
