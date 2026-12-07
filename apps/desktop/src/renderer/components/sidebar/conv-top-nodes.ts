@@ -97,3 +97,37 @@ export function buildConvTopNodes(convs: Conversation[]): ConvTopNode[] {
   }
   return nodes
 }
+
+/** Return Maestro orchestrator ids for one dispatch folder, including derived conversations promoted to Maestro. */
+export function maestroOrchestratorIdsInDispatchGroup(
+  rootId: string,
+  members: readonly Conversation[],
+  findConversation?: (id: string) => Conversation | undefined
+): string[] {
+  const ids = new Set<string>()
+  const rootConv = findConversation?.(rootId) ?? members.find((m) => m.id === rootId)
+  if (rootConv?.experience === 'maestro') ids.add(rootId)
+  for (const member of members) {
+    if (member.experience === 'maestro') ids.add(member.id)
+    const sourceId = member.dispatchOrigin?.sourceConversationId
+    if (sourceId && !ids.has(sourceId) && findConversation?.(sourceId)?.experience === 'maestro') {
+      ids.add(sourceId)
+    }
+  }
+  return [...ids]
+}
+
+/** Return Maestro orchestrator conversation ids present in any dispatch folder (root, member, or member's source). */
+export function maestroOrchestratorIdsForDispatchNodes(
+  nodes: readonly ConvTopNode[],
+  findConversation?: (id: string) => Conversation | undefined
+): string[] {
+  const ids = new Set<string>()
+  for (const node of nodes) {
+    if (node.kind !== 'dispatch') continue
+    for (const id of maestroOrchestratorIdsInDispatchGroup(node.info.rootId, node.members, findConversation)) {
+      ids.add(id)
+    }
+  }
+  return [...ids]
+}

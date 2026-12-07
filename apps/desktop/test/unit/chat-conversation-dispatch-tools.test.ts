@@ -12,7 +12,9 @@ const h = vi.hoisted(() => ({
   findGithubRepositoriesForChat: vi.fn(),
   createdWorkspaceIdsForTurn: vi.fn((_source: string, _origin: string): string[] => []),
   getConfirmConversationDispatch: vi.fn(() => true),
-  dispatchOriginsFor: vi.fn((_ids: readonly string[]) => new Map<string, unknown>()),
+  getConversationDispatchByDestination: vi.fn(
+    (_id: string): { kind: 'task' | 'plan'; phase: string; sourceConversationId: string } | null => null
+  ),
   resolveConversationDispatchSettingsFor: vi.fn(),
   getConversationMaestroConfig: vi.fn(),
   ensureSwarmTasks: vi.fn(),
@@ -22,9 +24,9 @@ vi.mock('../../src/main/store/settings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/main/store/settings')>()),
   getConfirmConversationDispatch: h.getConfirmConversationDispatch,
 }))
-vi.mock('../../src/main/store/conversations', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/main/store/conversations')>()),
-  dispatchOriginsFor: h.dispatchOriginsFor,
+vi.mock('../../src/main/conversation-dispatch-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/main/conversation-dispatch-store')>()),
+  getConversationDispatchByDestination: h.getConversationDispatchByDestination,
 }))
 
 vi.mock('../../src/main/conversation-dispatch-service', () => ({
@@ -127,7 +129,7 @@ afterEach(() => {
   vi.clearAllMocks()
   h.createdWorkspaceIdsForTurn.mockReturnValue([])
   h.getConfirmConversationDispatch.mockReturnValue(true)
-  h.dispatchOriginsFor.mockReturnValue(new Map())
+  h.getConversationDispatchByDestination.mockReturnValue(null)
 })
 
 describe('conversation dispatch tool surface', () => {
@@ -287,7 +289,11 @@ describe('conversation dispatch tool surface', () => {
     it('never lets a conversation an agent created start others on its own', async () => {
       ready()
       h.getConfirmConversationDispatch.mockReturnValue(false)
-      h.dispatchOriginsFor.mockReturnValue(new Map([['source', { sourceConversationId: 'parent' }]]))
+      h.getConversationDispatchByDestination.mockReturnValue({
+        kind: 'task',
+        phase: 'started',
+        sourceConversationId: 'parent',
+      })
       hostTurn()
       const runtime = conversationDispatchRuntimeFor('source', 'agent')!
       const result = await startConversationsTool.execute(BATCH, context({ conversationDispatch: runtime }))
@@ -298,6 +304,43 @@ describe('conversation dispatch tool surface', () => {
         context({ conversationDispatch: runtime })
       )
       expect(created).toMatchObject({ ok: false, code: 'unavailable' })
+    })
+
+    it('allows a conversation created by a person-approved plan handoff to start others when confirmation is off', async () => {
+      ready()
+      h.getConfirmConversationDispatch.mockReturnValue(false)
+      h.getConversationDispatchByDestination.mockReturnValue({
+        kind: 'plan',
+        phase: 'started',
+        sourceConversationId: 'parent',
+      })
+      hostTurn()
+      const runtime = conversationDispatchRuntimeFor('source', 'agent')!
+      const result = await startConversationsTool.execute(BATCH, context({ conversationDispatch: runtime }))
+      expect(result.ok).toBe(true)
+      expect(h.dispatchBatch).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores discarded or deleted task dispatch rows on host turns', async () => {
+      ready()
+      h.getConfirmConversationDispatch.mockReturnValue(false)
+      for (const phase of ['discarded', 'deleted'] as const) {
+        h.dispatchBatch.mockClear()
+        h.getConversationDispatchByDestination.mockReturnValue({
+          kind: 'task',
+          phase,
+          sourceConversationId: 'parent',
+        })
+        const origin = hostTurn()
+        try {
+          const runtime = conversationDispatchRuntimeFor('source', 'agent')!
+          const result = await startConversationsTool.execute(BATCH, context({ conversationDispatch: runtime }))
+          expect(result.ok).toBe(true)
+          expect(h.dispatchBatch).toHaveBeenCalledTimes(1)
+        } finally {
+          clearHumanTurnOrigin(origin.conversationId, origin.token)
+        }
+      }
     })
 
     it('expires with the turn', async () => {
@@ -598,20 +641,39 @@ describe('conversation dispatch tool surface', () => {
       expect(h.dispatchBatch).not.toHaveBeenCalled()
     })
 
-    it('refuses a Maestro conversation created by a dispatch (agent-created)', async () => {
+    it('allows a conversation promoted to Maestro to dispatch workers even when it originated from a plan or task dispatch', async () => {
       setupMaestro()
-      h.dispatchOriginsFor.mockReturnValue(new Map([['source', { sourceConversationId: 'parent' }]]))
-      hostTurn()
-      const runtime = conversationDispatchRuntimeFor('source', 'maestro')!
-      const res = await startConversationsTool.execute(
-        { tasks: [{ requestKey: 'T-1', title: 'Build', prompt: 'Do it', agent: 'builder' }] },
-        context({ conversationDispatch: runtime })
-      )
-      expect(res.ok).toBe(false)
-      expect(res.error).toMatch(/agent created this conversation/)
-      expect(res.items).toEqual([])
-      expect(h.dispatchBatch).not.toHaveBeenCalled()
-      expect(h.ensureSwarmTasks).not.toHaveBeenCalled()
+      h.getConfirmConversationDispatch.mockReturnValue(true)
+      for (const kind of ['plan', 'task'] as const) {
+        h.getConversationDispatchByDestination.mockReturnValue({
+          kind,
+          phase: 'started',
+          sourceConversationId: 'parent',
+        })
+        for (const [startTurn, expectedOriginKey] of [
+          [() => humanTurn('Execute o plano'), 'message:msg-1'],
+          [() => hostTurn(), 'message:msg-host'],
+        ] as const) {
+          h.dispatchBatch.mockClear()
+          h.ensureSwarmTasks.mockClear()
+          const origin = startTurn()
+          try {
+            const runtime = conversationDispatchRuntimeFor('source', 'maestro')!
+            const res = await startConversationsTool.execute(
+              { tasks: [{ requestKey: 'T-1', title: 'Build', prompt: 'Do it', agent: 'builder' }] },
+              context({ conversationDispatch: runtime })
+            )
+            expect(res.ok).toBe(true)
+            expect(h.ensureSwarmTasks).toHaveBeenCalledWith('source', [
+              { key: 'T-1', title: 'Build', resourceId: 'builder' },
+            ])
+            expect(h.dispatchBatch).toHaveBeenCalledTimes(1)
+            expect(h.dispatchBatch.mock.calls[0][0].grant.originKey).toBe(expectedOriginKey)
+          } finally {
+            clearHumanTurnOrigin(origin.conversationId, origin.token)
+          }
+        }
+      }
     })
 
     it('refuses the whole batch when agent is passed outside Maestro', async () => {

@@ -30,7 +30,11 @@ import { StatusIcon, type AgentStatus } from '@/components/sidebar/StatusIcon'
 import type { DragHandle } from '@/components/sidebar/WorkspaceConvList'
 import { dropdownKit, contextKit } from '@/components/sidebar/menu-kit'
 import { activeSiblingSource, type useSidebarMenus } from '@/components/sidebar/use-sidebar-menus'
-import type { DispatchConversationGroupInfo, SharedConversationGroupInfo } from '@/components/sidebar/conv-top-nodes'
+import {
+  maestroOrchestratorIdsInDispatchGroup,
+  type DispatchConversationGroupInfo,
+  type SharedConversationGroupInfo,
+} from '@/components/sidebar/conv-top-nodes'
 import { compactAge } from '@/components/sidebar/relative-time'
 import type { MouseEvent } from 'react'
 
@@ -385,7 +389,7 @@ export function useConvRows({
     const folderAttention = members.some((mm) => attention.has(mm.id))
     const rootInFolder = members.some((mm) => mm.id === info.rootId)
     const rootConv = findConversation?.(info.rootId) ?? members.find((mm) => mm.id === info.rootId)
-    const isMaestroFolder = rootConv?.experience === 'maestro'
+    const isMaestroFolder = maestroOrchestratorIdsInDispatchGroup(info.rootId, members, findConversation).length > 0
     const rootName = rootConv?.name ?? info.rootName
     const originConv = rootInFolder ? undefined : rootConv
     const originTarget = originConv ? { conv: originConv, onOpen: onSelect } : undefined
