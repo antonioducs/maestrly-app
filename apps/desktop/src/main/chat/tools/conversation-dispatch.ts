@@ -144,13 +144,15 @@ async function confirmConversationBatch(askQuestion: AskQuestion, batch: Convers
 
 /**
  * Why a turn the app ran on its own may not use these tools now, or null when it may: only while the owner keeps the
- * confirmation off (except Maestro, where worker results wake host turns that must dispatch), and never in a
- * conversation an agent created. Read on every call, so the setting applies at once.
+ * confirmation off, and never in a conversation an agent created (`kind === 'task'`). Plan handoffs (`kind === 'plan'`)
+ * were started by the person, and Maestro conversations are always created or promoted by the person so they bypass
+ * this check. Read on every call, so the setting applies at once.
  */
-async function hostTurnRefusal(conversationId: string, skipConfirmCheck = false): Promise<string | null> {
-  const store = await import('../../store')
-  if (!skipConfirmCheck && store.getConfirmConversationDispatch()) return conversationDispatchDenialMessage('host-turn')
-  if (store.dispatchOriginsFor([conversationId]).has(conversationId))
+async function hostTurnRefusal(conversationId: string): Promise<string | null> {
+  const [store, dispatchStore] = await Promise.all([import('../../store'), import('../../conversation-dispatch-store')])
+  if (store.getConfirmConversationDispatch()) return conversationDispatchDenialMessage('host-turn')
+  const record = dispatchStore.getConversationDispatchByDestination(conversationId)
+  if (record && record.kind === 'task' && record.phase !== 'discarded' && record.phase !== 'deleted')
     return conversationDispatchDenialMessage('agent-created')
   return null
 }
@@ -159,9 +161,10 @@ async function hostTurnRefusal(conversationId: string, skipConfirmCheck = false)
  * Runtime for the turn currently admitted in `conversationId`, or undefined when the tools must not be offered:
  * Plan mode and turns run for nobody in this app. Ask receives it too: creating a project is judged by the agent
  * from the conversation, and starting conversations is still checked against the message when it runs. Maestro
- * orchestrators dispatch Agent Pool workers in isolated worktrees with reportBack enabled, including on host turns
- * woken by worker results. A turn the app ran on its own in another conversation gets a runtime that refuses unless
- * the owner turned the confirmation off (see hostTurnRefusal).
+ * orchestrators are always created or promoted by the person and dispatch Agent Pool workers in isolated worktrees
+ * with reportBack enabled, including on host turns (approved plans and worker results). A turn the app ran on its own
+ * in another conversation gets a runtime that refuses unless the owner turned the confirmation off (see
+ * hostTurnRefusal).
  */
 export function conversationDispatchRuntimeFor(
   conversationId: string,
@@ -170,12 +173,7 @@ export function conversationDispatchRuntimeFor(
   if (!conversationDispatchToolsAllowed(mode)) return undefined
   const origin = currentHumanTurnOrigin(conversationId) ?? currentHostTurnOrigin(conversationId)
   if (!origin) return undefined
-  const refusal = () =>
-    mode === 'maestro'
-      ? hostTurnRefusal(conversationId, true)
-      : origin.host
-        ? hostTurnRefusal(conversationId)
-        : Promise.resolve(null)
+  const refusal = () => (mode !== 'maestro' && origin.host ? hostTurnRefusal(conversationId) : Promise.resolve(null))
   return {
     async listWorkspaces() {
       const refused = await refusal()

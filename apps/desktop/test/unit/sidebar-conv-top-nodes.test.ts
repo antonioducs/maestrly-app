@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { buildConvTopNodes } from '../../src/renderer/components/sidebar/conv-top-nodes'
+import {
+  buildConvTopNodes,
+  maestroOrchestratorIdsForDispatchNodes,
+  maestroOrchestratorIdsInDispatchGroup,
+} from '../../src/renderer/components/sidebar/conv-top-nodes'
 import type { ProjectConversation } from '../../src/shared/conversation'
 
 function conversation(id: string, overrides: Partial<ProjectConversation> = {}): ProjectConversation {
@@ -191,5 +195,81 @@ describe('buildConvTopNodes', () => {
       'conv:bystander',
       'group:/repo/other:other-1,other-2',
     ])
+  })
+})
+
+describe('maestroOrchestratorIdsForDispatchNodes', () => {
+  it('returns the root when the dispatch folder root is Maestro', () => {
+    const root = conversation('root', { experience: 'maestro', createdAt: 10 })
+    const worker = conversation('worker-1', {
+      createdAt: 20,
+      dispatchOrigin: {
+        sourceConversationId: 'root',
+        sourceName: 'root',
+        rootConversationId: 'root',
+        rootName: 'root',
+      },
+    })
+    const nodes = buildConvTopNodes([root, worker])
+
+    expect(maestroOrchestratorIdsForDispatchNodes(nodes)).toEqual(['root'])
+  })
+
+  it('includes a derived conversation promoted to Maestro under a Standard root', () => {
+    const root = conversation('root', { experience: 'standard', createdAt: 10 })
+    const promoted = conversation('promoted', {
+      experience: 'maestro',
+      createdAt: 20,
+      dispatchOrigin: {
+        sourceConversationId: 'root',
+        sourceName: 'root',
+        rootConversationId: 'root',
+        rootName: 'root',
+      },
+    })
+    const worker = conversation('worker-1', {
+      experience: 'standard',
+      createdAt: 30,
+      dispatchOrigin: {
+        sourceConversationId: 'promoted',
+        sourceName: 'promoted',
+        rootConversationId: 'root',
+        rootName: 'root',
+      },
+    })
+    const nodes = buildConvTopNodes([root, promoted, worker])
+
+    expect(maestroOrchestratorIdsForDispatchNodes(nodes)).toEqual(['promoted'])
+    expect(maestroOrchestratorIdsInDispatchGroup('root', [root, promoted, worker])).toEqual(['promoted'])
+  })
+
+  it('resolves an external Maestro source via findConversation and deduplicates ids', () => {
+    const externalMaestro = conversation('external-maestro', { experience: 'maestro', createdAt: 15 })
+    const root = conversation('root', { experience: 'maestro', createdAt: 10 })
+    const workerA = conversation('worker-a', {
+      createdAt: 20,
+      dispatchOrigin: {
+        sourceConversationId: 'external-maestro',
+        sourceName: 'external-maestro',
+        rootConversationId: 'root',
+        rootName: 'root',
+      },
+    })
+    const workerB = conversation('worker-b', {
+      createdAt: 30,
+      dispatchOrigin: {
+        sourceConversationId: 'external-maestro',
+        sourceName: 'external-maestro',
+        rootConversationId: 'root',
+        rootName: 'root',
+      },
+    })
+    const lookup = new Map<string, ProjectConversation>([
+      [root.id, root],
+      [externalMaestro.id, externalMaestro],
+    ])
+    const nodes = buildConvTopNodes([workerA, workerB])
+
+    expect(maestroOrchestratorIdsForDispatchNodes(nodes, (id) => lookup.get(id))).toEqual(['root', 'external-maestro'])
   })
 })
