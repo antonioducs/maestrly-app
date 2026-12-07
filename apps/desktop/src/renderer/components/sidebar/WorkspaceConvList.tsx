@@ -3,7 +3,12 @@ import type { Conversation } from '../../../preload'
 import type { MaestroSwarmTask } from '../../../shared/maestro-swarm'
 import { useMaestroSwarmPhases } from '@/lib/use-maestro-swarm'
 import { useReorder } from '@/lib/use-reorder'
-import type { ConvTopNode, DispatchConversationGroupInfo, SharedConversationGroupInfo } from './conv-top-nodes'
+import {
+  maestroOrchestratorIdsForDispatchNodes,
+  type ConvTopNode,
+  type DispatchConversationGroupInfo,
+  type SharedConversationGroupInfo,
+} from './conv-top-nodes'
 
 export type DragHandle = HTMLAttributes<HTMLElement> & { draggable?: boolean }
 
@@ -37,15 +42,10 @@ export function WorkspaceConvList({
     swarmTasks: ReadonlyMap<string, MaestroSwarmTask>
   ) => ReactNode
 }) {
-  const maestroDispatchRootIds = useMemo(() => {
-    const ids: string[] = []
-    for (const node of nodes) {
-      if (node.kind !== 'dispatch') continue
-      const rootConv = findConversation?.(node.info.rootId) ?? node.members.find((m) => m.id === node.info.rootId)
-      if (rootConv?.experience === 'maestro') ids.push(node.info.rootId)
-    }
-    return ids
-  }, [nodes, findConversation])
+  const maestroDispatchRootIds = useMemo(
+    () => maestroOrchestratorIdsForDispatchNodes(nodes, findConversation),
+    [nodes, findConversation]
+  )
 
   const swarmTasks = useMaestroSwarmPhases(maestroDispatchRootIds)
 
