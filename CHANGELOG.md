@@ -5,6 +5,22 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.44.3] - 2026-12-08
+
+### Fixed
+
+- **Antigravity CLI 1.5.26+ MCP tool compatibility**: marks Maestrly's
+  loopback host MCP server with `_meta.antigravity.forceAllToolsEager` so
+  Antigravity CLI `1.5.26+` keeps declaring Maestrly tools eagerly across new
+  and resumed sessions and subagents instead of defaulting to lazy
+  `call_mcp_tool` routing. Permission checks and tool-name resolution also
+  handle `call_mcp_tool` calls targeting `maestrly` and optional `default_api:`
+  prefixes while rejecting mismatched MCP servers and spoofed titles. See
+  [Antigravity](docs/antigravity.md).
+- **Security dependency updates**: updates `dompurify` (`3.4.17` → `3.5.1`)
+  and adds reviewed temporary allowlist exceptions for build-time-only `glob`
+  and `tar` dependencies that do not ship in the packaged application.
+
 ## [0.44.2] - 2026-12-02
 
 ### Fixed
