@@ -48,7 +48,34 @@ describe('Antigravity stream mapper', () => {
         _meta: { mcp: { server: 'maestrly', tool: 'read_file' } },
       })
     ).toEqual([])
+    expect(
+      mapper.push({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'y',
+        name: 'default_api:mcp_maestrly_bash',
+        title: 'Run default_api:mcp_maestrly_bash',
+      })
+    ).toEqual([])
+    expect(
+      mapper.push({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'z',
+        name: 'call_mcp_tool',
+        title: 'MCP Tool bash',
+        rawInput: { ServerName: 'maestrly', ToolName: 'bash', Arguments: { command: 'ls' } },
+      })
+    ).toEqual([])
     expect(mapper.state.ignoredNativeTools).toEqual([])
+    expect(
+      mapper.push({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'w',
+        name: 'call_mcp_tool',
+        title: 'MCP Tool other',
+        rawInput: { ServerName: 'other', ToolName: 'other', Arguments: {} },
+      })
+    ).toEqual([])
+    expect(mapper.state.ignoredNativeTools).toEqual(['MCP Tool other'])
   })
 
   it('records native tool calls without rendering them', () => {

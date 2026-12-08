@@ -302,7 +302,11 @@ describe('Antigravity chat runner', () => {
     }
     expect(params._meta).toEqual({ antigravity: { systemPrompt: { append: expect.any(String) } } })
     expect(params.mcpServers).toHaveLength(1)
-    expect(params.mcpServers[0]).toMatchObject({ type: 'http', name: 'maestrly' })
+    expect(params.mcpServers[0]).toMatchObject({
+      type: 'http',
+      name: 'maestrly',
+      _meta: { antigravity: { forceAllToolsEager: true } },
+    })
     expect(params.cwd).toMatch(/[\\/]work$/)
     expect(params.cwd).not.toBe(cwd)
     const systemPrompt = systemPromptText(created)

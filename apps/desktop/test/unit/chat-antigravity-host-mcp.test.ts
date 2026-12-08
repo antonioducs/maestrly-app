@@ -68,7 +68,11 @@ function activeTurn(): AntigravityActiveTurn & {
 describe('Antigravity host MCP server', () => {
   it('requires the per-toolset bearer and a loopback host', async () => {
     const toolset = await registerAntigravityHostToolset(tools)
-    expect(toolset.mcpServer).toMatchObject({ type: 'http', name: 'maestrly' })
+    expect(toolset.mcpServer).toMatchObject({
+      type: 'http',
+      name: 'maestrly',
+      _meta: { antigravity: { forceAllToolsEager: true } },
+    })
     expect(toolset.mcpServer.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f-]{36}$/)
     expect((await post(toolset, { jsonrpc: '2.0', id: 1, method: 'ping' }, {})).status).toBe(401)
     expect(

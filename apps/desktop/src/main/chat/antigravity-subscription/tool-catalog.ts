@@ -25,6 +25,7 @@ export const ANTIGRAVITY_TOOL_SCHEMAS_TOOL = 'get_tool_schemas'
 export const ANTIGRAVITY_CALL_TOOL = 'call_tool'
 /** Antigravity names the function of an MCP tool `mcp_<server>_<tool>`. */
 export const ANTIGRAVITY_FUNCTION_PREFIX = `mcp_${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
+const DEFAULT_API_PREFIX = 'default_api:'
 const LEGACY_PREFIX = `${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
 const TOOL_SCHEMAS_MAX_NAMES = 25
 const SUMMARY_MAX_CHARS = 160
@@ -239,11 +240,12 @@ export function planAntigravityToolCatalog(
 /** The tool a name given by the model refers to: as listed, or with the function or legacy server prefix. */
 export function resolveAntigravityToolName(specs: readonly HostToolSpec[], name: string): HostToolSpec | undefined {
   const trimmed = name.trim()
+  const normalized = trimmed.startsWith(DEFAULT_API_PREFIX) ? trimmed.slice(DEFAULT_API_PREFIX.length) : trimmed
   const index = new Map(specs.map((spec) => [spec.name, spec]))
-  const exact = index.get(trimmed)
+  const exact = index.get(normalized)
   if (exact) return exact
   for (const prefix of [ANTIGRAVITY_FUNCTION_PREFIX, LEGACY_PREFIX]) {
-    const spec = trimmed.startsWith(prefix) ? index.get(trimmed.slice(prefix.length)) : undefined
+    const spec = normalized.startsWith(prefix) ? index.get(normalized.slice(prefix.length)) : undefined
     if (spec) return spec
   }
   return undefined

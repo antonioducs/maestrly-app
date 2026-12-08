@@ -77,6 +77,119 @@ describe('Antigravity permission policy', () => {
       })
     ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
   })
+
+  it('allows default_api-prefixed mcp_maestrly_* tool calls and rejects native tools spoofing the title', () => {
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'default_api:mcp_maestrly_bash',
+          title: 'Run default_api:mcp_maestrly_bash',
+          kind: 'other',
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', title: 'Run default_api:mcp_maestrly_edit?', kind: 'other' },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', name: 'run_command', title: 'Run mcp_maestrly_bash', kind: 'execute' },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'mcp_maestrly_bash',
+          title: 'Run mcp_maestrly_bash',
+          _meta: { mcp: { server: 'other', tool: 'bash' } },
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+  })
+
+  it('allows lazy call_mcp_tool only when it targets the maestrly server', () => {
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'call_mcp_tool',
+          title: 'MCP Tool bash',
+          kind: 'execute',
+          rawInput: { ServerName: 'maestrly', ToolName: 'bash', Arguments: { command: 'ls' } },
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'default_api:call_mcp_tool',
+          title: 'MCP Tool bash',
+          kind: 'execute',
+          rawInput: JSON.stringify({ ServerName: 'maestrly', ToolName: 'bash', Arguments: {} }),
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'call_mcp_tool',
+          title: 'MCP Tool bash',
+          args: { ServerName: 'maestrly', ToolName: 'bash', Arguments: {} },
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'call_mcp_tool',
+          title: 'Run mcp_maestrly_bash',
+          rawInput: { ServerName: 'other', ToolName: 'bash', Arguments: {} },
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'call_mcp_tool',
+          title: 'MCP Tool bash',
+          rawInput: { ServerName: 'other', serverName: 'maestrly', ToolName: 'bash' },
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(
+      decideAntigravityPermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', name: 'call_mcp_tool', title: 'MCP Tool bash' },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+  })
 })
 
 describe('Antigravity image session permission policy', () => {
@@ -90,6 +203,29 @@ describe('Antigravity image session permission policy', () => {
     const decide = createAntigravityImagePermissionPolicy()
     expect(decide(imageCall())).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
     expect(decide(imageCall())).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+  })
+
+  it('allows default_api:generate_image and rejects other named tools mentioning generate_image', () => {
+    const decide = createAntigravityImagePermissionPolicy()
+    expect(
+      decide({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', name: 'run_command', title: 'Run generate_image', kind: 'execute' },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(
+      decide({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 't',
+          name: 'default_api:generate_image',
+          title: 'Run default_api:generate_image',
+          kind: 'other',
+        },
+        options: ALL_OPTIONS,
+      })
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
   })
 
   it('keeps rejecting other built-in tools', () => {

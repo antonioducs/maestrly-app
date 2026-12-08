@@ -232,6 +232,8 @@ describe('Antigravity tool declarations budget', () => {
     const specs = [...core, ...mcp]
     expect(resolveAntigravityToolName(specs, 'mcp_3')?.name).toBe('mcp_3')
     expect(resolveAntigravityToolName(specs, ' mcp_maestrly_mcp_3 ')?.name).toBe('mcp_3')
+    expect(resolveAntigravityToolName(specs, 'default_api:mcp_maestrly_mcp_3')?.name).toBe('mcp_3')
+    expect(resolveAntigravityToolName(specs, 'default_api:read')?.name).toBe('read')
     expect(resolveAntigravityToolName(specs, 'maestrly_read')?.name).toBe('read')
     expect(resolveAntigravityToolName(specs, 'nope')).toBeUndefined()
   })
