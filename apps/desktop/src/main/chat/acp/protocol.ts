@@ -16,6 +16,7 @@ export interface AcpMcpServerHttp {
   name: string
   url: string
   headers: { name: string; value: string }[]
+  _meta?: Record<string, unknown>
 }
 
 export interface AcpConfigSelectOption {
@@ -86,6 +87,7 @@ export type AcpToolCallUpdate = {
   name?: string
   title?: string
   status?: string
+  args?: unknown
   rawInput?: unknown
   _meta?: AcpToolCallMeta
 }
@@ -124,6 +126,7 @@ export interface AcpPermissionRequest {
     name?: string
     title?: string
     kind?: string
+    args?: unknown
     rawInput?: unknown
     _meta?: AcpToolCallMeta
   }

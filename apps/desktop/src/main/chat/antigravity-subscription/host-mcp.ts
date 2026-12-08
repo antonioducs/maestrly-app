@@ -345,6 +345,8 @@ export async function registerAntigravityHostToolset(
       name: ANTIGRAVITY_HOST_MCP_SERVER_NAME,
       url: `http://127.0.0.1:${port}/mcp/${key}`,
       headers: [{ name: 'Authorization', value: `Bearer ${token.toString()}` }],
+      // Antigravity CLI 1.5.26+ defaults MCP servers to lazy `call_mcp_tool` unless opted into eager declarations.
+      _meta: { antigravity: { forceAllToolsEager: true } },
     },
     setActiveTurn(turn) {
       state.activeTurn = turn

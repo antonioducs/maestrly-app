@@ -3,21 +3,62 @@ import type { AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest } 
 /** Name of the loopback MCP server that hosts Maestrly's tools for Antigravity sessions. */
 export const ANTIGRAVITY_HOST_MCP_SERVER_NAME = 'maestrly'
 
+const DEFAULT_API_PREFIX = 'default_api:'
+const CALL_MCP_TOOL_NAME = 'call_mcp_tool'
 const HOST_MCP_TOOL_PREFIX = `mcp_${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
-const HOST_MCP_TITLE_PATTERN = new RegExp(`^Run\\s+${HOST_MCP_TOOL_PREFIX}[A-Za-z0-9_.-]+`)
+const HOST_MCP_TITLE_PATTERN = new RegExp(`^Run\\s+(?:default_api:)?${HOST_MCP_TOOL_PREFIX}[A-Za-z0-9_.-]+`)
+
+function stripDefaultApiPrefix(name: string): string {
+  return name.startsWith(DEFAULT_API_PREFIX) ? name.slice(DEFAULT_API_PREFIX.length) : name
+}
+
+function readCallMcpServerName(input: unknown): string | null {
+  let value = input
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return null
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const server = record.ServerName ?? record.serverName ?? record.server_name
+  return typeof server === 'string' ? server : null
+}
 
 /**
- * Identifies tool calls routed to Maestrly's own loopback MCP server. The Antigravity CLI exposes HTTP MCP tools
- * with `name: "mcp_maestrly_<tool>"` (and without `_meta.mcp.server`), while earlier servers set `_meta.mcp.server`.
+ * Identifies tool calls routed to Maestrly's own loopback MCP server. Antigravity CLI 1.5.x omits `_meta.mcp.server`
+ * and sends eager calls as `mcp_maestrly_<tool>` (optionally prefixed with `default_api:`), or lazy calls through
+ * `call_mcp_tool` with `ServerName: "maestrly"`. Earlier servers set `_meta.mcp.server`.
  */
 export function isMaestrlyHostMcpTool(
-  toolCall: { name?: unknown; title?: unknown; _meta?: { mcp?: { server?: unknown } } } | null | undefined
+  toolCall:
+    | {
+        name?: unknown
+        title?: unknown
+        args?: unknown
+        rawInput?: unknown
+        _meta?: { mcp?: { server?: unknown } }
+      }
+    | null
+    | undefined
 ): boolean {
   if (!toolCall) return false
-  if (toolCall._meta?.mcp?.server === ANTIGRAVITY_HOST_MCP_SERVER_NAME) return true
-  if (typeof toolCall.name === 'string' && toolCall.name.startsWith(HOST_MCP_TOOL_PREFIX)) return true
-  if (typeof toolCall.title === 'string' && HOST_MCP_TITLE_PATTERN.test(toolCall.title)) return true
-  return false
+  if (typeof toolCall._meta?.mcp?.server === 'string') {
+    return toolCall._meta.mcp.server === ANTIGRAVITY_HOST_MCP_SERVER_NAME
+  }
+  const rawName = typeof toolCall.name === 'string' ? toolCall.name.trim() : ''
+  if (rawName) {
+    const name = stripDefaultApiPrefix(rawName)
+    if (name.startsWith(HOST_MCP_TOOL_PREFIX)) return true
+    if (name === CALL_MCP_TOOL_NAME) {
+      const input = toolCall.rawInput !== undefined ? toolCall.rawInput : toolCall.args
+      return readCallMcpServerName(input) === ANTIGRAVITY_HOST_MCP_SERVER_NAME
+    }
+    return false
+  }
+  return typeof toolCall.title === 'string' && HOST_MCP_TITLE_PATTERN.test(toolCall.title)
 }
 
 const CANCELLED: AcpPermissionOutcome = { outcome: { outcome: 'cancelled' } }
@@ -64,7 +105,8 @@ function createSingleBuiltinPermissionPolicy(
     const value = request as Partial<AcpPermissionRequest> | null | undefined
     const toolCall = value?.toolCall
     const options = Array.isArray(value?.options) ? value.options : []
-    const matchesTool = toolCall?.name === toolName || title.test(toolCall?.title ?? '')
+    const rawName = typeof toolCall?.name === 'string' ? toolCall.name.trim() : ''
+    const matchesTool = rawName ? stripDefaultApiPrefix(rawName) === toolName : title.test(toolCall?.title ?? '')
     if (granted || !toolCall || toolCall._meta?.mcp || isMaestrlyHostMcpTool(toolCall) || !matchesTool) {
       return decideAntigravityPermission(request)
     }
