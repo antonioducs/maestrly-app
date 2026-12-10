@@ -649,7 +649,15 @@ describe('routes and helpers', () => {
     })
     for (const everyMinutes of [1, 14, 1441, 30.5])
       expect(fleetRoutineScheduleSchema.safeParse({ kind: 'interval', everyMinutes }).success).toBe(false)
-    expect(FLEET_ROUTINE_LIMITS).toEqual({ intervalMinMinutes: 15, intervalMaxMinutes: 1440, botCreatedMax: 10 })
+    expect(FLEET_ROUTINE_LIMITS).toEqual({
+      intervalMinMinutes: 15,
+      intervalMaxMinutes: 1440,
+      botCreatedMax: 10,
+      fixedTimesMax: 24,
+      everyDaysMin: 1,
+      everyDaysMax: 365,
+      cronMaxLength: 120,
+    })
     const at = '2026-09-25T10:00:00.000Z'
     const routine = {
       id: 'r1',

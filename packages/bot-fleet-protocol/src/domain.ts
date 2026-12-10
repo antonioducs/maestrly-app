@@ -1087,44 +1087,181 @@ export type FleetInteractionResolution = z.infer<typeof fleetInteractionResoluti
 export const fleetInboxItemSchema = z.object({ botId: fleetBotIdSchema, interaction: fleetPendingInteractionSchema })
 export type FleetInboxItem = z.infer<typeof fleetInboxItemSchema>
 
-export const fleetWeeklyScheduleSchema = z.object({
-  kind: z.literal('weekly'),
-  time: z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/),
-  days: z
-    .array(z.number().int().min(1).max(7))
-    .max(7)
-    .refine((days) => new Set(days).size === days.length, 'days must be unique'),
-  timezone: z.string().min(1).max(64),
-})
+export function isValidCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day
+}
+
+const fleetTimeSchema = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/)
+const fleetDateSchema = z
+  .string()
+  .regex(/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/)
+  .refine(isValidCalendarDate, 'Invalid calendar date')
+const fleetTimezoneSchema = z.string().min(1).max(64)
+const fleetIsoWeekdaysSchema = z
+  .array(z.number().int().min(1).max(7))
+  .max(7)
+  .refine((days) => new Set(days).size === days.length, 'days must be unique')
+const fleetFixedTimesSchema = z
+  .array(fleetTimeSchema)
+  .min(1)
+  .max(FLEET_ROUTINE_LIMITS.fixedTimesMax)
+  .refine((times) => new Set(times).size === times.length, 'times must be unique')
+
+/** Single-time weekly schedule used by environment backups (kept strictly v1). */
+export const fleetBackupWeeklyScheduleSchema = z
+  .object({
+    kind: z.literal('weekly'),
+    time: fleetTimeSchema,
+    days: fleetIsoWeekdaysSchema,
+    timezone: fleetTimezoneSchema,
+  })
+  .strict()
+export type FleetBackupWeeklySchedule = z.infer<typeof fleetBackupWeeklyScheduleSchema>
+
+export const fleetWeeklyScheduleSchema = z
+  .object({
+    kind: z.literal('weekly'),
+    time: fleetTimeSchema,
+    /** Optional sorted unique list of HH:MM times in the day (1..24). Omitted when only `time` runs. */
+    times: fleetFixedTimesSchema.optional(),
+    days: fleetIsoWeekdaysSchema,
+    timezone: fleetTimezoneSchema,
+  })
+  .refine((value) => !value.times || value.times.includes(value.time), 'time must be included in times')
 export type FleetWeeklySchedule = z.infer<typeof fleetWeeklyScheduleSchema>
-/** Runs every `everyMinutes` from when it is created, enabled or rescheduled. */
-export const fleetIntervalScheduleSchema = z.object({
-  kind: z.literal('interval'),
-  everyMinutes: z
-    .number()
-    .int()
-    .min(FLEET_ROUTINE_LIMITS.intervalMinMinutes)
-    .max(FLEET_ROUTINE_LIMITS.intervalMaxMinutes),
-})
+
+/** Local time window [start, end] inclusive. Overnight windows have start > end. */
+export const fleetTimeWindowSchema = z
+  .object({
+    start: fleetTimeSchema,
+    end: fleetTimeSchema,
+  })
+  .refine((value) => value.start !== value.end, 'window start and end must differ')
+export type FleetTimeWindow = z.infer<typeof fleetTimeWindowSchema>
+
+/** Runs every `everyMinutes`, optionally restricted to ISO weekdays and/or a local time window. */
+export const fleetIntervalScheduleSchema = z
+  .object({
+    kind: z.literal('interval'),
+    everyMinutes: z
+      .number()
+      .int()
+      .min(FLEET_ROUTINE_LIMITS.intervalMinMinutes)
+      .max(FLEET_ROUTINE_LIMITS.intervalMaxMinutes),
+    days: fleetIsoWeekdaysSchema.optional(),
+    window: fleetTimeWindowSchema.optional(),
+    timezone: fleetTimezoneSchema.optional(),
+  })
+  .refine(
+    (value) => (!(value.days && value.days.length > 0) && !value.window) || Boolean(value.timezone),
+    'timezone is required when interval restricts days or window'
+  )
 export type FleetIntervalSchedule = z.infer<typeof fleetIntervalScheduleSchema>
+
+/** Runs once at a specific local date and time, then disables itself automatically. */
+export const fleetOnceScheduleSchema = z.object({
+  kind: z.literal('once'),
+  date: fleetDateSchema,
+  time: fleetTimeSchema,
+  timezone: fleetTimezoneSchema,
+})
+export type FleetOnceSchedule = z.infer<typeof fleetOnceScheduleSchema>
+
+/** Runs every N calendar days from `startDate` at one or more fixed local times. */
+export const fleetEveryDaysScheduleSchema = z
+  .object({
+    kind: z.literal('every_days'),
+    everyDays: z
+      .number()
+      .int()
+      .min(FLEET_ROUTINE_LIMITS.everyDaysMin)
+      .max(FLEET_ROUTINE_LIMITS.everyDaysMax),
+    startDate: fleetDateSchema,
+    time: fleetTimeSchema,
+    times: fleetFixedTimesSchema.optional(),
+    timezone: fleetTimezoneSchema,
+  })
+  .refine((value) => !value.times || value.times.includes(value.time), 'time must be included in times')
+export type FleetEveryDaysSchedule = z.infer<typeof fleetEveryDaysScheduleSchema>
+
+/** Nth weekday of a month: 1st..4th or last (-1), with ISO weekday 1 (Monday)..7 (Sunday). */
+export const fleetMonthlyWeekdaySchema = z.object({
+  ordinal: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(-1)]),
+  day: z.number().int().min(1).max(7),
+})
+export type FleetMonthlyWeekday = z.infer<typeof fleetMonthlyWeekdaySchema>
+
+const MAX_MONTH_DAYS = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const
+
+/** Runs monthly (or only in `months` for quarterly/annual schedules) by calendar days or nth weekday. */
+export const fleetMonthlyScheduleSchema = z
+  .object({
+    kind: z.literal('monthly'),
+    daysOfMonth: z
+      .array(z.number().int().refine((d) => (d >= 1 && d <= 31) || d === -1, 'day must be 1..31 or -1'))
+      .min(1)
+      .max(31)
+      .refine((days) => new Set(days).size === days.length, 'daysOfMonth must be unique')
+      .optional(),
+    weekday: fleetMonthlyWeekdaySchema.optional(),
+    months: z
+      .array(z.number().int().min(1).max(12))
+      .max(12)
+      .refine((months) => new Set(months).size === months.length, 'months must be unique')
+      .optional(),
+    time: fleetTimeSchema,
+    times: fleetFixedTimesSchema.optional(),
+    timezone: fleetTimezoneSchema,
+  })
+  .refine(
+    (value) => (value.daysOfMonth !== undefined) !== (value.weekday !== undefined),
+    'Provide exactly one of daysOfMonth or weekday'
+  )
+  .refine((value) => !value.times || value.times.includes(value.time), 'time must be included in times')
+  .refine((value) => {
+    if (!value.daysOfMonth || !value.months || value.months.length === 0) return true
+    return value.months.some((month) => value.daysOfMonth!.some((day) => day === -1 || day <= MAX_MONTH_DAYS[month]))
+  }, 'Selected daysOfMonth never occur in the selected months')
+export type FleetMonthlySchedule = z.infer<typeof fleetMonthlyScheduleSchema>
+
+/** Runs on a standard 5-field POSIX cron expression in `timezone`. */
+export const fleetCronScheduleSchema = z.object({
+  kind: z.literal('cron'),
+  expression: z.string().trim().min(9).max(FLEET_ROUTINE_LIMITS.cronMaxLength),
+  timezone: fleetTimezoneSchema,
+})
+export type FleetCronSchedule = z.infer<typeof fleetCronScheduleSchema>
+
 export const fleetRoutineScheduleSchema = z.discriminatedUnion('kind', [
   fleetWeeklyScheduleSchema,
   fleetIntervalScheduleSchema,
+  fleetOnceScheduleSchema,
+  fleetEveryDaysScheduleSchema,
+  fleetMonthlyScheduleSchema,
+  fleetCronScheduleSchema,
 ])
 export type FleetRoutineSchedule = z.infer<typeof fleetRoutineScheduleSchema>
 
 export const fleetBackupProviderSchema = z.enum(['s3', 'gcs', 'drive'])
 export type FleetBackupProvider = z.infer<typeof fleetBackupProviderSchema>
 export const fleetBackupScheduleSchema = z.discriminatedUnion('kind', [
-  fleetWeeklyScheduleSchema,
-  z.object({
-    kind: z.literal('interval'),
-    everyMinutes: z
-      .number()
-      .int()
-      .min(FLEET_BACKUP_LIMITS.intervalMinMinutes)
-      .max(FLEET_BACKUP_LIMITS.intervalMaxMinutes),
-  }),
+  fleetBackupWeeklyScheduleSchema,
+  z
+    .object({
+      kind: z.literal('interval'),
+      everyMinutes: z
+        .number()
+        .int()
+        .min(FLEET_BACKUP_LIMITS.intervalMinMinutes)
+        .max(FLEET_BACKUP_LIMITS.intervalMaxMinutes),
+    })
+    .strict(),
 ])
 export type FleetBackupSchedule = z.infer<typeof fleetBackupScheduleSchema>
 export const fleetBackupRetentionSchema = z
