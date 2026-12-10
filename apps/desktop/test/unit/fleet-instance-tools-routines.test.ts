@@ -186,3 +186,128 @@ it('updates and deletes with encoded paths and exposes gateway refusal messages'
     await f.server.close()
   }
 })
+
+it('creates and updates v2 bot routine schedules (once, multi-time weekly, windowed interval, every_days, monthly, cron)', async () => {
+  const f = await fixture()
+  try {
+    const tools = (await f.client.listTools()).tools
+    const create = tools.find((tool) => tool.name === 'bot_routines_create')!
+    const fields = create.inputSchema.properties as Record<string, { description?: string }>
+    for (const key of [
+      'kind',
+      'date',
+      'times',
+      'windowStart',
+      'windowEnd',
+      'everyDays',
+      'startDate',
+      'daysOfMonth',
+      'monthlyWeekday',
+      'months',
+      'cron',
+    ]) {
+      expect(fields[key]?.description, `missing description on ${key}`).toBeTruthy()
+    }
+
+    // once (inferred from date + time)
+    const once = await f.client.callTool({
+      name: 'bot_routines_create',
+      arguments: { title: 'Once', prompt: 'Go', date: '2099-12-10', time: '08:40', timezone: 'UTC' },
+    })
+    expect(once.isError).not.toBe(true)
+    expect(f.requests.at(-1)?.body).toMatchObject({
+      schedule: { kind: 'once', date: '2099-12-10', time: '08:40', timezone: 'UTC' },
+    })
+
+    // multi-time weekly
+    const multi = await f.client.callTool({
+      name: 'bot_routines_create',
+      arguments: { title: 'Multi', prompt: 'Go', times: ['18:00', '08:00'], days: [1, 3, 5], timezone: 'UTC' },
+    })
+    expect(multi.isError).not.toBe(true)
+    expect(f.requests.at(-1)?.body).toMatchObject({
+      schedule: { kind: 'weekly', time: '08:00', times: ['08:00', '18:00'], days: [1, 3, 5], timezone: 'UTC' },
+    })
+
+    // constrained interval
+    const windowed = await f.client.callTool({
+      name: 'bot_routines_create',
+      arguments: {
+        title: 'Biz',
+        prompt: 'Go',
+        everyMinutes: 30,
+        days: [1, 2, 3, 4, 5],
+        windowStart: '09:00',
+        windowEnd: '18:00',
+        timezone: 'America/Sao_Paulo',
+      },
+    })
+    expect(windowed.isError).not.toBe(true)
+    expect(f.requests.at(-1)?.body).toMatchObject({
+      schedule: {
+        kind: 'interval',
+        everyMinutes: 30,
+        days: [1, 2, 3, 4, 5],
+        window: { start: '09:00', end: '18:00' },
+        timezone: 'America/Sao_Paulo',
+      },
+    })
+
+    // every_days
+    const every3 = await f.client.callTool({
+      name: 'bot_routines_create',
+      arguments: { title: 'Every3', prompt: 'Go', everyDays: 3, startDate: '2026-12-10', time: '09:00', timezone: 'UTC' },
+    })
+    expect(every3.isError).not.toBe(true)
+    expect(f.requests.at(-1)?.body).toMatchObject({
+      schedule: { kind: 'every_days', everyDays: 3, startDate: '2026-12-10', time: '09:00', timezone: 'UTC' },
+    })
+
+    // monthly weekday + months
+    const monthly = await f.client.callTool({
+      name: 'bot_routines_create',
+      arguments: {
+        title: 'Last Fri',
+        prompt: 'Go',
+        monthlyWeekday: { ordinal: -1, day: 5 },
+        months: [3, 6, 9, 12],
+        time: '17:00',
+        timezone: 'UTC',
+      },
+    })
+    expect(monthly.isError).not.toBe(true)
+    expect(f.requests.at(-1)?.body).toMatchObject({
+      schedule: { kind: 'monthly', weekday: { ordinal: -1, day: 5 }, months: [3, 6, 9, 12], time: '17:00', timezone: 'UTC' },
+    })
+
+    // cron (valid & invalid)
+    const cron = await f.client.callTool({
+      name: 'bot_routines_create',
+      arguments: { title: 'Cron', prompt: 'Go', cron: '0 9 * * 1-5', timezone: 'UTC' },
+    })
+    expect(cron.isError).not.toBe(true)
+    expect(f.requests.at(-1)?.body).toMatchObject({
+      schedule: { kind: 'cron', expression: '0 9 * * 1-5', timezone: 'UTC' },
+    })
+
+    const badCron = await f.client.callTool({
+      name: 'bot_routines_create',
+      arguments: { title: 'Spam', prompt: 'Go', cron: '*/5 * * * *', timezone: 'UTC' },
+    })
+    expect(badCron.isError).toBe(true)
+
+    // update switching to monthly daysOfMonth
+    f.setListedCreatedBy('bot')
+    const updated = await f.client.callTool({
+      name: 'bot_routines_update',
+      arguments: { routineId: routine.id, daysOfMonth: [1, -1], time: '08:30', timezone: 'UTC' },
+    })
+    expect(updated.isError).not.toBe(true)
+    expect(f.requests.at(-1)?.body).toMatchObject({
+      schedule: { kind: 'monthly', daysOfMonth: [1, -1], time: '08:30', timezone: 'UTC' },
+    })
+  } finally {
+    await f.client.close()
+    await f.server.close()
+  }
+})

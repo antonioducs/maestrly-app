@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { closeDb, freshDb } from '../helpers/db'
 import type { StandaloneConversation } from '../../src/shared/conversation'
 import type { RoutineDraft } from '../../src/shared/routines'
@@ -334,5 +335,233 @@ describe('routine agent tools registration & gates', () => {
       ctx('conv-server-run')
     )
     expect(botReportDenied).toMatchObject({ reported: false })
+  })
+
+  it('exposes a flat JSON schema for routine_propose schedule and supports all 6 v2 schedule kinds', async () => {
+    const jsonSchema = z.toJSONSchema(routineProposeTool.parameters) as {
+      properties?: {
+        schedule?: {
+          type?: string
+          anyOf?: unknown
+          oneOf?: unknown
+          properties?: Record<string, { enum?: string[]; description?: string }>
+        }
+      }
+    }
+    const sched = jsonSchema.properties?.schedule
+    expect(sched?.type).toBe('object')
+    expect(sched?.anyOf).toBeUndefined()
+    expect(sched?.oneOf).toBeUndefined()
+    expect(sched?.properties?.kind?.enum).toEqual(['once', 'weekly', 'interval', 'every_days', 'monthly', 'cron'])
+    for (const field of [
+      'kind',
+      'date',
+      'time',
+      'times',
+      'days',
+      'every_minutes',
+      'window_start',
+      'window_end',
+      'every_days',
+      'start_date',
+      'days_of_month',
+      'monthly_weekday',
+      'months',
+      'expression',
+      'timezone',
+    ]) {
+      expect(sched?.properties?.[field]?.description, `missing description on ${field}`).toBeTruthy()
+    }
+
+    const conv = makeConv({ id: 'conv-v2' })
+    patchConvUiPrefs(conv.id, {
+      chat: {
+        mode: 'agent',
+        permMode: 'auto',
+        providerId: 'openai',
+        modelId: 'gpt-5',
+        reasoning: 'medium',
+        fastMode: false,
+      },
+    })
+
+    // once: future ok, past rejected
+    const onceOk = await routineProposeTool.execute(
+      {
+        title: 'Tomorrow reminder',
+        instruction: 'Remind me about the call.',
+        schedule: { kind: 'once', date: '2099-12-10', time: '08:40', timezone: 'America/Sao_Paulo' },
+      },
+      ctx(conv.id)
+    )
+    expect(onceOk.ok).toBe(true)
+    if (onceOk.ok) {
+      expect(onceOk.draft.schedule).toEqual({
+        kind: 'once',
+        date: '2099-12-10',
+        time: '08:40',
+        timezone: 'America/Sao_Paulo',
+      })
+    }
+
+    const oncePast = await routineProposeTool.execute(
+      {
+        title: 'Past reminder',
+        instruction: 'Too late.',
+        schedule: { kind: 'once', date: '2020-01-01', time: '08:40', timezone: 'UTC' },
+      },
+      ctx(conv.id)
+    )
+    expect(oncePast.ok).toBe(false)
+
+    // weekly multi-time normalized (sorted, time = first); single time omits times
+    const weeklyMulti = await routineProposeTool.execute(
+      {
+        title: '3x daily',
+        instruction: 'Check prices.',
+        schedule: { kind: 'weekly', times: ['19:00', '08:40', '14:00'], days: [1, 2, 3, 4, 5], timezone: 'UTC' },
+      },
+      ctx(conv.id)
+    )
+    expect(weeklyMulti.ok).toBe(true)
+    if (weeklyMulti.ok) {
+      expect(weeklyMulti.draft.schedule).toEqual({
+        kind: 'weekly',
+        time: '08:40',
+        times: ['08:40', '14:00', '19:00'],
+        days: [1, 2, 3, 4, 5],
+        timezone: 'UTC',
+      })
+    }
+
+    const weeklySingleViaTimes = await routineProposeTool.execute(
+      {
+        title: '1x daily',
+        instruction: 'Check prices.',
+        schedule: { kind: 'weekly', times: ['09:00'], timezone: 'UTC' },
+      },
+      ctx(conv.id)
+    )
+    expect(weeklySingleViaTimes.ok).toBe(true)
+    if (weeklySingleViaTimes.ok) {
+      expect(weeklySingleViaTimes.draft.schedule).toEqual({
+        kind: 'weekly',
+        time: '09:00',
+        days: [],
+        timezone: 'UTC',
+      })
+    }
+
+    // constrained interval fills default timezone and builds window
+    const intervalWin = await routineProposeTool.execute(
+      {
+        title: 'Work hours check',
+        instruction: 'Ping API.',
+        schedule: {
+          kind: 'interval',
+          every_minutes: 30,
+          days: [1, 2, 3, 4, 5],
+          window_start: '09:00',
+          window_end: '18:00',
+          timezone: 'America/Sao_Paulo',
+        },
+      },
+      ctx(conv.id)
+    )
+    expect(intervalWin.ok).toBe(true)
+    if (intervalWin.ok) {
+      expect(intervalWin.draft.schedule).toEqual({
+        kind: 'interval',
+        everyMinutes: 30,
+        days: [1, 2, 3, 4, 5],
+        window: { start: '09:00', end: '18:00' },
+        timezone: 'America/Sao_Paulo',
+      })
+    }
+
+    // every_days defaults start_date to today in timezone
+    const every3 = await routineProposeTool.execute(
+      {
+        title: 'Every 3 days',
+        instruction: 'Review backlog.',
+        schedule: { kind: 'every_days', every_days: 3, time: '09:00', timezone: 'UTC' },
+      },
+      ctx(conv.id)
+    )
+    expect(every3.ok).toBe(true)
+    if (every3.ok) {
+      expect(every3.draft.schedule).toMatchObject({
+        kind: 'every_days',
+        everyDays: 3,
+        time: '09:00',
+        timezone: 'UTC',
+        startDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      })
+    }
+
+    // monthly by days_of_month and by monthly_weekday + months
+    const monthlyDays = await routineProposeTool.execute(
+      {
+        title: 'Billing',
+        instruction: 'Check invoices.',
+        schedule: { kind: 'monthly', days_of_month: [1, -1], time: '09:00', timezone: 'UTC' },
+      },
+      ctx(conv.id)
+    )
+    expect(monthlyDays.ok).toBe(true)
+    if (monthlyDays.ok) {
+      expect(monthlyDays.draft.schedule).toEqual({
+        kind: 'monthly',
+        daysOfMonth: [1, -1],
+        time: '09:00',
+        timezone: 'UTC',
+      })
+    }
+
+    const quarterlyFri = await routineProposeTool.execute(
+      {
+        title: 'Quarterly wrap',
+        instruction: 'Summarize quarter.',
+        schedule: {
+          kind: 'monthly',
+          monthly_weekday: { ordinal: -1, day: 5 },
+          months: [3, 6, 9, 12],
+          time: '17:00',
+          timezone: 'UTC',
+        },
+      },
+      ctx(conv.id)
+    )
+    expect(quarterlyFri.ok).toBe(true)
+    if (quarterlyFri.ok) {
+      expect(quarterlyFri.draft.schedule).toEqual({
+        kind: 'monthly',
+        weekday: { ordinal: -1, day: 5 },
+        months: [3, 6, 9, 12],
+        time: '17:00',
+        timezone: 'UTC',
+      })
+    }
+
+    // cron valid and invalid (< 15 min)
+    const cronOk = await routineProposeTool.execute(
+      {
+        title: 'Weekday 9am',
+        instruction: 'Standup digest.',
+        schedule: { kind: 'cron', expression: '0 9 * * 1-5', timezone: 'UTC' },
+      },
+      ctx(conv.id)
+    )
+    expect(cronOk.ok).toBe(true)
+
+    const cronTooFast = await routineProposeTool.execute(
+      {
+        title: 'Too frequent',
+        instruction: 'Spam.',
+        schedule: { kind: 'cron', expression: '*/5 * * * *', timezone: 'UTC' },
+      },
+      ctx(conv.id)
+    )
+    expect(cronTooFast.ok).toBe(false)
   })
 })
