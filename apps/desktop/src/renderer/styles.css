@@ -846,7 +846,8 @@ input[type='checkbox']:not(.appearance-none).accent-destructive:checked {
 .artifact-card.has-news .artifact-thumb {
   border-color: color-mix(in srgb, var(--primary) 55%, transparent);
 }
-.artifact-card.is-selected .artifact-thumb {
+.artifact-card.is-selected .artifact-thumb,
+.artifact-card.is-checked .artifact-thumb {
   border-color: var(--primary);
   box-shadow: 0 0 0 1px var(--primary);
 }

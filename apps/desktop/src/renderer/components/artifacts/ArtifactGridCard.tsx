@@ -2,7 +2,9 @@ import { artifactSource } from './artifacts-view'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowUpRight,
+  Check,
   Link2,
+  ListChecks,
   Loader2,
   MessageSquareText,
   MessagesSquare,
@@ -100,8 +102,11 @@ export function ArtifactGridCard({
   arrival,
   entering,
   selected,
+  checked = false,
+  selectionMode = false,
   opening,
   onSelect,
+  onToggleCheck,
   onOpen,
   onShare,
   onDelete,
@@ -114,8 +119,11 @@ export function ArtifactGridCard({
   arrival: Arrival | undefined
   entering: boolean
   selected: boolean
+  checked?: boolean
+  selectionMode?: boolean
   opening: boolean
   onSelect: () => void
+  onToggleCheck?: (range: boolean) => void
   onOpen: () => void
   onShare: () => void
   onDelete: () => void
@@ -125,44 +133,107 @@ export function ArtifactGridCard({
   const [locale] = useLocale()
   const conversation = item.bot || item.elsewhere ? null : item.conversation
   const shared = item.visibility !== 'private'
+  const showCheckbox = selectionMode || checked
   return (
     <li
       data-testid="artifact-card"
       data-artifact-id={item.id}
+      data-checked={checked ? 'true' : undefined}
       className={cn(
         'artifact-card group relative flex flex-col rounded-[10px] pt-4',
         entering && 'artifact-enter',
         arrival && 'artifact-arrived',
         item.unseenEvents > 0 && 'has-news',
-        selected && 'is-selected'
+        selected && 'is-selected',
+        checked && 'is-checked',
+        selectionMode && 'is-selecting'
       )}
     >
       <button
         type="button"
         data-testid="artifact-card-select"
         className="absolute inset-0 z-[1] rounded-[10px] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
-        aria-label={[
-          t('artifacts.card.details', { title: item.title, version: item.currentVersion }),
-          item.unseenEvents > 0 ? t('artifacts.card.news', { count: item.unseenEvents }) : null,
-        ]
-          .filter(Boolean)
-          .join('. ')}
-        aria-pressed={selected}
-        onClick={onSelect}
+        aria-label={
+          selectionMode
+            ? checked
+              ? t('artifacts.card.deselect', { title: item.title })
+              : t('artifacts.card.select', { title: item.title })
+            : [
+                t('artifacts.card.details', { title: item.title, version: item.currentVersion }),
+                item.unseenEvents > 0 ? t('artifacts.card.news', { count: item.unseenEvents }) : null,
+              ]
+                .filter(Boolean)
+                .join('. ')
+        }
+        aria-pressed={selectionMode ? checked : selected}
+        onClick={(event) => {
+          if (onToggleCheck && (selectionMode || event.metaKey || event.ctrlKey)) {
+            onToggleCheck(event.shiftKey)
+            return
+          }
+          onSelect()
+        }}
       />
       <div className="relative">
         <VersionStack versions={item.versionCount} />
         <div className="artifact-thumb relative aspect-[16/10] overflow-hidden rounded-[10px] border border-border-strong bg-[#141416]">
           <ArtifactThumbnail item={item} />
+          {checked && <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-primary/[0.08]" />}
+          {onToggleCheck && (
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={checked}
+              data-testid="artifact-card-checkbox"
+              aria-label={
+                checked
+                  ? t('artifacts.card.deselect', { title: item.title })
+                  : t('artifacts.card.select', { title: item.title })
+              }
+              onClick={(event) => {
+                event.stopPropagation()
+                onToggleCheck(event.shiftKey)
+              }}
+              className={cn(
+                'absolute left-2 top-2 z-[3] grid size-6 place-items-center rounded-md border transition-[opacity,background-color,border-color] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                checked
+                  ? 'border-primary bg-primary text-primary-foreground opacity-100 shadow-sm'
+                  : selectionMode
+                    ? 'border-white/45 bg-black/65 text-transparent opacity-100 backdrop-blur-sm hover:border-white/80 hover:bg-black/80'
+                    : 'border-white/40 bg-black/60 text-transparent opacity-0 backdrop-blur-sm hover:border-white/80 hover:bg-black/80 group-focus-within:opacity-100 group-hover:opacity-100'
+              )}
+            >
+              <Check
+                className={cn('size-3.5 stroke-[2.5]', checked ? 'opacity-100' : 'opacity-0')}
+                aria-hidden="true"
+              />
+            </button>
+          )}
           {arrival ? (
-            <span className="absolute left-2 top-2 rounded-full bg-primary px-2 text-[11px] font-semibold leading-[18px] text-primary-foreground">
+            <span
+              className={cn(
+                'absolute top-2 rounded-full bg-primary px-2 text-[11px] font-semibold leading-[18px] text-primary-foreground transition-[left] duration-150',
+                onToggleCheck
+                  ? showCheckbox
+                    ? 'left-10'
+                    : 'left-2 group-focus-within:left-10 group-hover:left-10'
+                  : 'left-2'
+              )}
+            >
               {arrival === 'artifact' ? t('artifacts.card.newArtifact') : t('artifacts.card.newVersion')}
             </span>
           ) : (
             item.unseenEvents > 0 && (
               <span
                 data-testid="artifact-card-news"
-                className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-primary px-2 text-[11px] font-semibold leading-[18px] text-primary-foreground"
+                className={cn(
+                  'absolute top-2 flex items-center gap-1 rounded-full bg-primary px-2 text-[11px] font-semibold leading-[18px] text-primary-foreground transition-[left] duration-150',
+                  onToggleCheck
+                    ? showCheckbox
+                      ? 'left-10'
+                      : 'left-2 group-focus-within:left-10 group-hover:left-10'
+                    : 'left-2'
+                )}
               >
                 <span className="size-1.5 rounded-full bg-primary-foreground" aria-hidden="true" />
                 {t('artifacts.card.news', { count: item.unseenEvents })}
@@ -180,24 +251,26 @@ export function ArtifactGridCard({
           <span className="absolute bottom-2 right-2 rounded-full bg-black/75 px-1.5 font-mono text-[11px] leading-[18px] text-primary backdrop-blur-sm">
             v{item.currentVersion}
           </span>
-          <button
-            type="button"
-            data-testid="artifact-open"
-            className={cn(
-              'artifact-open absolute left-1/2 top-1/2 z-[2] flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-lg transition-[opacity,translate] hover:bg-primary/90',
-              opening && 'is-busy'
-            )}
-            aria-label={opening ? t('artifacts.opening') : t('artifacts.card.openLabel', { title: item.title })}
-            aria-disabled={opening || undefined}
-            onClick={() => !opening && onOpen()}
-          >
-            {opening ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            )}
-            {opening ? t('artifacts.opening') : t('artifacts.card.open')}
-          </button>
+          {!selectionMode && (
+            <button
+              type="button"
+              data-testid="artifact-open"
+              className={cn(
+                'artifact-open absolute left-1/2 top-1/2 z-[2] flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-lg transition-[opacity,translate] hover:bg-primary/90',
+                opening && 'is-busy'
+              )}
+              aria-label={opening ? t('artifacts.opening') : t('artifacts.card.openLabel', { title: item.title })}
+              aria-disabled={opening || undefined}
+              onClick={() => !opening && onOpen()}
+            >
+              {opening ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              )}
+              {opening ? t('artifacts.opening') : t('artifacts.card.open')}
+            </button>
+          )}
         </div>
       </div>
       <div className="min-w-0 px-0.5 pt-2.5">
@@ -226,6 +299,11 @@ export function ArtifactGridCard({
               <DropdownMenuItem onSelect={onSelect}>
                 <PanelRight /> {t('artifacts.menu.details')}
               </DropdownMenuItem>
+              {onToggleCheck && (
+                <DropdownMenuItem data-testid="artifact-menu-select" onSelect={() => onToggleCheck(false)}>
+                  <ListChecks /> {checked ? t('artifacts.menu.deselect') : t('artifacts.menu.select')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem data-testid="artifact-share-open" onSelect={onShare}>
                 <Share2 /> {t('artifacts.menu.share')}
               </DropdownMenuItem>

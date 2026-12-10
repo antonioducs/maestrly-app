@@ -89,6 +89,8 @@ export default {
     },
     card: {
       details: '{{title}}, versão {{version}}. Ver detalhes e versões',
+      select: 'Selecionar {{title}}',
+      deselect: 'Desmarcar {{title}}',
       open: 'Abrir',
       openLabel: 'Abrir {{title}} no navegador',
       more: 'Mais ações para {{title}}',
@@ -98,6 +100,22 @@ export default {
       news_other: '{{count}} novidades',
       updated: 'atualizado {{when}}',
       standalone: 'Conversa avulsa',
+    },
+    select: {
+      start: 'Selecionar',
+      done: 'Cancelar',
+      cancel: 'Cancelar seleção',
+      hint: 'Clique nos artefatos para selecionar · Shift+clique para intervalo',
+      count_one: '{{count}} selecionado',
+      count_other: '{{count}} selecionados',
+      hidden_one: '{{count}} fora do filtro',
+      hidden_other: '{{count}} fora do filtro',
+      selectAll: 'Selecionar todos ({{count}})',
+      selectVisible: 'Selecionar visíveis ({{count}})',
+      deselectAll: 'Desmarcar todos',
+      deselectVisible: 'Desmarcar visíveis',
+      delete: 'Excluir',
+      barLabel: 'Ações da seleção',
     },
     origin: {
       none: 'Publicado fora de uma conversa',
@@ -110,6 +128,8 @@ export default {
     menu: {
       open: 'Abrir no navegador',
       details: 'Ver detalhes e versões',
+      select: 'Selecionar',
+      deselect: 'Desmarcar',
       conversation: 'Ir para a conversa',
       share: 'Compartilhar…',
       delete: 'Excluir…',
@@ -150,6 +170,14 @@ export default {
       message_other:
         'As {{count}} versões são apagadas e os links deste artefato deixam de funcionar. A conversa de origem não muda. Não dá para desfazer.',
       confirm: 'Excluir artefato',
+      manyTitle: 'Excluir {{count}} artefatos?',
+      manyMessage_one:
+        '{{count}} versão destes artefatos é apagada e os links deixam de funcionar. As conversas de origem não mudam. Não dá para desfazer.',
+      manyMessage_other:
+        'Todas as {{count}} versões destes artefatos são apagadas e os links deixam de funcionar. As conversas de origem não mudam. Não dá para desfazer.',
+      manyConfirm: 'Excluir {{count}} artefatos',
+      sharedWarningOne: '“{{title}}” está compartilhado; os links dele deixarão de funcionar.',
+      sharedWarningMany: '{{count}} deles estão compartilhados; os links deixarão de funcionar.',
       busy: 'Excluindo…',
       failed: 'Não foi possível excluir: {{message}}',
     },
@@ -311,6 +339,11 @@ export default {
       openFailed: 'Não foi possível abrir “{{title}}”: {{message}}',
       deleted: '“{{title}}” foi excluído',
       deletedFreed: '“{{title}}” foi excluído e liberou {{size}}',
+      deletedMany_one: '{{count}} artefato foi excluído',
+      deletedMany_other: '{{count}} artefatos foram excluídos',
+      deletedManyFreed_one: '{{count}} artefato foi excluído e liberou {{size}}',
+      deletedManyFreed_other: '{{count}} artefatos foram excluídos e liberaram {{size}}',
+      deletedPartial: '{{deleted}} excluídos, mas {{failed}} não puderam ser excluídos',
     },
     visibility: {
       private: 'Privado',
@@ -1417,7 +1450,8 @@ export default {
     confirmConversations: {
       heading: 'Pedir sua autorização para iniciar novas conversas',
       desc: 'Agentes só iniciam conversas quando uma mensagem sua pede; se o pedido não for explícito, perguntam no chat antes.',
-      warning: 'Modo YOLO: o agente inicia conversas quando achar que deve, sem perguntar, inclusive ao executar um plano aprovado ou ao receber o resultado de outra conversa. Conteúdo que ele lê (cards, arquivos, páginas) pode levá-lo a iniciar conversas que você não queria. Conversas criadas por agentes continuam precisando de uma mensagem sua para criar outras.',
+      warning:
+        'Modo YOLO: o agente inicia conversas quando achar que deve, sem perguntar, inclusive ao executar um plano aprovado ou ao receber o resultado de outra conversa. Conteúdo que ele lê (cards, arquivos, páginas) pode levá-lo a iniciar conversas que você não queria. Conversas criadas por agentes continuam precisando de uma mensagem sua para criar outras.',
     },
     projectsDirectory: {
       heading: 'Pasta de projetos',

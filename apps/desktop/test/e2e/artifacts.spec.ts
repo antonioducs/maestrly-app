@@ -171,3 +171,111 @@ test('moves what an earlier version left on this computer to the bot server', as
     await owner?.close()
   }
 })
+
+/**
+ * Managing many artifacts: deleting while scrolled down keeps the viewport in place instead of jumping to the top, and
+ * multi-selection (checkboxes, Shift-click ranges, and Select shown) deletes many artifacts in one confirmation.
+ */
+test('preserves scroll position on delete and supports multi-select batch deletion', async () => {
+  test.setTimeout(180_000)
+  let owner: ArtifactApp | undefined
+  try {
+    owner = await launchArtifactApp({
+      name: 'artifacts-batch-delete',
+      respond: () => ({ text: 'Nothing to do.' }),
+    })
+    const { page } = owner
+    const admin = owner.gateway.artifactAdmin!
+    expect(admin).toBeTruthy()
+
+    const origin = { workspaceId: null, conversationId: owner.conversationId, conversationTitle: 'Artifacts' }
+    const created: Array<{ id: string; title: string }> = []
+    for (let index = 1; index <= 24; index++) {
+      const label =
+        index <= 3 ? `Batch target ${String(index).padStart(2, '0')}` : `Report ${String(index).padStart(2, '0')}`
+      const detail = await admin.create({
+        title: label,
+        owner: { kind: 'local', id: 'local' },
+        origin,
+        files: [{ path: 'index.html', bytes: encode(PAGE(label)) }],
+      })
+      created.push({ id: detail.id, title: label })
+    }
+    // Share one artifact that will be included in the multi-delete range to verify the dialog warning.
+    await admin.setSharing(created[17]!.id, { visibility: 'link' })
+
+    await page.getByTestId('sidebar-artifacts').click()
+    const center = page.getByTestId('artifacts-center')
+    await expect(center.getByTestId('artifact-card')).toHaveCount(24, { timeout: 20_000 })
+
+    // Sort by title so the order is deterministic across the 24 cards.
+    await center.getByRole('combobox', { name: 'Sort by' }).click()
+    await page.getByRole('option', { name: 'Title (A–Z)' }).click()
+
+    const scroller = center.locator('section').first()
+    // Ensure the grid actually overflows vertically and scroll deep into the list.
+    const scrollInfo = await scroller.evaluate((el) => {
+      el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.75)
+      return { scrollTop: el.scrollTop, maxScroll: el.scrollHeight - el.clientHeight }
+    })
+    expect(scrollInfo.maxScroll).toBeGreaterThan(200)
+    expect(scrollInfo.scrollTop).toBeGreaterThan(150)
+
+    // 1. Single delete while scrolled down must keep the scroll position instead of jumping back to top.
+    const singleTarget = center.getByTestId('artifact-card').nth(19)
+    const singleId = await singleTarget.getAttribute('data-artifact-id')
+    await singleTarget.getByTestId('artifact-menu').click()
+    await page.getByTestId('artifact-delete').click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete artifact' }).click()
+    await expect(center.locator(`[data-artifact-id="${singleId}"]`)).toHaveCount(0)
+    await expect(center.getByTestId('artifact-card')).toHaveCount(23)
+    // Wait a couple of animation frames so post-delete focus restoration has run.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const afterSingleScroll = await scroller.evaluate((el) => el.scrollTop)
+    expect(afterSingleScroll).toBeGreaterThan(150)
+
+    // 2. Multi-select via card checkbox + Shift-click range while scrolled down, then delete the whole range at once.
+    const rangeStart = center.getByTestId('artifact-card').nth(15)
+    const rangeEnd = center.getByTestId('artifact-card').nth(18)
+    await rangeStart.hover()
+    await rangeStart.getByTestId('artifact-card-checkbox').click()
+    const selectionBar = center.getByTestId('artifacts-selection-bar')
+    await expect(selectionBar).toBeVisible()
+    await expect(selectionBar.getByTestId('artifacts-selection-count')).toContainText('1 selected')
+
+    await rangeEnd.getByTestId('artifact-card-select').click({ modifiers: ['Shift'] })
+    await expect(selectionBar.getByTestId('artifacts-selection-count')).toContainText('4 selected')
+
+    const scrollBeforeBatch = await scroller.evaluate((el) => el.scrollTop)
+    expect(scrollBeforeBatch).toBeGreaterThan(150)
+
+    await selectionBar.getByTestId('artifacts-delete-selected').click()
+    const batchDialog = page.getByRole('dialog')
+    await expect(batchDialog).toContainText('Delete 4 artifacts?')
+    await expect(batchDialog).toContainText('is shared; its links will stop working.')
+    await batchDialog.getByRole('button', { name: 'Delete 4 artifacts' }).click()
+
+    await expect(center.getByTestId('artifact-card')).toHaveCount(19)
+    await expect(selectionBar).toHaveCount(0)
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const afterBatchScroll = await scroller.evaluate((el) => el.scrollTop)
+    expect(afterBatchScroll).toBeGreaterThan(100)
+
+    // 3. Filter, enter selection mode from toolbar, select only the shown matches, and delete them together.
+    await center.getByRole('searchbox', { name: 'Search artifacts' }).fill('Batch target')
+    await expect(center.getByTestId('artifact-card')).toHaveCount(3)
+    await center.getByTestId('artifacts-select-mode').click()
+    await expect(selectionBar).toBeVisible()
+    await selectionBar.getByTestId('artifacts-select-all').click()
+    await expect(selectionBar.getByTestId('artifacts-selection-count')).toContainText('3 selected')
+    await selectionBar.getByTestId('artifacts-delete-selected').click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete 3 artifacts' }).click()
+
+    await expect(center.getByTestId('artifacts-no-match')).toBeVisible()
+    await center.getByRole('button', { name: 'Clear search and filters' }).click()
+    await expect(center.getByTestId('artifact-card')).toHaveCount(16)
+    expect((await owner.artifacts('list')) as Array<{ id: string }>).toHaveLength(16)
+  } finally {
+    await owner?.close()
+  }
+})

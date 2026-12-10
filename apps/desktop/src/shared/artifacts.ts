@@ -4,6 +4,7 @@ export const MAX_ARTIFACT_NAME_CHARS = 60
 export const MIN_ACCESS_CODE_CHARS = 6
 export const MAX_ACCESS_CODE_CHARS = 64
 export const MAX_LINK_EXPIRY_DAYS = 365
+export const MAX_ARTIFACT_BATCH_DELETE = 1000
 
 export type ArtifactVisibility = 'private' | 'people' | 'link'
 /** A page is the files of its versions; a whiteboard is one board that people and agents edit in place. */
@@ -180,6 +181,15 @@ export interface ArtifactThumbnailView {
 export interface ArtifactRemoveResult {
   removed: boolean
   /** Storage released; less than the artifact's size when other artifacts share its content. */
+  freedBytes: number
+}
+
+export interface ArtifactRemoveManyResult {
+  /** IDs removed from their servers during this batch. */
+  deleted: string[]
+  /** IDs that could not be removed, with the reason. */
+  failed: Array<{ id: string; message: string }>
+  /** Storage released across every server touched by this batch. */
   freedBytes: number
 }
 

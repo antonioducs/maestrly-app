@@ -441,6 +441,7 @@ describe('preload API — exposure', () => {
     await artifacts.list()
     await artifacts.detail('artifact')
     await artifacts.remove('artifact')
+    await artifacts.removeMany(['artifact'])
     await artifacts.openExternal('artifact', 2)
     await artifacts.openInConversation('conversation', 'artifact', 3)
     await artifacts.legacyList()
@@ -452,6 +453,7 @@ describe('preload API — exposure', () => {
       ['artifacts:list'],
       ['artifacts:detail', 'artifact'],
       ['artifacts:delete', 'artifact'],
+      ['artifacts:delete-many', ['artifact']],
       ['artifacts:open-external', 'artifact', 2],
       ['artifacts:open-in-conversation', 'conversation', 'artifact', 3],
       ['artifacts:legacy-list'],
