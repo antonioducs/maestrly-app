@@ -2,10 +2,13 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   ArrowUpCircle,
   BarChart3,
   FileText,
+  FolderOpen,
+  FolderPlus,
   LayoutTemplate,
   Loader2,
   Plug,
@@ -226,6 +229,39 @@ export function NoMatchState({ title, onClear }: { title: string; onClear: () =>
       <div className="mt-[18px]">
         <Button variant="outline" onClick={onClear}>
           {t('artifacts.noMatch.clear')}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function EmptyFolderState({
+  parentLabel,
+  onBack,
+  onCreateSubfolder,
+}: {
+  parentLabel: string
+  onBack: () => void
+  onCreateSubfolder: () => void
+}) {
+  const { t } = useTranslation('ui')
+  return (
+    <div className="artifact-state" data-testid="artifacts-empty-folder">
+      <span className="mb-4 grid size-12 place-items-center rounded-2xl border border-border-strong bg-black/[0.18] text-muted-foreground">
+        <FolderOpen className="size-6" aria-hidden="true" />
+      </span>
+      <h2 className="mb-1.5 text-[18px] font-semibold tracking-tight text-foreground">
+        {t('artifacts.folders.emptyFolderTitle')}
+      </h2>
+      <p className="text-[13.5px] text-muted-foreground">{t('artifacts.folders.emptyFolderHint')}</p>
+      <div className="mt-[18px] flex flex-wrap justify-center gap-2">
+        <Button variant="outline" size="sm" onClick={onCreateSubfolder}>
+          <FolderPlus className="size-3.5" aria-hidden="true" />
+          {t('artifacts.folders.newSubfolder')}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onBack}>
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
+          {t('artifacts.folders.backToParent', { parent: parentLabel })}
         </Button>
       </div>
     </div>

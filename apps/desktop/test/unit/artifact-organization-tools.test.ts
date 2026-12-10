@@ -57,9 +57,17 @@ beforeEach(async () => {
     publicBase: () => null,
     linkExpiryDays: () => null,
   }
+  const stored = new Map<string, string>()
   service = new ArtifactsService({
     sources: { publishTarget: () => source, forConversation: () => [source], managed: () => [source] },
-    vault: new InviteVault(path.join(root, 'vault.json')),
+    vault: new InviteVault({
+      get: (key) => stored.get(key) ?? null,
+      set: (key, value) => {
+        stored.set(key, value)
+        return true
+      },
+      remove: (key) => stored.delete(key),
+    }),
     getConversation,
     workspaceName: () => 'Workspace',
     resolveDirectory: async () => root,
