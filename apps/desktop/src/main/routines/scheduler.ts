@@ -1,5 +1,5 @@
 import { powerMonitor } from 'electron'
-import { nextRun } from '@maestrly/bot-fleet-protocol'
+import { isConstrainedInterval, nextRun } from '@maestrly/bot-fleet-protocol'
 import {
   ROUTINE_LIMITS,
   type LocalRoutine,
@@ -9,6 +9,7 @@ import {
 import { deleteRoutineRunConversation } from './runner'
 import { tMain } from '../i18n'
 import {
+  completeOneTimeRoutine,
   insertRun,
   listActiveRuns,
   listAllRunsForRetention,
@@ -30,7 +31,8 @@ export type TickDecision =
 
 function collectDueSlots(schedule: LocalRoutine['schedule'], firstDueAt: number, now: number): number[] {
   if (firstDueAt > now) return []
-  if (schedule.kind === 'interval') {
+  if (schedule.kind === 'once') return [firstDueAt]
+  if (schedule.kind === 'interval' && !isConstrainedInterval(schedule)) {
     const stepMs = schedule.everyMinutes * 60_000
     const count = Math.floor((now - firstDueAt) / stepMs) + 1
     const startIndex = Math.max(0, count - ROUTINE_LIMITS.skippedSlotsPerGap)
@@ -41,17 +43,21 @@ function collectDueSlots(schedule: LocalRoutine['schedule'], firstDueAt: number,
     return slots
   }
 
-  // Weekly schedules can span long gaps; cap the lookback window to ~60 days before iterating day-by-day.
-  const maxWeeklyLookbackMs = 60 * 86_400_000
+  // Calendar-aware schedules can span long gaps; cap the lookback window to ~60 days before iterating.
+  const maxCalendarLookbackMs = 60 * 86_400_000
   const slots: number[] = []
   let cursor = firstDueAt
-  if (now - cursor > maxWeeklyLookbackMs) {
-    cursor = Date.parse(nextRun(schedule, new Date(now - maxWeeklyLookbackMs)))
+  if (now - cursor > maxCalendarLookbackMs) {
+    const jumped = nextRun(schedule, new Date(now - maxCalendarLookbackMs))
+    if (!jumped) return [firstDueAt]
+    cursor = Date.parse(jumped)
   }
   while (cursor <= now) {
     slots.push(cursor)
     if (slots.length > ROUTINE_LIMITS.skippedSlotsPerGap) slots.shift()
-    const next = Date.parse(nextRun(schedule, new Date(cursor)))
+    const nextIso = nextRun(schedule, new Date(cursor))
+    if (!nextIso) break
+    const next = Date.parse(nextIso)
     if (!(next > cursor)) break
     cursor = next
   }
@@ -67,26 +73,32 @@ export function decideTick(input: {
   now: number
   processStartedAt: number
   busy: boolean
-}): { decision: TickDecision; nextRunAt: number | null } {
+}): { decision: TickDecision; nextRunAt: number | null; disableAfterTick: boolean } {
   const { routine, now, processStartedAt, busy } = input
   if (!routine.enabled || routine.nextRunAt === null || routine.nextRunAt > now) {
-    return { decision: { kind: 'wait' }, nextRunAt: routine.nextRunAt }
+    return { decision: { kind: 'wait' }, nextRunAt: routine.nextRunAt, disableAfterTick: false }
   }
 
   const dueSlots = collectDueSlots(routine.schedule, routine.nextRunAt, now)
   if (dueSlots.length === 0) {
-    return { decision: { kind: 'wait' }, nextRunAt: routine.nextRunAt }
+    return { decision: { kind: 'wait' }, nextRunAt: routine.nextRunAt, disableAfterTick: false }
   }
 
   const newest = dueSlots[dueSlots.length - 1]
-  const nextRunAt =
-    routine.schedule.kind === 'interval'
-      ? (() => {
-          const stepMs = routine.schedule.everyMinutes * 60_000
-          const k = Math.floor((now - newest) / stepMs) + 1
-          return newest + k * stepMs
-        })()
-      : Date.parse(nextRun(routine.schedule, new Date(now)))
+  let nextRunAt: number | null
+  let disableAfterTick = false
+  if (routine.schedule.kind === 'once') {
+    nextRunAt = null
+    disableAfterTick = true
+  } else if (routine.schedule.kind === 'interval' && !isConstrainedInterval(routine.schedule)) {
+    const stepMs = routine.schedule.everyMinutes * 60_000
+    const k = Math.floor((now - newest) / stepMs) + 1
+    nextRunAt = newest + k * stepMs
+  } else {
+    const nextIso = nextRun(routine.schedule, new Date(now))
+    nextRunAt = nextIso ? Date.parse(nextIso) : null
+    disableAfterTick = nextRunAt === null
+  }
 
   if (busy) {
     return {
@@ -95,6 +107,7 @@ export function decideTick(input: {
         skipped: dueSlots.map((scheduledAt) => ({ scheduledAt, status: 'skipped_busy' })),
       },
       nextRunAt,
+      disableAfterTick,
     }
   }
 
@@ -114,6 +127,7 @@ export function decideTick(input: {
         skipped: olderSkipped,
       },
       nextRunAt,
+      disableAfterTick,
     }
   }
 
@@ -126,6 +140,7 @@ export function decideTick(input: {
         skipped: olderSkipped,
       },
       nextRunAt,
+      disableAfterTick,
     }
   }
 
@@ -138,6 +153,7 @@ export function decideTick(input: {
       })),
     },
     nextRunAt,
+    disableAfterTick,
   }
 }
 
@@ -174,6 +190,7 @@ export interface RoutineSchedulerDeps {
   processStartedAt?: number
   deleteRunConversation?: (runId: string) => Promise<boolean>
   subscribePower?: (onWake: () => void) => () => void
+  onRoutineDisabled?: () => void
   onError?: (error: unknown) => void
 }
 
@@ -214,7 +231,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
       const currentNow = now()
       for (const routine of listRoutines()) {
         if (stopped) break
-        const { decision, nextRunAt } = decideTick({
+        const { decision, nextRunAt, disableAfterTick } = decideTick({
           routine,
           now: currentNow,
           processStartedAt,
@@ -222,7 +239,12 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps): RoutineSched
         })
         if (decision.kind === 'wait') continue
 
-        setNextRunAt(routine.id, nextRunAt)
+        if (disableAfterTick) {
+          completeOneTimeRoutine(routine.id, currentNow)
+          deps.onRoutineDisabled?.()
+        } else {
+          setNextRunAt(routine.id, nextRunAt)
+        }
 
         for (const slot of decision.skipped) {
           insertRun({

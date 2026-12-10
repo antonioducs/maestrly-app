@@ -186,8 +186,9 @@ export function routineFolderPath(routineId: string): string {
   return path.join(app.getPath('userData'), 'routines', routineId)
 }
 
-function computeNextRunAt(schedule: RoutineSchedule, afterMs: number): number {
-  return Date.parse(nextRun(schedule, new Date(afterMs)))
+function computeNextRunAt(schedule: RoutineSchedule, afterMs: number): number | null {
+  const iso = nextRun(schedule, new Date(afterMs))
+  return iso ? Date.parse(iso) : null
 }
 
 export function createRoutine(
@@ -200,10 +201,13 @@ export function createRoutine(
   if (count >= ROUTINE_LIMITS.routinesMax) {
     throw new Error(`Routine limit reached (${ROUTINE_LIMITS.routinesMax}).`)
   }
+  const nextRunAt = computeNextRunAt(draft.schedule, now)
+  if (draft.schedule.kind === 'once' && nextRunAt === null) {
+    throw new Error('One-time routine must be scheduled in the future.')
+  }
   const id = randomUUID()
   const folder = routineFolderPath(id)
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
-  const nextRunAt = computeNextRunAt(draft.schedule, now)
   getDb()
     .prepare(
       `INSERT INTO local_routines (
@@ -274,6 +278,9 @@ export function updateRoutine(id: string, patch: Partial<RoutineDraft>, now = Da
       ? computeNextRunAt(merged.schedule, now)
       : existing.nextRunAt
     : null
+  if (existing.enabled && scheduleChanged && merged.schedule.kind === 'once' && nextRunAt === null) {
+    throw new Error('One-time routine must be scheduled in the future.')
+  }
   getDb()
     .prepare(
       `UPDATE local_routines SET
@@ -323,11 +330,22 @@ export function setRoutineEnabled(id: string, enabled: boolean, now = Date.now()
   if (!existing) throw new Error('Routine not found.')
   const pausedAt = enabled ? null : now
   const nextRunAt = enabled ? computeNextRunAt(existing.schedule, now) : null
+  if (enabled && existing.schedule.kind === 'once' && nextRunAt === null) {
+    throw new Error('One-time routine date has passed. Update the schedule to enable it.')
+  }
   getDb()
     .prepare('UPDATE local_routines SET enabled = ?, paused_at = ?, next_run_at = ?, updated_at = ? WHERE id = ?')
     .run(enabled ? 1 : 0, pausedAt, nextRunAt, now, id)
   emitRoutinesChanged()
   return getRoutine(id)!
+}
+
+/** Disables a one-time routine after its scheduled slot fires or expires, leaving `pausedAt` null to mark completion. */
+export function completeOneTimeRoutine(id: string, now = Date.now()): void {
+  const changes = getDb()
+    .prepare('UPDATE local_routines SET enabled = 0, paused_at = NULL, next_run_at = NULL, updated_at = ? WHERE id = ?')
+    .run(now, id).changes
+  if (changes > 0) emitRoutinesChanged()
 }
 
 export function duplicateRoutine(id: string, title: string, now = Date.now()): LocalRoutine {

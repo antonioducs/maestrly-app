@@ -1553,6 +1553,9 @@ app.whenReady().then(async () => {
     routineScheduler = createRoutineScheduler({
       runner: routineRunner,
       ...(serverMode ? { subscribePower: () => () => {} } : {}),
+      onRoutineDisabled: () => {
+        if (!serverMode) rebuildTrayMenu()
+      },
     })
     routineScheduler.start()
     disposeRoutinesChanged = subscribeRoutinesChanged(() => broadcast('routines:changed'))
