@@ -193,3 +193,106 @@ export function arrivals(
   }
   return result
 }
+
+/**
+ * Toggles one artifact in a multi-selection, or extends a range from `anchorId` to `id` in `visibleIds` order when
+ * `range` (Shift-click) is held.
+ */
+export function toggleSelection(
+  selected: ReadonlySet<string>,
+  id: string,
+  options: { visibleIds: readonly string[]; anchorId: string | null; range?: boolean }
+): { selected: Set<string>; anchorId: string } {
+  const next = new Set(selected)
+  if (options.range && options.anchorId && options.anchorId !== id) {
+    const start = options.visibleIds.indexOf(options.anchorId)
+    const end = options.visibleIds.indexOf(id)
+    if (start !== -1 && end !== -1) {
+      const [from, to] = start <= end ? [start, end] : [end, start]
+      const add = selected.has(options.anchorId)
+      for (let index = from; index <= to; index++) {
+        const entry = options.visibleIds[index]!
+        if (add) next.add(entry)
+        else next.delete(entry)
+      }
+      return { selected: next, anchorId: options.anchorId }
+    }
+  }
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  return { selected: next, anchorId: id }
+}
+
+/** Selects every visible artifact, or clears all visible ones when every visible artifact is already selected. */
+export function toggleSelectAllVisible(selected: ReadonlySet<string>, visibleIds: readonly string[]): Set<string> {
+  const next = new Set(selected)
+  const allVisible = visibleIds.length > 0 && visibleIds.every((id) => next.has(id))
+  for (const id of visibleIds) {
+    if (allVisible) next.delete(id)
+    else next.add(id)
+  }
+  return next
+}
+
+/** Drops IDs that no longer exist in the current list, preserving reference identity when nothing changed. */
+export function pruneSelection(
+  selected: ReadonlySet<string>,
+  items: readonly Pick<ArtifactListItem, 'id'>[]
+): ReadonlySet<string> {
+  if (selected.size === 0) return selected
+  const existing = new Set(items.map((item) => item.id))
+  let changed = false
+  for (const id of selected) {
+    if (!existing.has(id)) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return selected
+  const next = new Set<string>()
+  for (const id of selected) if (existing.has(id)) next.add(id)
+  return next
+}
+
+/**
+ * Picks the closest surviving artifact card to focus after one or more deletions so keyboard focus stays where the
+ * person was working instead of jumping back to the top of the grid.
+ */
+export function nextFocusAfterDelete(
+  visibleIds: readonly string[],
+  removedIds: ReadonlySet<string>,
+  anchorId?: string | null
+): string | null {
+  if (visibleIds.length === 0) return null
+  const preferred = anchorId ? visibleIds.indexOf(anchorId) : -1
+  const pivot = preferred !== -1 ? preferred : visibleIds.findIndex((id) => removedIds.has(id))
+  if (pivot === -1) return visibleIds[0] ?? null
+  for (let index = pivot + 1; index < visibleIds.length; index++) {
+    const candidate = visibleIds[index]!
+    if (!removedIds.has(candidate)) return candidate
+  }
+  for (let index = pivot - 1; index >= 0; index--) {
+    const candidate = visibleIds[index]!
+    if (!removedIds.has(candidate)) return candidate
+  }
+  return null
+}
+
+export interface DeletionSummary {
+  count: number
+  totalVersions: number
+  totalBytes: number
+  shared: ArtifactListItem[]
+}
+
+export function deletionSummary(items: readonly ArtifactListItem[]): DeletionSummary {
+  let totalVersions = 0
+  let totalBytes = 0
+  const shared: ArtifactListItem[] = []
+  for (const item of items) {
+    totalVersions += item.versionCount
+    totalBytes += item.storageBytes
+    if (item.visibility !== 'private') shared.push(item)
+  }
+  return { count: items.length, totalVersions, totalBytes, shared }
+}

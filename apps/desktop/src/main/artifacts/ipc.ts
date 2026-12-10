@@ -5,6 +5,7 @@ import { z } from 'zod'
 import {
   type ArtifactResponsesExportResult,
   MAX_ACCESS_CODE_CHARS,
+  MAX_ARTIFACT_BATCH_DELETE,
   MAX_ARTIFACT_COMMENT_CHARS,
   MAX_ARTIFACT_NAME_CHARS,
   MIN_ACCESS_CODE_CHARS,
@@ -39,8 +40,10 @@ const sharingPatch = z
   .strict()
 const requestDecision = z.object({ approve: z.boolean(), name: personName.optional() }).strict()
 const commentBody = z.string().trim().min(1).max(MAX_ARTIFACT_COMMENT_CHARS)
+/** A required non-empty batch of artifact IDs. */
+const requiredIdList = z.array(artifactId).min(1).max(MAX_ARTIFACT_BATCH_DELETE)
 /** Some artifacts, or all of them when absent. */
-const idList = z.array(artifactId).min(1).max(1000).optional()
+const idList = requiredIdList.optional()
 /** A paired server, or the one conversations of this computer publish to when absent. */
 const optionalServer = (value: unknown): FleetServerId | undefined =>
   value === undefined || value === null ? undefined : parseFleetServerId(value)
@@ -77,6 +80,7 @@ export function registerArtifactsIpc(
   reg.mhandle('artifacts:list', async () => service().listAll())
   reg.mhandle('artifacts:detail', async (_e, id: unknown) => service().detail(artifactId.parse(id)))
   reg.mhandle('artifacts:delete', async (_e, id: unknown) => service().remove(artifactId.parse(id)))
+  reg.mhandle('artifacts:delete-many', async (_e, ids: unknown) => service().removeMany(requiredIdList.parse(ids)))
   reg.mhandle('artifacts:thumbnail', async (_e, id: unknown, number: unknown) =>
     service().thumbnail(artifactId.parse(id), version.parse(number))
   )

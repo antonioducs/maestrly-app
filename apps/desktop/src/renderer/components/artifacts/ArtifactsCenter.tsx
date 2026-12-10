@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, AppWindow, Check, HardDrive, Info, Search, X } from 'lucide-react'
-import type { ArtifactListItem } from '../../../shared/artifacts'
+import { AlertTriangle, AppWindow, Check, HardDrive, Info, ListChecks, Search, Trash2, X } from 'lucide-react'
+import { type ArtifactListItem, MAX_ARTIFACT_BATCH_DELETE } from '../../../shared/artifacts'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -18,12 +18,17 @@ import {
   type ArtifactSort,
   arrivals,
   centerBody,
+  deletionSummary,
   hasNews,
   nearQuota,
+  nextFocusAfterDelete,
   type ProjectFilter,
   type ProjectOption,
   projectOptions,
+  pruneSelection,
   showToolbar,
+  toggleSelectAllVisible,
+  toggleSelection,
   visibleArtifacts,
 } from './artifacts-view'
 import { LegacyArtifactsBanner } from './LegacyArtifactsNotice'
@@ -63,12 +68,23 @@ function useNotices() {
   return { notices, push, dismiss }
 }
 
-function Notices({ notices, onDismiss }: { notices: Notice[]; onDismiss: (id: number) => void }) {
+function Notices({
+  notices,
+  raised,
+  onDismiss,
+}: {
+  notices: Notice[]
+  raised?: boolean
+  onDismiss: (id: number) => void
+}) {
   return (
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none absolute bottom-6 left-1/2 z-40 grid -translate-x-1/2 justify-items-center gap-2"
+      className={cn(
+        'pointer-events-none absolute left-1/2 z-40 grid -translate-x-1/2 justify-items-center gap-2 transition-[bottom] duration-150',
+        raised ? 'bottom-[76px]' : 'bottom-6'
+      )}
     >
       {notices.map((notice) => (
         <div
@@ -122,8 +138,10 @@ export function ArtifactsCenter({
   const [sort, setSort] = useState<ArtifactSort>('updated')
   const [newsOnly, setNewsOnly] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(new Set())
+  const [selecting, setSelecting] = useState(false)
   const [opening, setOpening] = useState<ReadonlySet<string>>(new Set())
-  const [confirm, setConfirm] = useState<ArtifactListItem | null>(null)
+  const [confirm, setConfirm] = useState<ArtifactListItem[] | null>(null)
   const [shareId, setShareId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -134,6 +152,9 @@ export function ArtifactsCenter({
   const scrollRef = useRef<HTMLElement>(null)
   const previousItems = useRef<ArtifactListItem[] | null>(null)
   const shown = useRef<ReadonlySet<string>>(new Set())
+  const selectionAnchorRef = useRef<string | null>(null)
+  const deletingRef = useRef(false)
+  deletingRef.current = deleting
 
   const options = useMemo(() => projectOptions(items, locale), [items, locale])
   const newsCount = useMemo(() => items.filter(hasNews).length, [items])
@@ -141,11 +162,23 @@ export function ArtifactsCenter({
     () => visibleArtifacts(items, { query, project, sort, locale, newsOnly, keep: selectedId }),
     [items, query, project, sort, locale, newsOnly, selectedId]
   )
+  const visibleIds = useMemo(() => visible.map((item) => item.id), [visible])
+  const visibleIdSet = useMemo(() => new Set(visibleIds), [visibleIds])
   const body = centerBody({ loading, server: serverStatus, listed, total: items.length, visible: visible.length })
   const toolbar =
     body.kind !== 'loading' && body.kind !== 'unavailable' && showToolbar(items.length, query, project, newsOnly)
   const selected = selectedId ? items.find((item) => item.id === selectedId) : undefined
   const sharing = shareId ? items.find((item) => item.id === shareId) : undefined
+  const selectionMode = selecting || checkedIds.size > 0
+  const selectedItems = useMemo(() => items.filter((item) => checkedIds.has(item.id)), [items, checkedIds])
+  const selectedSummary = useMemo(() => deletionSummary(selectedItems), [selectedItems])
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => checkedIds.has(id))
+  const hiddenSelectedCount = useMemo(
+    () => selectedItems.filter((item) => !visibleIdSet.has(item.id)).length,
+    [selectedItems, visibleIdSet]
+  )
+  const selectionBarVisible = selectionMode && (body.kind === 'grid' || body.kind === 'no-match')
+  const filtered = visible.length !== items.length
 
   // A filter for a project that no longer has artifacts falls back to all of them.
   useEffect(() => {
@@ -156,6 +189,19 @@ export function ArtifactsCenter({
   useEffect(() => {
     if (newsOnly && newsCount === 0 && !selectedId) setNewsOnly(false)
   }, [newsOnly, newsCount, selectedId])
+
+  // Artifacts removed elsewhere leave the selection automatically.
+  useEffect(() => {
+    setCheckedIds((current) => pruneSelection(current, items))
+  }, [items])
+
+  useEffect(() => {
+    if (body.kind !== 'grid' && body.kind !== 'no-match') {
+      setSelecting(false)
+      setCheckedIds((current) => (current.size ? new Set() : current))
+      selectionAnchorRef.current = null
+    }
+  }, [body.kind])
 
   // Artifacts and versions that appear while the center is open are marked for a moment.
   useEffect(() => {
@@ -255,36 +301,171 @@ export function ArtifactsCenter({
   const closeSheet = () => {
     const id = selectedId
     setSelectedId(null)
+    if (!id) return
     requestAnimationFrame(() =>
-      document.querySelector<HTMLElement>(`[data-artifact-id="${id}"] [data-testid="artifact-card-select"]`)?.focus()
+      document
+        .querySelector<HTMLElement>(`[data-artifact-id="${CSS.escape(id)}"] [data-testid="artifact-card-select"]`)
+        ?.focus({ preventScroll: true })
     )
   }
 
-  const askDelete = (item: ArtifactListItem) => {
+  const enterSelection = useCallback(() => {
+    setSelectedId(null)
+    setSelecting(true)
+  }, [])
+  const exitSelection = useCallback(() => {
+    setSelecting(false)
+    setCheckedIds(new Set())
+    selectionAnchorRef.current = null
+  }, [])
+  const toggleCheck = useCallback(
+    (id: string, range = false) => {
+      setSelectedId(null)
+      setCheckedIds((current) => {
+        const result = toggleSelection(current, id, {
+          visibleIds,
+          anchorId: selectionAnchorRef.current,
+          range,
+        })
+        selectionAnchorRef.current = result.selected.size > 0 ? result.anchorId : null
+        return result.selected
+      })
+    },
+    [visibleIds]
+  )
+  const toggleSelectAll = useCallback(() => {
+    setCheckedIds((current) => toggleSelectAllVisible(current, visibleIds))
+  }, [visibleIds])
+
+  const askDelete = useCallback((targets: ArtifactListItem[]) => {
+    if (targets.length === 0) return
     setDeleteError(null)
-    setConfirm(item)
-  }
-  const remove = async (item: ArtifactListItem) => {
+    setConfirm(targets)
+  }, [])
+  const cancelDelete = useCallback(() => {
+    if (!deletingRef.current) setConfirm(null)
+  }, [])
+
+  useEffect(() => {
+    if (!selectionMode || confirm || shareId || selected) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        exitSelection()
+      } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a') {
+        if (visibleIds.length === 0) return
+        event.preventDefault()
+        setCheckedIds((current) => {
+          const next = new Set(current)
+          for (const id of visibleIds) next.add(id)
+          return next
+        })
+      } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedItems.length > 0) {
+        event.preventDefault()
+        askDelete(selectedItems)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selectionMode, confirm, shareId, selected, visibleIds, selectedItems, exitSelection, askDelete])
+
+  const remove = async (targets: ArtifactListItem[]) => {
+    if (targets.length === 0) return
+    const savedScrollTop = scrollRef.current?.scrollTop ?? 0
+    const visibleBefore = visible.map((item) => item.id)
+    const targetIds = targets.map((item) => item.id)
+    const anchor = targets.length === 1 ? targets[0]!.id : (selectionAnchorRef.current ?? targetIds.at(-1) ?? null)
+
     setDeleting(true)
     setDeleteError(null)
     try {
-      const result = await window.api.artifacts.remove(item.id)
-      setConfirm(null)
-      if (selectedId === item.id) setSelectedId(null)
-      push({
-        tone: 'ok',
-        text:
-          result.freedBytes > 0
-            ? t('artifacts.notice.deletedFreed', { title: item.title, size: formatBytes(result.freedBytes) })
-            : t('artifacts.notice.deleted', { title: item.title }),
-      })
+      let deletedIds: string[]
+      let failed: Array<{ id: string; message: string }> = []
+      let freedBytes = 0
+
+      if (targets.length === 1) {
+        const single = targets[0]!
+        const result = await window.api.artifacts.remove(single.id)
+        deletedIds = [single.id]
+        freedBytes = result.freedBytes
+      } else {
+        const allDeleted: string[] = []
+        const allFailed: Array<{ id: string; message: string }> = []
+        for (let start = 0; start < targetIds.length; start += MAX_ARTIFACT_BATCH_DELETE) {
+          const chunk = targetIds.slice(start, start + MAX_ARTIFACT_BATCH_DELETE)
+          const result = await window.api.artifacts.removeMany(chunk)
+          allDeleted.push(...result.deleted)
+          allFailed.push(...result.failed)
+          freedBytes += result.freedBytes
+        }
+        deletedIds = allDeleted
+        failed = allFailed
+      }
+
+      if (failed.length > 0 && deletedIds.length === 0) {
+        setDeleteError(t('artifacts.delete.failed', { message: failed[0]!.message }))
+        return
+      }
+
+      const failedSet = new Set(failed.map((entry) => entry.id))
+      const removedSet = new Set(targetIds.filter((id) => !failedSet.has(id)))
+
+      // Refresh before closing the dialog so deleted cards leave the DOM before focus restoration runs.
       await refresh()
-      requestAnimationFrame(() =>
-        (
-          document.querySelector<HTMLElement>('[data-testid="artifact-card-select"]') ??
-          document.querySelector<HTMLElement>('[data-testid="artifact-suggestion"]')
-        )?.focus()
-      )
+
+      setConfirm(null)
+      if (selectedId && removedSet.has(selectedId)) setSelectedId(null)
+      if (failed.length > 0) {
+        setCheckedIds(new Set(failed.map((entry) => entry.id)))
+        setSelecting(true)
+        push({
+          tone: 'bad',
+          text: t('artifacts.notice.deletedPartial', { deleted: deletedIds.length, failed: failed.length }),
+        })
+      } else {
+        setCheckedIds((current) => {
+          const next = new Set([...current].filter((id) => !removedSet.has(id)))
+          return next.size === current.size ? current : next
+        })
+        setSelecting(false)
+        selectionAnchorRef.current = null
+        if (targets.length === 1) {
+          const single = targets[0]!
+          push({
+            tone: 'ok',
+            text:
+              freedBytes > 0
+                ? t('artifacts.notice.deletedFreed', { title: single.title, size: formatBytes(freedBytes) })
+                : t('artifacts.notice.deleted', { title: single.title }),
+          })
+        } else if (deletedIds.length > 0) {
+          push({
+            tone: 'ok',
+            text:
+              freedBytes > 0
+                ? t('artifacts.notice.deletedManyFreed', { count: deletedIds.length, size: formatBytes(freedBytes) })
+                : t('artifacts.notice.deletedMany', { count: deletedIds.length }),
+          })
+        }
+      }
+
+      const focusId = nextFocusAfterDelete(visibleBefore, removedSet, anchor)
+      requestAnimationFrame(() => {
+        const scroller = scrollRef.current
+        if (scroller && focusId !== null) {
+          const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+          scroller.scrollTop = Math.min(savedScrollTop, maxTop)
+        }
+        const focusTarget = focusId
+          ? document.querySelector<HTMLElement>(
+              `[data-artifact-id="${CSS.escape(focusId)}"] [data-testid="artifact-card-select"]`
+            )
+          : document.querySelector<HTMLElement>('[data-testid="artifact-suggestion"]')
+        focusTarget?.focus({ preventScroll: true })
+      })
     } catch (reason) {
       setDeleteError(t('artifacts.delete.failed', { message: message(reason) }))
     } finally {
@@ -361,7 +542,7 @@ export function ArtifactsCenter({
         </Button>
       </header>
       <section ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-        <div className="mx-auto max-w-[1080px] px-8 pb-16 pt-7">
+        <div className={cn('mx-auto max-w-[1080px] px-8 pt-7', selectionBarVisible ? 'pb-24' : 'pb-16')}>
           <header className="mb-[22px] flex items-start justify-between gap-6 max-sm:flex-col max-sm:gap-3">
             <div className="min-w-0">
               <h1 className="mb-1.5 text-2xl font-semibold tracking-tight text-foreground">{t('artifacts.title')}</h1>
@@ -481,6 +662,23 @@ export function ArtifactsCenter({
                   ))}
                 </SelectContent>
               </Select>
+              {(body.kind === 'grid' || body.kind === 'no-match') && (
+                <button
+                  type="button"
+                  data-testid="artifacts-select-mode"
+                  aria-pressed={selectionMode}
+                  onClick={selectionMode ? exitSelection : enterSelection}
+                  className={cn(
+                    'flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[12.5px] transition-colors',
+                    selectionMode
+                      ? 'border-primary/60 bg-primary/[0.14] text-foreground'
+                      : 'border-border-strong bg-black/[0.18] text-foreground/85 hover:text-foreground'
+                  )}
+                >
+                  <ListChecks className="size-3.5" aria-hidden="true" />
+                  {selectionMode ? t('artifacts.select.done') : t('artifacts.select.start')}
+                </button>
+              )}
               <span className="ml-auto text-xs text-muted-foreground max-sm:ml-0 max-sm:w-full" aria-live="polite">
                 {visible.length === items.length
                   ? t('artifacts.count', { count: items.length })
@@ -521,11 +719,14 @@ export function ArtifactsCenter({
                   arrival={arrived.get(item.id)}
                   entering={entering.has(item.id)}
                   selected={selectedId === item.id}
+                  checked={checkedIds.has(item.id)}
+                  selectionMode={selectionMode}
                   opening={isOpening(item.id)}
                   onSelect={() => select(item.id)}
+                  onToggleCheck={(range) => toggleCheck(item.id, range)}
                   onOpen={() => void open(item)}
                   onShare={() => setShareId(item.id)}
-                  onDelete={() => askDelete(item)}
+                  onDelete={() => askDelete([item])}
                   onGoToConversation={() => item.conversation && openConversation(item.conversation.id)}
                 />
               ))}
@@ -533,6 +734,78 @@ export function ArtifactsCenter({
           )}
         </div>
       </section>
+
+      {selectionBarVisible && (
+        <div
+          role="region"
+          aria-label={t('artifacts.select.barLabel')}
+          data-testid="artifacts-selection-bar"
+          className="absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-32px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-border-strong bg-[#26262a]/95 py-1.5 pl-3.5 pr-2 text-[12.5px] text-foreground shadow-2xl backdrop-blur-md animate-in fade-in-0 slide-in-from-bottom-2"
+        >
+          {selectedItems.length > 0 ? (
+            <div className="flex items-center gap-2">
+              <span className="font-medium tabular-nums" data-testid="artifacts-selection-count">
+                {t('artifacts.select.count', { count: selectedItems.length })}
+              </span>
+              <span className="font-mono text-[11.5px] tabular-nums text-muted-foreground">
+                {formatBytes(selectedSummary.totalBytes)}
+              </span>
+              {hiddenSelectedCount > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  · {t('artifacts.select.hidden', { count: hiddenSelectedCount })}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-muted-foreground">{t('artifacts.select.hint')}</span>
+          )}
+          <span className="h-4 w-px bg-border-strong max-sm:hidden" aria-hidden="true" />
+          <div className="flex items-center gap-1.5">
+            {visibleIds.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="artifacts-select-all"
+                className="h-7 px-2.5 text-xs"
+                onClick={toggleSelectAll}
+              >
+                {allVisibleSelected
+                  ? filtered
+                    ? t('artifacts.select.deselectVisible')
+                    : t('artifacts.select.deselectAll')
+                  : filtered
+                    ? t('artifacts.select.selectVisible', { count: visibleIds.length })
+                    : t('artifacts.select.selectAll', { count: visibleIds.length })}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              data-testid="artifacts-delete-selected"
+              className="h-7 gap-1.5 px-2.5 text-xs"
+              disabled={selectedItems.length === 0 || deleting}
+              onClick={() => askDelete(selectedItems)}
+            >
+              <Trash2 className="size-3.5" aria-hidden="true" />
+              {t('artifacts.select.delete')}
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              data-testid="artifacts-select-cancel"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              aria-label={t('artifacts.select.cancel')}
+              title={t('artifacts.select.cancel')}
+              onClick={exitSelection}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      )}
 
       {selected && body.kind === 'grid' && (
         <ArtifactDetailSheet
@@ -543,7 +816,7 @@ export function ArtifactsCenter({
           onOpen={(version) => void open(selected, version)}
           onGoToConversation={() => selected.conversation && openConversation(selected.conversation.id)}
           onShare={() => setShareId(selected.id)}
-          onDelete={() => askDelete(selected)}
+          onDelete={() => askDelete([selected])}
           onClose={closeSheet}
           onError={(text) => push({ tone: 'bad', text: t('artifacts.error', { message: text }) })}
           onNotice={(text) => push({ tone: 'ok', text })}
@@ -552,22 +825,47 @@ export function ArtifactsCenter({
 
       {sharing && <ShareDialog item={sharing} onClose={() => setShareId(null)} onOpenSettings={onOpenSettings} />}
 
-      <Notices notices={notices} onDismiss={dismiss} />
+      <Notices notices={notices} raised={selectionBarVisible} onDismiss={dismiss} />
 
-      {confirm && (
-        <ConfirmDialog
-          title={t('artifacts.delete.title', { title: confirm.title })}
-          message={t('artifacts.delete.message', { count: confirm.versionCount })}
-          confirmLabel={deleting ? t('artifacts.delete.busy') : t('artifacts.delete.confirm')}
-          destructive
-          busy={deleting}
-          error={deleteError}
-          onCancel={() => {
-            if (!deleting) setConfirm(null)
-          }}
-          onConfirm={() => void remove(confirm)}
-        />
-      )}
+      {confirm &&
+        confirm.length > 0 &&
+        (() => {
+          const single = confirm.length === 1 ? confirm[0]! : null
+          const summary = single ? null : deletionSummary(confirm)
+          const warning =
+            summary && summary.shared.length > 0
+              ? summary.shared.length === 1
+                ? t('artifacts.delete.sharedWarningOne', { title: summary.shared[0]!.title })
+                : t('artifacts.delete.sharedWarningMany', { count: summary.shared.length })
+              : null
+          return (
+            <ConfirmDialog
+              title={
+                single
+                  ? t('artifacts.delete.title', { title: single.title })
+                  : t('artifacts.delete.manyTitle', { count: confirm.length })
+              }
+              message={
+                single
+                  ? t('artifacts.delete.message', { count: single.versionCount })
+                  : t('artifacts.delete.manyMessage', { count: summary!.totalVersions })
+              }
+              warning={warning}
+              confirmLabel={
+                deleting
+                  ? t('artifacts.delete.busy')
+                  : single
+                    ? t('artifacts.delete.confirm')
+                    : t('artifacts.delete.manyConfirm', { count: confirm.length })
+              }
+              destructive
+              busy={deleting}
+              error={deleteError}
+              onCancel={cancelDelete}
+              onConfirm={() => void remove(confirm)}
+            />
+          )
+        })()}
     </div>
   )
 }

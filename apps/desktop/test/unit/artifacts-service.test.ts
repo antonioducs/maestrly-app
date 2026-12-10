@@ -760,4 +760,50 @@ describe('ArtifactsService', () => {
     expect(await service.remove(twin.detail.id)).toEqual({ removed: true, freedBytes: 14 })
     expect(await service.remove(twin.detail.id)).toEqual({ removed: false, freedBytes: 0 })
   })
+
+  it('removes many artifacts in one pass, cleaning invite tokens and measuring total freed storage', async () => {
+    const conversation = makeConversation(makeWorkspace().id)
+    const first = await service.create(conversation.id, { title: 'First', files: page })
+    const second = await service.create(conversation.id, { title: 'Second', files: page })
+    const third = await service.create(conversation.id, {
+      title: 'Third',
+      files: [{ path: 'index.html', bytes: encode('<p>kept</p>') }],
+    })
+    const invite = await service.createInvite(first.detail.id, 'Maria')
+    expect(vault.get(invite.principalId)).not.toBeNull()
+
+    const missingId = 'Z'.repeat(22)
+    const result = await service.removeMany([first.detail.id, second.detail.id, first.detail.id, missingId])
+    expect(result).toEqual({
+      deleted: [first.detail.id, second.detail.id],
+      failed: [],
+      freedBytes: 14,
+    })
+    expect(vault.get(invite.principalId)).toBeNull()
+    expect((await service.listAll()).map((entry) => entry.id)).toEqual([third.detail.id])
+  })
+
+  it('reports failures in removeMany without losing completed deletions', async () => {
+    const conversation = makeConversation(makeWorkspace().id)
+    const first = await service.create(conversation.id, { title: 'First', files: page })
+    const second = await service.create(conversation.id, {
+      title: 'Second',
+      files: [{ path: 'index.html', bytes: encode('<p>two</p>') }],
+    })
+    // Pre-populate location cache via listAll, then simulate server dropping right after the first delete.
+    await service.listAll()
+    const realDelete = host.admin.delete.bind(host.admin)
+    const deleteSpy = vi.spyOn(host.admin, 'delete').mockImplementation(async (id) => {
+      if (id === second.detail.id) throw new ArtifactHostError('internal', 'disk full')
+      return realDelete(id)
+    })
+    try {
+      const result = await service.removeMany([first.detail.id, second.detail.id])
+      expect(result.deleted).toEqual([first.detail.id])
+      expect(result.failed).toEqual([{ id: second.detail.id, message: 'disk full' }])
+      expect(result.freedBytes).toBe(14)
+    } finally {
+      deleteSpy.mockRestore()
+    }
+  })
 })

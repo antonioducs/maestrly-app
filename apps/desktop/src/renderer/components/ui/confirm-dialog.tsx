@@ -34,21 +34,23 @@ export function ConfirmDialog({
   const ownerWindow = useChatOwnerWindow()
   const { t } = useTranslation('ui')
   const confirmRef = useRef<HTMLButtonElement>(null)
-  // Escape cancels, the decision starts focused, and whatever opened it gets the focus back.
+  const cancelRef = useRef(onCancel)
+  cancelRef.current = onCancel
+  // Escape cancels, the decision starts focused, and whatever opened it gets the focus back without scrolling away.
   useEffect(() => {
     const opener = ownerDocument.activeElement as HTMLElement | null
-    confirmRef.current?.focus()
+    confirmRef.current?.focus({ preventScroll: true })
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.stopPropagation()
-      onCancel()
+      cancelRef.current()
     }
     ownerWindow.addEventListener('keydown', onKeyDown, true)
     return () => {
       ownerWindow.removeEventListener('keydown', onKeyDown, true)
-      if (opener?.isConnected) opener.focus()
+      if (opener?.isConnected) opener.focus({ preventScroll: true })
     }
-  }, [ownerDocument, ownerWindow, onCancel])
+  }, [ownerDocument, ownerWindow])
   return (
     <>
       <div className="fixed inset-0 z-[60] bg-black/50" onClick={onCancel} />

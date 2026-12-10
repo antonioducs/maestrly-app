@@ -99,6 +99,11 @@ export class FakeGateway {
     return this.artifactHost?.port ?? null
   }
 
+  /** Direct access to the real artifact host's admin API for E2E seeding. */
+  get artifactAdmin() {
+    return this.artifactHost?.admin ?? null
+  }
+
   /** Mints a single-use owner viewer URL through the gateway's port. */
   async ownerViewerUrl(id: string): Promise<string> {
     if (!this.artifactHost) throw new Error('Artifact host is not running')

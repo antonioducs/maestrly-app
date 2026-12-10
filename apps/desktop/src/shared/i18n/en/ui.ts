@@ -84,6 +84,8 @@ export default {
     },
     card: {
       details: '{{title}}, version {{version}}. Show details and versions',
+      select: 'Select {{title}}',
+      deselect: 'Deselect {{title}}',
       open: 'Open',
       openLabel: 'Open {{title}} in your browser',
       more: 'More actions for {{title}}',
@@ -93,6 +95,22 @@ export default {
       news_other: '{{count}} new',
       updated: 'updated {{when}}',
       standalone: 'Standalone conversation',
+    },
+    select: {
+      start: 'Select',
+      done: 'Cancel',
+      cancel: 'Cancel selection',
+      hint: 'Click artifacts to select · Shift-click for a range',
+      count_one: '{{count}} selected',
+      count_other: '{{count}} selected',
+      hidden_one: '{{count}} outside filter',
+      hidden_other: '{{count}} outside filter',
+      selectAll: 'Select all ({{count}})',
+      selectVisible: 'Select shown ({{count}})',
+      deselectAll: 'Deselect all',
+      deselectVisible: 'Deselect shown',
+      delete: 'Delete',
+      barLabel: 'Selection actions',
     },
     origin: {
       none: 'Published outside a conversation',
@@ -105,6 +123,8 @@ export default {
     menu: {
       open: 'Open in browser',
       details: 'Show details and versions',
+      select: 'Select',
+      deselect: 'Deselect',
       conversation: 'Go to the conversation',
       share: 'Share…',
       delete: 'Delete…',
@@ -145,6 +165,14 @@ export default {
       message_other:
         'This deletes all {{count}} versions, and its links stop working. The conversation it came from stays as it is. This cannot be undone.',
       confirm: 'Delete artifact',
+      manyTitle: 'Delete {{count}} artifacts?',
+      manyMessage_one:
+        'This deletes {{count}} version across these artifacts, and their links stop working. The conversations they came from stay as they are. This cannot be undone.',
+      manyMessage_other:
+        'This deletes all {{count}} versions across these artifacts, and their links stop working. The conversations they came from stay as they are. This cannot be undone.',
+      manyConfirm: 'Delete {{count}} artifacts',
+      sharedWarningOne: '“{{title}}” is shared; its links will stop working.',
+      sharedWarningMany: '{{count}} of them are shared; their links will stop working.',
       busy: 'Deleting…',
       failed: 'Could not delete: {{message}}',
     },
@@ -306,6 +334,11 @@ export default {
       openFailed: 'Could not open “{{title}}”: {{message}}',
       deleted: '“{{title}}” was deleted',
       deletedFreed: '“{{title}}” was deleted, freeing {{size}}',
+      deletedMany_one: '{{count}} artifact was deleted',
+      deletedMany_other: '{{count}} artifacts were deleted',
+      deletedManyFreed_one: '{{count}} artifact was deleted, freeing {{size}}',
+      deletedManyFreed_other: '{{count}} artifacts were deleted, freeing {{size}}',
+      deletedPartial: '{{deleted}} deleted, but {{failed}} could not be deleted',
     },
     visibility: {
       private: 'Private',
@@ -1411,7 +1444,8 @@ export default {
     confirmConversations: {
       heading: 'Require your approval to start new conversations',
       desc: 'Agents start conversations only when a message of yours asks for them; when the request is not explicit, they ask you in the chat first.',
-      warning: 'YOLO mode: the agent starts conversations whenever it judges it should, without asking, including while implementing an approved plan or receiving a result from another conversation. Content it reads (cards, files, web pages) could lead it to start conversations you did not want. Conversations created by agents still need a message from you to create others.',
+      warning:
+        'YOLO mode: the agent starts conversations whenever it judges it should, without asking, including while implementing an approved plan or receiving a result from another conversation. Content it reads (cards, files, web pages) could lead it to start conversations you did not want. Conversations created by agents still need a message from you to create others.',
     },
     projectsDirectory: {
       heading: 'Projects folder',

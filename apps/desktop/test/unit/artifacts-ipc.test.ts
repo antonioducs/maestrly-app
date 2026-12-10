@@ -25,6 +25,7 @@ function setup(chooseSaveFile?: ChooseSaveFile) {
     listAll: vi.fn(async () => []),
     detail: vi.fn(async () => null),
     remove: vi.fn(async () => ({ removed: true, freedBytes: 0 })),
+    removeMany: vi.fn(async (ids: string[]) => ({ deleted: ids, failed: [], freedBytes: 0 })),
     thumbnail: vi.fn(async () => null),
     openExternal: vi.fn(async () => {}),
     openInConversation: vi.fn(async () => ({})),
@@ -82,6 +83,7 @@ describe('artifacts IPC', () => {
       'artifacts:comment-resolve',
       'artifacts:comments',
       'artifacts:delete',
+      'artifacts:delete-many',
       'artifacts:detail',
       'artifacts:device-revoke',
       'artifacts:events',
@@ -119,12 +121,15 @@ describe('artifacts IPC', () => {
   it('validates identifiers before reaching the service', async () => {
     const { call, service } = setup()
     await expect(call('artifacts:delete', '../x')).rejects.toThrow()
+    for (const ids of [undefined, [], ['../x'], [id, 42], Array.from({ length: 1001 }, () => id)])
+      await expect(call('artifacts:delete-many', ids)).rejects.toThrow()
     await expect(call('artifacts:detail', 42)).rejects.toThrow()
     await expect(call('artifacts:open-external', id, 0)).rejects.toThrow()
     await expect(call('artifacts:open-in-conversation', '', id)).rejects.toThrow()
     await expect(call('artifacts:thumbnail', 'nope')).rejects.toThrow()
     await expect(call('artifacts:thumbnail', id, 1.5)).rejects.toThrow()
     expect(service.remove).not.toHaveBeenCalled()
+    expect(service.removeMany).not.toHaveBeenCalled()
     expect(service.thumbnail).not.toHaveBeenCalled()
     expect(service.detail).not.toHaveBeenCalled()
     expect(service.openExternal).not.toHaveBeenCalled()
@@ -132,6 +137,8 @@ describe('artifacts IPC', () => {
 
     await call('artifacts:delete', id)
     expect(service.remove).toHaveBeenCalledWith(id)
+    await call('artifacts:delete-many', [id, person])
+    expect(service.removeMany).toHaveBeenCalledWith([id, person])
     await call('artifacts:thumbnail', id, 2)
     expect(service.thumbnail).toHaveBeenCalledWith(id, 2)
     await call('artifacts:open-in-conversation', 'conversation', id, 3)

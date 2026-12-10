@@ -8,6 +8,7 @@ import type {
   ArtifactDetailView,
   ArtifactEventView,
   ArtifactListItem,
+  ArtifactRemoveManyResult,
   ArtifactRemoveResult,
   ArtifactResponsesExportResult,
   ArtifactResponseView,
@@ -34,6 +35,7 @@ export const artifactsApi = {
     list: (): Promise<ArtifactListItem[]> => ipcRenderer.invoke('artifacts:list'),
     detail: (id: string): Promise<ArtifactDetailView | null> => ipcRenderer.invoke('artifacts:detail', id),
     remove: (id: string): Promise<ArtifactRemoveResult> => ipcRenderer.invoke('artifacts:delete', id),
+    removeMany: (ids: string[]): Promise<ArtifactRemoveManyResult> => ipcRenderer.invoke('artifacts:delete-many', ids),
     thumbnail: (id: string, version?: number): Promise<ArtifactThumbnailView | null> =>
       ipcRenderer.invoke('artifacts:thumbnail', id, version),
     openExternal: (id: string, version?: number): Promise<void> =>

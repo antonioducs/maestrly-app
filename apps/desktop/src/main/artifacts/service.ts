@@ -31,6 +31,7 @@ import type {
   ArtifactDetailView,
   ArtifactEventView,
   ArtifactListItem,
+  ArtifactRemoveManyResult,
   ArtifactRemoveResult,
   ArtifactResponseView,
   ArtifactSharingPatch,
@@ -544,6 +545,87 @@ export class ArtifactsService {
     if (removed) this.locations.delete(id)
     const after = (await admin.status()).storageBytes
     return { removed, freedBytes: Math.max(0, before - after) }
+  }
+
+  /**
+   * Deletes several artifacts in one pass: refreshes sources once, measures freed storage once per touched server, and
+   * reports partial failures instead of aborting the rest of the batch.
+   */
+  async removeMany(ids: readonly string[]): Promise<ArtifactRemoveManyResult> {
+    const unique = [...new Set(ids)]
+    if (unique.length === 0) return { deleted: [], failed: [], freedBytes: 0 }
+    await this.refreshSources()
+    const managed = this.sources.managed()
+    const beforeBytes = new Map<ArtifactSource, { admin: ArtifactAdmin; bytes: number }>()
+    const unavailableSources = new Map<ArtifactSource, ArtifactHostError>()
+    const deleted: string[] = []
+    const failed: Array<{ id: string; message: string }> = []
+
+    const locate = async (id: string) => {
+      let unavailable: ArtifactHostError | undefined
+      for (const source of this.preferredFirst(id, managed)) {
+        const knownUnavailable = unavailableSources.get(source)
+        if (knownUnavailable) {
+          unavailable = knownUnavailable
+          continue
+        }
+        try {
+          const admin = await source.admin()
+          const artifact = await admin.get(id)
+          if (!artifact) continue
+          this.locations.set(id, source)
+          return { source, admin }
+        } catch (error) {
+          if (error instanceof ArtifactHostError && error.code === 'host_unavailable') {
+            unavailableSources.set(source, error)
+            unavailable = error
+            continue
+          }
+          throw error
+        }
+      }
+      if (unavailable) throw unavailable
+      return null
+    }
+
+    for (const id of unique) {
+      try {
+        const found = await locate(id)
+        if (!found) continue
+        const { source, admin } = found
+        if (!beforeBytes.has(source)) {
+          const bytes = (await admin.status()).storageBytes
+          beforeBytes.set(source, { admin, bytes })
+        }
+        const people = await admin.getSharing(id).then(
+          (sharing) => sharing.people,
+          () => []
+        )
+        const removed = await admin.delete(id)
+        if (removed) {
+          for (const person of people) this.deps.vault.remove(person.id)
+          this.locations.delete(id)
+          deleted.push(id)
+        }
+      } catch (error) {
+        if (error instanceof ArtifactHostError && error.code === 'host_unavailable') {
+          const cached = this.locations.get(id)
+          if (cached) unavailableSources.set(cached, error)
+        }
+        failed.push({ id, message: error instanceof Error ? error.message : String(error) })
+      }
+    }
+
+    let freedBytes = 0
+    for (const { admin, bytes: before } of beforeBytes.values()) {
+      try {
+        const after = (await admin.status()).storageBytes
+        freedBytes += Math.max(0, before - after)
+      } catch {
+        // The deletions already succeeded; skip the storage delta if the server dropped afterward.
+      }
+    }
+    return { deleted, failed, freedBytes }
   }
 
   /** Personal links keep the token in the fragment. */

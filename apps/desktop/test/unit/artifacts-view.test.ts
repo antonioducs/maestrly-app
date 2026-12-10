@@ -6,13 +6,18 @@ import {
   artifactSource,
   arrivals,
   centerBody,
+  deletionSummary,
   hasNews,
   matchesProject,
   nearQuota,
+  nextFocusAfterDelete,
   projectFilter,
   projectOptions,
+  pruneSelection,
   STANDALONE,
   showToolbar,
+  toggleSelectAllVisible,
+  toggleSelection,
   visibleArtifacts,
 } from '../../src/renderer/components/artifacts/artifacts-view'
 import type { ArtifactListItem, ArtifactServerStatus } from '../../src/shared/artifacts'
@@ -163,6 +168,64 @@ describe('artifacts center view', () => {
       ['c', 'artifact'],
     ])
     expect(arrivals(after, before).size).toBe(0)
+  })
+
+  it('toggles single items and Shift-click ranges in visible order', () => {
+    const visibleIds = ['a', 'b', 'c', 'd', 'e']
+    const first = toggleSelection(new Set(), 'b', { visibleIds, anchorId: null })
+    expect([...first.selected]).toEqual(['b'])
+    expect(first.anchorId).toBe('b')
+
+    const extended = toggleSelection(first.selected, 'd', { visibleIds, anchorId: first.anchorId, range: true })
+    expect([...extended.selected]).toEqual(['b', 'c', 'd'])
+    expect(extended.anchorId).toBe('b')
+
+    // Reverse range from a deselected anchor clears the span.
+    const deselected = toggleSelection(extended.selected, 'd', { visibleIds, anchorId: extended.anchorId })
+    expect([...deselected.selected]).toEqual(['b', 'c'])
+    const clearedRange = toggleSelection(deselected.selected, 'b', {
+      visibleIds,
+      anchorId: deselected.anchorId,
+      range: true,
+    })
+    expect([...clearedRange.selected]).toEqual([])
+  })
+
+  it('selects and clears only visible items while keeping off-filter selections intact', () => {
+    const initial = new Set(['hidden'])
+    const selected = toggleSelectAllVisible(initial, ['a', 'b'])
+    expect([...selected]).toEqual(['hidden', 'a', 'b'])
+    const cleared = toggleSelectAllVisible(selected, ['a', 'b'])
+    expect([...cleared]).toEqual(['hidden'])
+    expect([...toggleSelectAllVisible(initial, [])]).toEqual(['hidden'])
+  })
+
+  it('prunes deleted IDs without churning reference identity when nothing changed', () => {
+    const selected = new Set(['a', 'b'])
+    expect(pruneSelection(selected, [item('a'), item('b'), item('c')])).toBe(selected)
+    expect([...pruneSelection(selected, [item('b'), item('c')])]).toEqual(['b'])
+  })
+
+  it('picks the closest surviving neighbor to focus after single or batch deletion', () => {
+    const visibleIds = ['a', 'b', 'c', 'd', 'e']
+    expect(nextFocusAfterDelete(visibleIds, new Set(['c']), 'c')).toBe('d')
+    expect(nextFocusAfterDelete(visibleIds, new Set(['e']), 'e')).toBe('d')
+    expect(nextFocusAfterDelete(visibleIds, new Set(['b', 'c', 'd']), 'c')).toBe('e')
+    expect(nextFocusAfterDelete(visibleIds, new Set(['c', 'd', 'e']), 'd')).toBe('b')
+    expect(nextFocusAfterDelete(visibleIds, new Set(visibleIds), 'a')).toBeNull()
+    expect(nextFocusAfterDelete([], new Set(['a']))).toBeNull()
+  })
+
+  it('summarizes versions, storage, and shared artifacts for batch deletion', () => {
+    const summary = deletionSummary([
+      item('a', { versionCount: 3, storageBytes: 120, visibility: 'private' }),
+      item('b', { versionCount: 2, storageBytes: 80, visibility: 'link' }),
+      item('c', { versionCount: 1, storageBytes: 50, visibility: 'people' }),
+    ])
+    expect(summary.count).toBe(3)
+    expect(summary.totalVersions).toBe(6)
+    expect(summary.totalBytes).toBe(250)
+    expect(summary.shared.map((entry) => entry.id)).toEqual(['b', 'c'])
   })
 })
 
