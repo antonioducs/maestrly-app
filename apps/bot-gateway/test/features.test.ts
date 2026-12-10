@@ -11,7 +11,9 @@ import {
   FLEET_ARTIFACTS_FEATURE,
   FLEET_ARTIFACTS_GATEWAY_VIEWER_FEATURE,
   FLEET_ARTIFACTS_TRANSFER_FEATURE,
+  FLEET_META_FEATURES_LEGACY_MAX,
   FLEET_PROTOCOL_HEADER,
+  FLEET_ROUTINE_SCHEDULES_V2_FEATURE,
   fleetInstanceInputSchema,
   fleetInstanceProfileSchema,
   fleetInstanceHoldRequestSchema,
@@ -816,6 +818,144 @@ describe('routines', () => {
     f.lifecycle.close()
     f.store.close()
   })
+
+  it('validates v2 schedules, auto-disables once routines after firing or missing, and preserves future once on manual run', async () => {
+    const fake = await fakeInstance(),
+      f = fixture(fake.origin)
+    const bot = f.lifecycle.create(botInput())
+    await until(() => f.lifecycle.get(bot.id)?.lifecycle === 'running')
+    let time = Date.parse('2026-12-10T08:00:00Z')
+    const routines = new Routines(f.store, f.lifecycle, () => time)
+
+    // Reject past once and sub-15m cron
+    expect(() =>
+      routines.create(bot.id, {
+        title: 'Past once',
+        prompt: 'Too late',
+        enabled: true,
+        schedule: { kind: 'once', date: '2026-12-10', time: '07:00', timezone: 'UTC' },
+        idempotencyKey: randomUUID(),
+      })
+    ).toThrow(/future/i)
+    expect(() =>
+      routines.create(bot.id, {
+        title: 'Too fast cron',
+        prompt: 'Spam',
+        enabled: true,
+        schedule: { kind: 'cron', expression: '*/5 * * * *', timezone: 'UTC' },
+        idempotencyKey: randomUUID(),
+      })
+    ).toThrow(/15 minutes/i)
+
+    // Future once: manual run keeps scheduled once active; scheduled fire disables it
+    const onceRoutine = routines.create(bot.id, {
+      title: 'One shot',
+      prompt: 'Run once',
+      enabled: true,
+      schedule: { kind: 'once', date: '2026-12-10', time: '08:40', timezone: 'UTC' },
+      idempotencyKey: randomUUID(),
+    })
+    expect(onceRoutine.nextRunAt).toBe('2026-12-10T08:40:00.000Z')
+    await routines.run(bot.id, onceRoutine.id)
+    expect(f.store.routineById(onceRoutine.id)).toMatchObject({
+      enabled: true,
+      nextRunAt: '2026-12-10T08:40:00.000Z',
+      lastOutcome: 'sent',
+    })
+    time = Date.parse('2026-12-10T08:40:00Z')
+    await routines.tick()
+    expect(f.store.routineById(onceRoutine.id)).toMatchObject({
+      enabled: false,
+      nextRunAt: null,
+      lastOutcome: 'sent',
+    })
+    // Ticking again does not refire
+    const inputsAfterOnce = fake.inputs.length
+    time += 60_000
+    await routines.tick()
+    expect(fake.inputs).toHaveLength(inputsAfterOnce)
+
+    // Missed once (> 15m late) records skipped_missed and disables itself
+    const missedOnce = routines.create(bot.id, {
+      title: 'Missed once',
+      prompt: 'Missed',
+      enabled: true,
+      schedule: { kind: 'once', date: '2026-12-10', time: '09:00', timezone: 'UTC' },
+      idempotencyKey: randomUUID(),
+    })
+    time = Date.parse('2026-12-10T09:20:00Z')
+    await routines.tick()
+    expect(f.store.routineById(missedOnce.id)).toMatchObject({
+      enabled: false,
+      nextRunAt: null,
+      lastOutcome: 'skipped_missed',
+    })
+
+    // Expired once while archived disables on reschedule
+    const archivedOnce = routines.create(bot.id, {
+      title: 'Archived once',
+      prompt: 'Archived',
+      enabled: true,
+      schedule: { kind: 'once', date: '2026-12-10', time: '10:00', timezone: 'UTC' },
+      idempotencyKey: randomUUID(),
+    })
+    await f.lifecycle.archive(bot.id)
+    time = Date.parse('2026-12-10T11:00:00Z')
+    f.lifecycle.restore(bot.id)
+    routines.reschedule(bot.id)
+    expect(f.store.routineById(archivedOnce.id)).toMatchObject({
+      enabled: false,
+      nextRunAt: null,
+    })
+
+    // Constrained interval jumps long offline gaps in a single skipped_missed
+    await until(() => f.lifecycle.get(bot.id)?.lifecycle === 'running')
+    time = Date.parse('2026-12-10T11:00:00Z') // Thursday
+    const windowed = routines.create(bot.id, {
+      title: 'Business hours',
+      prompt: 'Ping',
+      enabled: true,
+      schedule: {
+        kind: 'interval',
+        everyMinutes: 30,
+        days: [1, 2, 3, 4, 5],
+        window: { start: '09:00', end: '18:00' },
+        timezone: 'UTC',
+      },
+      idempotencyKey: randomUUID(),
+    })
+    expect(windowed.nextRunAt).toBe('2026-12-10T11:30:00.000Z')
+    const skippedBefore = f.store.activity().filter((entry) => entry.kind === 'routine_skipped').length
+    // Jump past Friday into Saturday -> single skip, nextRunAt advances to Monday 09:00
+    time = Date.parse('2026-12-12T10:00:00Z')
+    await routines.tick()
+    expect(f.store.routineById(windowed.id)).toMatchObject({
+      enabled: true,
+      lastOutcome: 'skipped_missed',
+      nextRunAt: '2026-12-14T09:00:00.000Z',
+    })
+    expect(f.store.activity().filter((entry) => entry.kind === 'routine_skipped')).toHaveLength(skippedBefore + 1)
+
+    // Multi-time weekly, every_days, monthly, cron create cleanly
+    for (const schedule of [
+      { kind: 'weekly' as const, time: '08:00', times: ['08:00', '14:00'], days: [1, 3, 5], timezone: 'UTC' },
+      { kind: 'every_days' as const, everyDays: 3, startDate: '2026-12-10', time: '09:00', timezone: 'UTC' },
+      { kind: 'monthly' as const, weekday: { ordinal: -1 as const, day: 5 }, time: '17:00', timezone: 'UTC' },
+      { kind: 'cron' as const, expression: '0 9 * * 1-5', timezone: 'UTC' },
+    ]) {
+      const created = routines.create(bot.id, {
+        title: `Test ${schedule.kind}`,
+        prompt: 'Do work',
+        enabled: true,
+        schedule,
+        idempotencyKey: randomUUID(),
+      })
+      expect(created.nextRunAt).toBeTruthy()
+    }
+
+    f.lifecycle.close()
+    f.store.close()
+  })
 })
 
 describe('artifact viewer', () => {
@@ -832,7 +972,8 @@ describe('artifact viewer', () => {
     await h.artifacts.update({ enabled: true })
     const meta = await (await h.request('GET', '/v1/meta')).json()
     expect(meta.features).toContain(FLEET_ARTIFACTS_GATEWAY_VIEWER_FEATURE)
-    expect(meta.features.length).toBeLessThanOrEqual(20)
+    expect(meta.features.length).toBeLessThanOrEqual(FLEET_META_FEATURES_LEGACY_MAX)
     expect(meta.moreFeatures).toContain(FLEET_ARTIFACTS_DESIGN_FEATURE)
+    expect(meta.moreFeatures).toContain(FLEET_ROUTINE_SCHEDULES_V2_FEATURE)
   })
 })

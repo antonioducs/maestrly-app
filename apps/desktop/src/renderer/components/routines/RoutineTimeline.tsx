@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LocalRoutine, LocalRoutineRun } from '../../../shared/routines'
 import { buildTimelineData } from '@/lib/routines/timeline'
-import { scheduleSummary } from '@/lib/routines/schedule-text'
+import { scheduleKindLabel, scheduleSummary } from '@/lib/routines/schedule-text'
 import { cn } from '@/lib/utils'
 
 interface TipState {
@@ -103,7 +103,7 @@ export function RoutineTimeline({
               >
                 {single ? (
                   <div className="routine-tl-name cursor-default">
-                    <b>{row.routine.schedule.kind === 'weekly' ? t('timeline.fixedSchedule') : t('timeline.interval')}</b>
+                    <b>{scheduleKindLabel(row.routine.schedule, tr)}</b>
                     <span>{summary}</span>
                   </div>
                 ) : (

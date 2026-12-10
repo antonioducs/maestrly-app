@@ -9,6 +9,8 @@ import {
   fleetIdSchema,
   fleetPeerTextSchema,
   isValidTimeZone,
+  routineScheduleTimes,
+  validateRoutineSchedule,
   type FleetRoutine,
   type FleetRoutineSchedule,
 } from '@maestrly/bot-fleet-protocol'
@@ -38,36 +40,118 @@ const routinePrompt = z
   .min(1)
   .max(FLEET_ROUTINE_PROMPT_MAX)
   .describe('What to do on each run. Self-contained: it arrives as a new message with no other context.')
+const routineKind = z
+  .enum(['once', 'weekly', 'interval', 'every_days', 'monthly', 'cron'])
+  .describe(
+    'Optional explicit schedule mode: "once" (single run, auto-disables), "weekly" (fixed time(s) daily or on weekdays), "interval" (every N min, optionally constrained by days/window), "every_days" (every N days), "monthly" (daysOfMonth or monthlyWeekday, optional months), or "cron" (5-field POSIX). Inferred automatically when omitted.'
+  )
 const everyMinutes = z
   .number()
   .int()
   .min(FLEET_ROUTINE_LIMITS.intervalMinMinutes)
   .max(FLEET_ROUTINE_LIMITS.intervalMaxMinutes)
   .describe(
-    `Run every N minutes (${FLEET_ROUTINE_LIMITS.intervalMinMinutes}-${FLEET_ROUTINE_LIMITS.intervalMaxMinutes}), starting N minutes from now.`
+    `Run every N minutes (${FLEET_ROUTINE_LIMITS.intervalMinMinutes}-${FLEET_ROUTINE_LIMITS.intervalMaxMinutes}). May combine with days and windowStart/windowEnd.`
   )
+const routineDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .describe('For "once": local calendar date YYYY-MM-DD in `timezone`.')
 const routineTime = z
   .string()
   .regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/)
-  .describe('Run at this 24-hour local time, HH:MM, in `timezone`.')
+  .describe('24-hour local time HH:MM in `timezone`. Used for "once", "weekly", "every_days", and "monthly".')
+const routineTimes = z
+  .array(z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/))
+  .min(1)
+  .max(FLEET_ROUTINE_LIMITS.fixedTimesMax)
+  .refine((times) => new Set(times).size === times.length, 'times must be unique')
+  .describe(
+    'Multiple 24-hour local times HH:MM in the same day (e.g. ["08:00", "14:00", "19:00"]) for "weekly", "every_days", or "monthly".'
+  )
 const routineDays = z
   .array(z.number().int().min(1).max(7))
   .max(7)
   .refine((days) => new Set(days).size === days.length, 'days must be unique')
-  .describe('With `time`: ISO weekdays, 1 = Monday … 7 = Sunday. Omit or leave empty for every day.')
+  .describe('With "weekly" or "interval": ISO weekdays, 1 = Monday … 7 = Sunday. Omit or leave empty for every day.')
+const routineWindowStart = z
+  .string()
+  .regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/)
+  .describe('With `everyMinutes` (and `windowEnd`): start of active local time window HH:MM (e.g. "09:00").')
+const routineWindowEnd = z
+  .string()
+  .regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/)
+  .describe(
+    'With `everyMinutes` (and `windowStart`): end of active local time window HH:MM (e.g. "18:00"). May be earlier than windowStart for overnight windows.'
+  )
+const routineEveryDays = z
+  .number()
+  .int()
+  .min(FLEET_ROUTINE_LIMITS.everyDaysMin)
+  .max(FLEET_ROUTINE_LIMITS.everyDaysMax)
+  .describe(
+    `Run every N days (${FLEET_ROUTINE_LIMITS.everyDaysMin}-${FLEET_ROUTINE_LIMITS.everyDaysMax}) at ` +
+      '`time`/`times`.'
+  )
+const routineStartDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .describe('With `everyDays`: anchor local date YYYY-MM-DD (defaults to today in `timezone`).')
+const routineDaysOfMonth = z
+  .array(z.number().int().refine((d) => (d >= 1 && d <= 31) || d === -1, 'day must be 1..31 or -1'))
+  .min(1)
+  .max(31)
+  .refine((days) => new Set(days).size === days.length, 'daysOfMonth must be unique')
+  .describe('For "monthly" (mutually exclusive with `monthlyWeekday`): calendar days 1-31, or -1 for the last day.')
+const routineMonthlyWeekday = z
+  .object({
+    ordinal: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(-1)]),
+    day: z.number().int().min(1).max(7),
+  })
+  .strict()
+  .describe(
+    'For "monthly" (mutually exclusive with `daysOfMonth`): nth weekday of the month, ordinal 1..4 or -1 (last), day 1 (Mon)..7 (Sun).'
+  )
+const routineMonths = z
+  .array(z.number().int().min(1).max(12))
+  .max(12)
+  .refine((months) => new Set(months).size === months.length, 'months must be unique')
+  .describe('With "monthly": optional months 1 = Jan … 12 = Dec (omit or [] for every month; e.g. [1,4,7,10] quarterly).')
+const routineCron = z
+  .string()
+  .trim()
+  .min(9)
+  .max(FLEET_ROUTINE_LIMITS.cronMaxLength)
+  .describe(
+    'Standard 5-field POSIX cron expression ("minute hour day-of-month month day-of-week") in `timezone`, at least 15 minutes apart.'
+  )
 const routineTimezone = z
   .string()
   .min(1)
   .max(64)
-  .describe('With `time`: IANA time zone such as America/Sao_Paulo. Defaults to your own time zone.')
+  .describe('IANA time zone such as America/Sao_Paulo. Defaults to your own time zone.')
 const routineEnabled = z.boolean().describe('Whether it runs. Defaults to true on create.')
+const routineScheduleFields = {
+  kind: routineKind.optional(),
+  everyMinutes: everyMinutes.optional(),
+  date: routineDate.optional(),
+  time: routineTime.optional(),
+  times: routineTimes.optional(),
+  days: routineDays.optional(),
+  windowStart: routineWindowStart.optional(),
+  windowEnd: routineWindowEnd.optional(),
+  everyDays: routineEveryDays.optional(),
+  startDate: routineStartDate.optional(),
+  daysOfMonth: routineDaysOfMonth.optional(),
+  monthlyWeekday: routineMonthlyWeekday.optional(),
+  months: routineMonths.optional(),
+  cron: routineCron.optional(),
+  timezone: routineTimezone.optional(),
+}
 const routineFields = {
   title: routineTitle,
   prompt: routinePrompt,
-  everyMinutes: everyMinutes.optional(),
-  time: routineTime.optional(),
-  days: routineDays.optional(),
-  timezone: routineTimezone.optional(),
+  ...routineScheduleFields,
   enabled: routineEnabled.optional(),
 }
 const routineHint = ' Check Settings → Routines or ask your owner.'
@@ -86,13 +170,232 @@ function routineOutput(routine: FleetRoutine) {
     canChange: createdBy === 'bot',
   }
 }
-function weekly(
-  time: string,
-  days: number[] = [],
-  timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
-): FleetRoutineSchedule {
-  if (!isValidTimeZone(timezone)) throw new Error('Invalid time zone.' + routineHint)
-  return { kind: 'weekly', time, days, timezone }
+
+type BotScheduleInput = {
+  kind?: FleetRoutineSchedule['kind']
+  everyMinutes?: number
+  date?: string
+  time?: string
+  times?: string[]
+  days?: number[]
+  windowStart?: string
+  windowEnd?: string
+  everyDays?: number
+  startDate?: string
+  daysOfMonth?: number[]
+  monthlyWeekday?: { ordinal: 1 | 2 | 3 | 4 | -1; day: number }
+  months?: number[]
+  cron?: string
+  timezone?: string
+}
+
+function hasScheduleInput(input: BotScheduleInput): boolean {
+  return (
+    input.kind !== undefined ||
+    input.everyMinutes !== undefined ||
+    input.date !== undefined ||
+    input.time !== undefined ||
+    input.times !== undefined ||
+    input.days !== undefined ||
+    input.windowStart !== undefined ||
+    input.windowEnd !== undefined ||
+    input.everyDays !== undefined ||
+    input.startDate !== undefined ||
+    input.daysOfMonth !== undefined ||
+    input.monthlyWeekday !== undefined ||
+    input.months !== undefined ||
+    input.cron !== undefined ||
+    input.timezone !== undefined
+  )
+}
+
+function botTodayInTimeZone(timezone: string): string {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+  const parts = Object.fromEntries(
+    fmt
+      .formatToParts(new Date())
+      .filter((p) => p.type !== 'literal')
+      .map((p) => [p.type, p.value])
+  )
+  return `${parts.year}-${parts.month}-${parts.day}`
+}
+
+function normalizeBotFixedTimes(time?: string, times?: readonly string[]): { time: string; times?: string[] } {
+  const merged = [...(times ?? []), ...(time ? [time] : [])]
+  if (merged.length === 0) throw new Error('Give time or times (HH:MM).' + routineHint)
+  const uniqueSorted = [...new Set(merged)].sort()
+  return uniqueSorted.length === 1
+    ? { time: uniqueSorted[0] }
+    : { time: uniqueSorted[0], times: uniqueSorted }
+}
+
+function buildBotRoutineSchedule(input: BotScheduleInput, previous?: FleetRoutineSchedule): FleetRoutineSchedule {
+  const prevTz =
+    previous && 'timezone' in previous && previous.timezone
+      ? previous.timezone
+      : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  const tz = input.timezone ?? prevTz
+  const assertTz = () => {
+    if (!isValidTimeZone(tz)) throw new Error('Invalid time zone.' + routineHint)
+    return tz
+  }
+
+  // Detect conflicting primary schedule modes when inferring or validating.
+  const hasInterval = input.everyMinutes !== undefined || input.windowStart !== undefined || input.windowEnd !== undefined
+  const hasOnce = input.date !== undefined
+  const hasEveryDays = input.everyDays !== undefined || input.startDate !== undefined
+  const hasMonthly = input.daysOfMonth !== undefined || input.monthlyWeekday !== undefined || input.months !== undefined
+  const hasCron = input.cron !== undefined
+  const hasTime = input.time !== undefined || input.times !== undefined
+
+  const primaryKinds: FleetRoutineSchedule['kind'][] = []
+  if (hasInterval) primaryKinds.push('interval')
+  if (hasOnce) primaryKinds.push('once')
+  if (hasEveryDays) primaryKinds.push('every_days')
+  if (hasMonthly) primaryKinds.push('monthly')
+  if (hasCron) primaryKinds.push('cron')
+
+  if (primaryKinds.length > 1 || (hasInterval && hasTime) || (hasCron && hasTime)) {
+    throw new Error('Give exactly one schedule mode (everyMinutes, time/times, date, everyDays, monthly, or cron).')
+  }
+
+  let kind: FleetRoutineSchedule['kind'] | undefined = input.kind
+  if (!kind) {
+    if (primaryKinds.length === 1) {
+      kind = primaryKinds[0]
+    } else if (hasTime) {
+      kind =
+        previous && (previous.kind === 'once' || previous.kind === 'every_days' || previous.kind === 'monthly')
+          ? previous.kind
+          : 'weekly'
+    } else if (previous) {
+      kind = previous.kind
+    } else {
+      throw new Error('Give exactly one of everyMinutes, time/times, date, everyDays, monthly, or cron.')
+    }
+  }
+
+  let schedule: FleetRoutineSchedule
+  switch (kind) {
+    case 'interval': {
+      const everyMin = input.everyMinutes ?? (previous?.kind === 'interval' ? previous.everyMinutes : undefined)
+      if (everyMin === undefined) throw new Error('Give everyMinutes for an interval routine.')
+      if ((input.windowStart === undefined) !== (input.windowEnd === undefined)) {
+        throw new Error('Give both windowStart and windowEnd for an interval window.')
+      }
+      const prevInterval = previous?.kind === 'interval' ? previous : null
+      const days = input.days !== undefined ? input.days : prevInterval?.days
+      const window =
+        input.windowStart !== undefined && input.windowEnd !== undefined
+          ? { start: input.windowStart, end: input.windowEnd }
+          : prevInterval?.window
+      const hasConstraint = Boolean((days && days.length > 0) || window)
+      if (hasConstraint) {
+        schedule = {
+          kind: 'interval',
+          everyMinutes: everyMin,
+          ...(days && days.length > 0 ? { days: [...days].sort((a, b) => a - b) } : {}),
+          ...(window ? { window } : {}),
+          timezone: assertTz(),
+        }
+      } else {
+        schedule = { kind: 'interval', everyMinutes: everyMin }
+      }
+      break
+    }
+    case 'once': {
+      const prevOnce = previous?.kind === 'once' ? previous : null
+      const date = input.date ?? prevOnce?.date
+      const time = input.time ?? prevOnce?.time
+      if (!date || !time) throw new Error('One-time routines require both date (YYYY-MM-DD) and time (HH:MM).')
+      schedule = { kind: 'once', date, time, timezone: assertTz() }
+      break
+    }
+    case 'weekly': {
+      const prevWeekly = previous?.kind === 'weekly' ? previous : null
+      const normalized =
+        hasTime
+          ? normalizeBotFixedTimes(input.time, input.times)
+          : prevWeekly
+            ? normalizeBotFixedTimes(undefined, routineScheduleTimes(prevWeekly))
+            : (() => {
+                throw new Error('Give time or times to schedule a weekly routine.')
+              })()
+      const days = input.days ?? prevWeekly?.days ?? []
+      schedule = {
+        kind: 'weekly',
+        time: normalized.time,
+        ...(normalized.times ? { times: normalized.times } : {}),
+        days: [...days].sort((a, b) => a - b),
+        timezone: assertTz(),
+      }
+      break
+    }
+    case 'every_days': {
+      const prevEvery = previous?.kind === 'every_days' ? previous : null
+      const everyDays = input.everyDays ?? prevEvery?.everyDays
+      if (everyDays === undefined) throw new Error('Give everyDays (1-365) for an every_days routine.')
+      const normalized = hasTime
+        ? normalizeBotFixedTimes(input.time, input.times)
+        : prevEvery
+          ? normalizeBotFixedTimes(undefined, routineScheduleTimes(prevEvery))
+          : (() => {
+              throw new Error('Give time or times for an every_days routine.')
+            })()
+      const timezone = assertTz()
+      const startDate = input.startDate ?? prevEvery?.startDate ?? botTodayInTimeZone(timezone)
+      schedule = {
+        kind: 'every_days',
+        everyDays,
+        startDate,
+        time: normalized.time,
+        ...(normalized.times ? { times: normalized.times } : {}),
+        timezone,
+      }
+      break
+    }
+    case 'monthly': {
+      const prevMonthly = previous?.kind === 'monthly' ? previous : null
+      const daysOfMonth = input.daysOfMonth ?? (!input.monthlyWeekday ? prevMonthly?.daysOfMonth : undefined)
+      const weekday = input.monthlyWeekday ?? (!input.daysOfMonth ? prevMonthly?.weekday : undefined)
+      if ((daysOfMonth !== undefined) === (weekday !== undefined)) {
+        throw new Error('Monthly routines require exactly one of daysOfMonth or monthlyWeekday.')
+      }
+      const normalized = hasTime
+        ? normalizeBotFixedTimes(input.time, input.times)
+        : prevMonthly
+          ? normalizeBotFixedTimes(undefined, routineScheduleTimes(prevMonthly))
+          : (() => {
+              throw new Error('Give time or times for a monthly routine.')
+            })()
+      const months = input.months !== undefined ? input.months : prevMonthly?.months
+      schedule = {
+        kind: 'monthly',
+        ...(daysOfMonth ? { daysOfMonth } : { weekday: weekday! }),
+        ...(months && months.length > 0 ? { months: [...months].sort((a, b) => a - b) } : {}),
+        time: normalized.time,
+        ...(normalized.times ? { times: normalized.times } : {}),
+        timezone: assertTz(),
+      }
+      break
+    }
+    case 'cron': {
+      const prevCron = previous?.kind === 'cron' ? previous : null
+      const expression = input.cron ?? prevCron?.expression
+      if (!expression) throw new Error('Give a 5-field cron expression.')
+      schedule = { kind: 'cron', expression: expression.trim(), timezone: assertTz() }
+      break
+    }
+  }
+
+  const error = validateRoutineSchedule(schedule, { now: new Date() })
+  if (error) throw new Error(error)
+  return schedule
 }
 /**
  * Registers the bot tools of a conversation. Each call resolves the conversation's own bot: its gateway token, current
@@ -327,18 +630,15 @@ export function registerBotInstanceTools(
   ctx.server.registerTool(
     'bot_routines_create',
     {
-      description: 'Create a server routine. Give exactly one of everyMinutes or time. ' + routineDescription,
+      description:
+        'Create a server routine (once, fixed daily/weekly time(s), interval with optional days/window, every N days, monthly, or 5-field cron). Give exactly one schedule mode. ' +
+        routineDescription,
       inputSchema: routineFields,
       annotations: { readOnlyHint: false },
     },
-    async ({ title, prompt, everyMinutes, time, days, timezone, enabled }, extra) => {
+    async ({ title, prompt, enabled, ...scheduleInput }, extra) => {
       try {
-        if ((everyMinutes === undefined) === (time === undefined))
-          return err('Give exactly one of everyMinutes or time.')
-        if (everyMinutes !== undefined && (days !== undefined || timezone !== undefined))
-          return err('Days and timezone require a weekly time schedule.')
-        const schedule: FleetRoutineSchedule =
-          everyMinutes !== undefined ? { kind: 'interval', everyMinutes } : weekly(time!, days, timezone)
+        const schedule = buildBotRoutineSchedule(scheduleInput)
         const routine = await gatewayRequest(gatewayFor(), 'routineCreate', {
           title,
           prompt,
@@ -356,37 +656,27 @@ export function registerBotInstanceTools(
     'bot_routines_update',
     {
       description:
-        'Update one of your bot-created routines. everyMinutes switches to interval; time switches to weekly. ' +
+        'Update one of your bot-created routines. Passing fields of a different schedule mode switches the schedule. ' +
         routineDescription,
       inputSchema: {
         routineId: fleetIdSchema,
         title: routineTitle.optional(),
         prompt: routinePrompt.optional(),
-        everyMinutes: everyMinutes.optional(),
-        time: routineTime.optional(),
-        days: routineDays.optional(),
-        timezone: routineTimezone.optional(),
+        ...routineScheduleFields,
         enabled: routineEnabled.optional(),
       },
       annotations: { readOnlyHint: false },
     },
-    async ({ routineId, title, prompt, everyMinutes, time, days, timezone, enabled }) => {
+    async ({ routineId, title, prompt, enabled, ...scheduleInput }) => {
       try {
-        if (everyMinutes !== undefined && time !== undefined) return err('Give only one of everyMinutes or time.')
         let schedule: FleetRoutineSchedule | undefined
-        if (everyMinutes !== undefined) {
-          if (days !== undefined || timezone !== undefined)
-            return err('Days and timezone require a weekly time schedule.')
-          schedule = { kind: 'interval', everyMinutes }
-        } else if (time !== undefined || days !== undefined || timezone !== undefined) {
+        if (hasScheduleInput(scheduleInput)) {
           const current = (await gatewayRequest(gatewayFor(), 'routinesList')).routines.find(
             (item) => item.id === routineId
           )
           if (!current) return err('Routine not found.' + routineHint)
           if (current.createdBy !== 'bot') return err('Only your owner can change this routine.' + routineHint)
-          const previous = current.schedule.kind === 'weekly' ? current.schedule : null
-          if (!time && !previous) return err('Give time to switch an interval routine to weekly.')
-          schedule = weekly(time ?? previous!.time, days ?? previous?.days ?? [], timezone ?? previous?.timezone)
+          schedule = buildBotRoutineSchedule(scheduleInput, current.schedule)
         }
         const patch = {
           ...(title === undefined ? {} : { title }),

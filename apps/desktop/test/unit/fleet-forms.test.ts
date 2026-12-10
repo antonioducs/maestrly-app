@@ -212,4 +212,62 @@ describe('fleet forms', () => {
     expect(nextRadioIndex(1, 'End', 3)).toBe(2)
     expect(nextRadioIndex(1, 'Escape', 3)).toBeNull()
   })
+
+  it('validates, round-trips, and summarizes all 6 v2 bot routine schedules', () => {
+    const baseRoutine = {
+      id: 'r2',
+      botId: 'scout',
+      title: 'Monitor',
+      prompt: 'Check',
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastOutcome: null,
+      createdBy: 'owner' as const,
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    }
+    const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+    const v2Schedules = [
+      { kind: 'once' as const, date: '2099-12-10', time: '08:40', timezone: 'America/Sao_Paulo' },
+      { kind: 'weekly' as const, time: '08:00', times: ['08:00', '18:00'], days: [1, 3, 5], timezone: 'UTC' },
+      {
+        kind: 'interval' as const,
+        everyMinutes: 30,
+        days: [1, 2, 3, 4, 5],
+        window: { start: '09:00', end: '18:00' },
+        timezone: 'America/Sao_Paulo',
+      },
+      { kind: 'every_days' as const, everyDays: 3, startDate: '2026-12-10', time: '09:00', timezone: 'UTC' },
+      { kind: 'monthly' as const, daysOfMonth: [1, -1], time: '09:00', timezone: 'UTC' },
+      {
+        kind: 'monthly' as const,
+        weekday: { ordinal: -1 as const, day: 5 },
+        months: [3, 6, 9, 12],
+        time: '17:00',
+        timezone: 'UTC',
+      },
+      { kind: 'cron' as const, expression: '0 9 * * 1-5', timezone: 'UTC' },
+    ]
+    for (const schedule of v2Schedules) {
+      const form = routineFormFrom({ ...baseRoutine, schedule })
+      expect(validateRoutine(form), `expected valid for ${schedule.kind}`).toBeNull()
+      expect(routineSchedule(form)).toEqual(schedule)
+      const summary = routineScheduleSummary(schedule, labels, 'every day')
+      expect(summary.key).toMatch(/^routine\.schedule\./)
+    }
+
+    // Reject past once and sub-15m cron
+    const pastOnce = routineFormFrom({
+      ...baseRoutine,
+      schedule: { kind: 'once', date: '2020-01-01', time: '08:00', timezone: 'UTC' },
+    })
+    expect(validateRoutine(pastOnce)).toBe('oncePast')
+
+    const badCron = routineFormFrom({
+      ...baseRoutine,
+      schedule: { kind: 'cron', expression: '*/5 * * * *', timezone: 'UTC' },
+    })
+    expect(validateRoutine(badCron)).toBe('cron')
+  })
 })

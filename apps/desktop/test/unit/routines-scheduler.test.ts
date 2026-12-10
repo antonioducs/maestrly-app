@@ -549,4 +549,116 @@ describe('login item lifecycle and routine OS notices', () => {
     expect(shown[1].body).toBe('Needs your approval to continue')
     expect(shown[2].body).toBe('Asked a question')
   })
+
+  it('auto-completes once routines on fire/catchup/skip and constrains interval due slots to window', async () => {
+    const dueAt = Date.UTC(2026, 11, 10, 8, 40)
+    const onceSchedule = { kind: 'once' as const, date: '2026-12-10', time: '08:40', timezone: 'UTC' }
+
+    // On-time once fire
+    const onTime = decideTick({
+      routine: { schedule: onceSchedule, missed: 'catchup', enabled: true, nextRunAt: dueAt },
+      now: dueAt + 30_000,
+      processStartedAt: dueAt - 60_000,
+      busy: false,
+    })
+    expect(onTime).toEqual({
+      decision: { kind: 'fire', trigger: 'schedule', scheduledAt: dueAt, skipped: [] },
+      nextRunAt: null,
+      disableAfterTick: true,
+    })
+
+    // Late once within catch-up window
+    const lateCatchup = decideTick({
+      routine: { schedule: onceSchedule, missed: 'catchup', enabled: true, nextRunAt: dueAt },
+      now: dueAt + 30 * 60_000,
+      processStartedAt: dueAt - 60_000,
+      busy: false,
+    })
+    expect(lateCatchup).toEqual({
+      decision: { kind: 'fire', trigger: 'late', scheduledAt: dueAt, skipped: [] },
+      nextRunAt: null,
+      disableAfterTick: true,
+    })
+
+    // Expired once past catch-up window -> skip + disable
+    const expired = decideTick({
+      routine: { schedule: onceSchedule, missed: 'catchup', enabled: true, nextRunAt: dueAt },
+      now: dueAt + ROUTINE_LIMITS.catchUpWindowMs + 60_000,
+      processStartedAt: dueAt + ROUTINE_LIMITS.catchUpWindowMs,
+      busy: false,
+    })
+    expect(expired).toEqual({
+      decision: { kind: 'skip', skipped: [{ scheduledAt: dueAt, status: 'skipped_closed' }] },
+      nextRunAt: null,
+      disableAfterTick: true,
+    })
+
+    // Constrained interval only collects slots inside its Mon-Fri 09:00-18:00 window
+    const windowedSchedule = {
+      kind: 'interval' as const,
+      everyMinutes: 60,
+      days: [1, 2, 3, 4, 5],
+      window: { start: '09:00', end: '18:00' },
+      timezone: 'UTC',
+    }
+    // Friday 2026-12-11 17:00 was firstDueAt; now is Saturday 2026-12-12 10:00
+    const fri17 = Date.UTC(2026, 11, 11, 17, 0)
+    const fri18 = Date.UTC(2026, 11, 11, 18, 0)
+    const sat10 = Date.UTC(2026, 11, 12, 10, 0)
+    const mon09 = Date.UTC(2026, 11, 14, 9, 0)
+    const windowedTick = decideTick({
+      routine: { schedule: windowedSchedule, missed: 'skip', enabled: true, nextRunAt: fri17 },
+      now: sat10,
+      processStartedAt: sat10 - 60_000,
+      busy: false,
+    })
+    expect(windowedTick.decision).toEqual({
+      kind: 'skip',
+      skipped: [
+        { scheduledAt: fri17, status: 'skipped_closed' },
+        { scheduledAt: fri18, status: 'skipped_closed' },
+      ],
+    })
+    expect(windowedTick.nextRunAt).toBe(mon09)
+    expect(windowedTick.disableAfterTick).toBe(false)
+
+    // Scheduler tick calls completeOneTimeRoutine and onRoutineDisabled
+    let clock = Date.UTC(2026, 11, 10, 8, 0)
+    const routine = createRoutine(sampleDraft({ schedule: onceSchedule }), null, clock)
+    clock = dueAt
+    let disabledCalls = 0
+    const started: number[] = []
+    const scheduler = createRoutineScheduler({
+      now: () => clock,
+      processStartedAt: clock - 60_000,
+      onRoutineDisabled: () => {
+        disabledCalls++
+      },
+      runner: {
+        isBusy: () => false,
+        start: async (routineId, trigger, scheduledAt) => {
+          started.push(scheduledAt)
+          return insertRun({
+            routineId,
+            scheduledAt,
+            startedAt: clock,
+            finishedAt: null,
+            trigger,
+            status: 'running',
+            summary: null,
+            report: null,
+            error: null,
+            conversationId: null,
+            conversationDeleted: false,
+            pinned: false,
+            unread: false,
+          })
+        },
+      },
+    })
+    await scheduler.tick()
+    expect(started).toEqual([dueAt])
+    expect(disabledCalls).toBe(1)
+    expect(getRoutine(routine.id)).toMatchObject({ enabled: false, pausedAt: null, nextRunAt: null })
+  })
 })

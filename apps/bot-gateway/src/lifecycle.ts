@@ -2331,12 +2331,16 @@ export class Lifecycle {
       }
       for (const routine of slice.routines) {
         let nextRunAt: string | null = null
+        let enabled = routine.enabled
         try {
           nextRunAt = routine.enabled ? nextRun(routine.schedule, new Date()) : null
+          if (routine.enabled && routine.schedule.kind === 'once' && nextRunAt === null) {
+            enabled = false
+          }
         } catch {
           // A time zone this server does not know leaves the routine waiting for a new schedule.
         }
-        this.store.saveRoutine({ ...routine, nextRunAt })
+        this.store.saveRoutine({ ...routine, enabled, nextRunAt })
       }
       // The server's global entries already here stay as they are; the environment's own come back.
       const saved = slice.ownerMemories.filter(

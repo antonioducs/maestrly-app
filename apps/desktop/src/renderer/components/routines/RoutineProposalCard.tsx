@@ -52,8 +52,11 @@ import {
   formatWhen,
 } from '@/lib/routines/relative-time'
 import {
+  isRoutineCompleted,
   scheduleBigTime,
+  scheduleKindLabel,
   scheduleSummary,
+  scheduleTimeZone,
   scheduleUnitLabel,
   upcomingRunDates,
   type RoutineTranslator,
@@ -266,6 +269,8 @@ export function RoutineProposalCardBody({
               <span className="font-mono">{formatWhen(nextWhen, now, tr)}</span>{' '}
               <span className="text-[rgba(154,149,140,0.58)]">· {formatRelative(nextWhen, now, tr)}</span>
             </span>
+          ) : isRoutineCompleted(routine) ? (
+            <span className="routine-pill routine-tone-ok">{t('detail.completed')}</span>
           ) : (
             <span className="routine-pill routine-tone-skip">{t('proposal.paused')}</span>
           )}
@@ -297,10 +302,9 @@ export function RoutineProposalCardBody({
   const firstLine = draft.instruction.split('\n')[0] ?? draft.instruction
   const isLong = draft.instruction.includes('\n') || draft.instruction.length > 140
   const nextDates = upcomingRunDates(draft.schedule, 3, now)
-  const scheduleKindLabel =
-    draft.schedule.kind === 'weekly' ? t('proposal.kindWeekly') : t('proposal.kindInterval')
-  const tzSuffix =
-    draft.schedule.kind === 'weekly' && draft.schedule.timezone ? ` · ${draft.schedule.timezone}` : ''
+  const kindLabel = scheduleKindLabel(draft.schedule, tr)
+  const tz = scheduleTimeZone(draft.schedule)
+  const tzSuffix = tz ? ` · ${tz}` : ''
 
   const selectableHosts = hosts.filter(isRoutineHostCapable)
   const selectedHost = hostById.get(targetHostId)
@@ -330,7 +334,7 @@ export function RoutineProposalCardBody({
         </div>
         <div className="routine-rcard-title">{draft.title}</div>
         <div className="routine-rcard-sched">
-          {scheduleKindLabel} · {scheduleSummary(draft.schedule, tr)}
+          {kindLabel} · {scheduleSummary(draft.schedule, tr)}
           {tzSuffix}
         </div>
         {nextDates.length > 0 && (

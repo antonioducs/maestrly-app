@@ -10,6 +10,7 @@ import {
 import type { StandaloneConversation } from '../../src/shared/conversation'
 import { isAlerting, ROUTINE_LIMITS, type RoutineDraft } from '../../src/shared/routines'
 import {
+  completeOneTimeRoutine,
   createProposal,
   createRoutine,
   deleteRoutine,
@@ -386,5 +387,64 @@ describe('routines store', () => {
     expect(getProposal(proposal.id)?.routinePlace).toEqual({ hostId: 'server-1/workspaces' })
     setProposalState(proposal.id, 'created', routine.id, Date.now(), { deviceId: 'device-1' })
     expect(getProposal(proposal.id)?.routinePlace).toEqual({ deviceId: 'device-1' })
+  })
+
+  it('persists v2 schedule kinds, rejects past once schedules, and completes one-time routines', () => {
+    const now = Date.UTC(2026, 11, 10, 8, 0) // 2026-12-10T08:00Z
+
+    expect(() =>
+      createRoutine(
+        sampleDraft({
+          schedule: { kind: 'once', date: '2026-12-10', time: '07:30', timezone: 'UTC' },
+        }),
+        null,
+        now
+      )
+    ).toThrow(/future/i)
+
+    const once = createRoutine(
+      sampleDraft({
+        title: 'One shot',
+        schedule: { kind: 'once', date: '2026-12-10', time: '08:40', timezone: 'UTC' },
+      }),
+      null,
+      now
+    )
+    expect(once.nextRunAt).toBe(Date.UTC(2026, 11, 10, 8, 40))
+
+    // Complete one-time routine: enabled=false, pausedAt=null, nextRunAt=null
+    completeOneTimeRoutine(once.id, Date.UTC(2026, 11, 10, 8, 40))
+    expect(getRoutine(once.id)).toMatchObject({
+      enabled: false,
+      pausedAt: null,
+      nextRunAt: null,
+    })
+
+    // Editing title/instruction of completed once routine stays allowed
+    const renamed = updateRoutine(once.id, { title: 'One shot (done)' }, Date.UTC(2026, 11, 10, 9, 0))
+    expect(renamed.title).toBe('One shot (done)')
+    expect(renamed.enabled).toBe(false)
+
+    // Re-enabling an expired once routine fails
+    expect(() => setRoutineEnabled(once.id, true, Date.UTC(2026, 11, 10, 9, 0))).toThrow(/passed/i)
+
+    // All other v2 kinds persist and compute nextRunAt cleanly
+    for (const schedule of [
+      { kind: 'weekly' as const, time: '08:00', times: ['08:00', '14:00'], days: [1, 3, 5], timezone: 'UTC' },
+      {
+        kind: 'interval' as const,
+        everyMinutes: 30,
+        days: [1, 2, 3, 4, 5],
+        window: { start: '09:00', end: '18:00' },
+        timezone: 'UTC',
+      },
+      { kind: 'every_days' as const, everyDays: 3, startDate: '2026-12-10', time: '09:00', timezone: 'UTC' },
+      { kind: 'monthly' as const, weekday: { ordinal: -1 as const, day: 5 }, time: '17:00', timezone: 'UTC' },
+      { kind: 'cron' as const, expression: '0 9 * * 1-5', timezone: 'UTC' },
+    ]) {
+      const created = createRoutine(sampleDraft({ title: `Kind ${schedule.kind}`, schedule }), null, now)
+      expect(getRoutine(created.id)?.schedule).toEqual(schedule)
+      expect(created.nextRunAt).toBeGreaterThan(now)
+    }
   })
 })

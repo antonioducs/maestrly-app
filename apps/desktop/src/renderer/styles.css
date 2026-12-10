@@ -1473,6 +1473,11 @@ button.routine-tick:focus-visible {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.routine-seg-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
 .routine-choice {
   display: flex;
   align-items: center;
@@ -1548,6 +1553,9 @@ button.routine-tick:focus-visible {
 @media (max-width: 560px) {
   .routine-seg {
     grid-template-columns: 1fr;
+  }
+  .routine-seg-modes {
+    grid-template-columns: 1fr 1fr;
   }
   .routine-tl {
     --name-w: 120px;

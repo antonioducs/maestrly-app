@@ -37,13 +37,29 @@ remote conversation appear read-only.
 
 ## Schedules and missed times
 
-Each routine uses either:
+Each routine uses one of six schedule modes (shared across local routines and
+remote bot routines):
 
-- **Fixed time:** Runs at a specific `HH:MM` clock time on selected weekdays in
-  the chosen IANA time zone. Leaving all weekdays unselected runs every day.
-- **Interval:** Runs every 15 minutes to 24 hours. If the previous run is still
-  active when the next interval arrives, that slot is skipped rather than
-  stacking concurrent turns.
+- **Fixed time (`weekly`):** Runs at one or more `HH:MM` local clock times on
+  selected ISO weekdays (up to 24 times per day) in the chosen IANA time zone.
+  Leaving all weekdays unselected runs every day.
+- **Interval (`interval`):** Runs every 15 minutes to 24 hours. Optionally limit
+  it to selected weekdays and/or an active local time window (for example,
+  Monday to Friday from `09:00` to `18:00`, or an overnight window such as
+  `22:00` to `06:00`). If the previous run is still active when the next
+  interval arrives, that slot is skipped rather than stacking concurrent turns.
+- **One time (`once`):** Runs once on a specific local date and time in the
+  chosen time zone, then marks itself **Completed** and disables automatically
+  after firing or passing its missed-time policy.
+- **Every N days (`every_days`):** Runs every 1 to 365 calendar days starting
+  from an anchor date, at one or more fixed local times.
+- **Monthly (`monthly`):** Runs either on chosen calendar days of the month
+  (`1`–`31` and/or **Last day** of the month) or on an ordinal weekday (for
+  example, **1st Mon** or **Last Fri**), at one or more fixed local times.
+  Optionally select specific months for quarterly or annual schedules.
+- **Cron (`cron`):** Evaluates a standard 5-field POSIX cron expression
+  (`minute hour day-of-month month day-of-week`) in the chosen time zone, with a
+  minimum spacing of 15 minutes between consecutive runs.
 
 Under **If the computer is asleep or Maestrly is closed at the scheduled time**,
 choose what happens when Maestrly comes back online:

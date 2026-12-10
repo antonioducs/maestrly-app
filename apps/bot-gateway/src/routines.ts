@@ -16,9 +16,11 @@ import {
   type FleetSendMessageRequest,
   type FleetTranscriptPage,
   FLEET_ROUTINE_LIMITS,
-  isValidTimeZone,
+  isConstrainedInterval,
   nextRun as protocolNextRun,
   nextWeeklyRun as protocolNextWeeklyRun,
+  validateRoutineSchedule,
+  type FleetBackupSchedule,
   type FleetRoutine,
   type FleetRoutineSchedule,
   type FleetCreateRoutineRequest,
@@ -70,12 +72,19 @@ export function nextWeeklyRun(schedule: FleetWeeklySchedule, after: Date): strin
   }
 }
 
-export function nextRun(schedule: FleetRoutineSchedule, after: Date): string {
+export function nextRun(schedule: FleetBackupSchedule, after: Date): string
+export function nextRun(schedule: FleetRoutineSchedule, after: Date): string | null
+export function nextRun(schedule: FleetRoutineSchedule | FleetBackupSchedule, after: Date): string | null {
   try {
-    return protocolNextRun(schedule, after)
+    return protocolNextRun(schedule as FleetRoutineSchedule, after)
   } catch (error) {
     throw new GatewayError('INVALID_REQUEST', error instanceof Error ? error.message : 'Invalid schedule')
   }
+}
+
+function assertValidSchedule(schedule: FleetRoutineSchedule, now?: Date) {
+  const error = validateRoutineSchedule(schedule, now ? { now } : undefined)
+  if (error) throw new GatewayError('INVALID_REQUEST', error)
 }
 
 export class Routines {
@@ -103,8 +112,7 @@ export class Routines {
     return this.store.routines(botId)
   }
   create(botId: string, request: FleetCreateRoutineRequest, createdBy: FleetRoutine['createdBy'] = 'owner') {
-    if (request.schedule.kind === 'weekly' && !isValidTimeZone(request.schedule.timezone))
-      throw new GatewayError('INVALID_REQUEST', 'Invalid time zone')
+    assertValidSchedule(request.schedule, request.enabled ? new Date(this.now()) : undefined)
     const hash = createHash('sha256').update(JSON.stringify(request)).digest('hex')
     const scope = (createdBy === 'bot' ? 'botRoutineCreate:' : 'routineCreate:') + botId
     const result = this.store.idempotent(scope, request.idempotencyKey, hash, () => {
@@ -117,7 +125,12 @@ export class Routines {
           'CONFLICT',
           `Routine limit reached: this bot already created ${FLEET_ROUTINE_LIMITS.botCreatedMax} routines. Delete one first or ask your owner.`
         )
-      const at = new Date(this.now()).toISOString()
+      const now = new Date(this.now())
+      const at = now.toISOString()
+      const nextRunAt = request.enabled ? nextRun(request.schedule, now) : null
+      if (request.enabled && request.schedule.kind === 'once' && nextRunAt === null) {
+        throw new GatewayError('INVALID_REQUEST', 'One-time routine must be scheduled in the future')
+      }
       const routine: FleetRoutine = {
         id: randomUUID(),
         botId,
@@ -125,7 +138,7 @@ export class Routines {
         prompt: request.prompt,
         schedule: request.schedule,
         enabled: request.enabled,
-        nextRunAt: request.enabled ? nextRun(request.schedule, new Date(this.now())) : null,
+        nextRunAt,
         lastRunAt: null,
         lastOutcome: null,
         createdBy,
@@ -143,11 +156,15 @@ export class Routines {
     const current = this.require(botId, id)
     if (caller === 'bot' && current.createdBy !== 'bot')
       throw new GatewayError('FORBIDDEN', 'Only your owner can change this routine.')
-    if (request.schedule?.kind === 'weekly' && !isValidTimeZone(request.schedule.timezone))
-      throw new GatewayError('INVALID_REQUEST', 'Invalid time zone')
-    const routine = { ...current, ...request, updatedAt: new Date(this.now()).toISOString() }
-    if (request.schedule || request.enabled !== undefined)
-      routine.nextRunAt = routine.enabled ? nextRun(routine.schedule, new Date(this.now())) : null
+    if (request.schedule) assertValidSchedule(request.schedule)
+    const now = new Date(this.now())
+    const routine = { ...current, ...request, updatedAt: now.toISOString() }
+    if (request.schedule || request.enabled !== undefined) {
+      routine.nextRunAt = routine.enabled ? nextRun(routine.schedule, now) : null
+      if (routine.enabled && routine.schedule.kind === 'once' && routine.nextRunAt === null) {
+        throw new GatewayError('INVALID_REQUEST', 'One-time routine must be scheduled in the future')
+      }
+    }
     this.store.saveRoutine(routine)
     if (caller === 'bot') this.lifecycle.recordActivity(botId, 'routine_updated', routine.title, { routineId: id })
     return routine
@@ -444,9 +461,11 @@ export class Routines {
     const now = new Date(this.now())
     for (const routine of this.store.routines(botId)) {
       if (!routine.enabled) continue
+      const nextRunAt = nextRun(routine.schedule, now)
       this.store.saveRoutine({
         ...routine,
-        nextRunAt: nextRun(routine.schedule, now),
+        enabled: nextRunAt === null && routine.schedule.kind === 'once' ? false : routine.enabled,
+        nextRunAt,
         updatedAt: now.toISOString(),
       })
     }
@@ -602,14 +621,23 @@ export class Routines {
       }
     }
     const nextAt = scheduled && routine.nextRunAt ? routine.nextRunAt : at
+    let enabled = routine.enabled
     let nextRunAt = routine.enabled ? nextRun(routine.schedule, new Date(nextAt)) : null
-    if (scheduled && routine.schedule.kind === 'interval' && nextRunAt && Date.parse(nextRunAt) <= this.now()) {
-      const everyMs = routine.schedule.everyMinutes * 60_000
-      const intervals = Math.floor((this.now() - Date.parse(nextAt)) / everyMs) + 1
-      nextRunAt = new Date(Date.parse(nextAt) + intervals * everyMs).toISOString()
+    if (scheduled && routine.schedule.kind === 'once') {
+      enabled = false
+      nextRunAt = null
+    } else if (scheduled && nextRunAt && Date.parse(nextRunAt) <= this.now()) {
+      if (routine.schedule.kind === 'interval' && !isConstrainedInterval(routine.schedule)) {
+        const everyMs = routine.schedule.everyMinutes * 60_000
+        const intervals = Math.floor((this.now() - Date.parse(nextAt)) / everyMs) + 1
+        nextRunAt = new Date(Date.parse(nextAt) + intervals * everyMs).toISOString()
+      } else {
+        nextRunAt = nextRun(routine.schedule, new Date(this.now()))
+      }
     }
     const next = {
       ...routine,
+      enabled,
       lastRunAt: at,
       lastOutcome: outcome,
       updatedAt: at,

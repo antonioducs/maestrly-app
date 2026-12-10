@@ -30,17 +30,16 @@ import {
   routineHostStatusLabel,
   validateRoutineModelForHost,
 } from '@/lib/routines/host-routines'
-import { formatHHMM, formatUpcomingDay } from '@/lib/routines/relative-time'
-import { upcomingRunDates } from '@/lib/routines/schedule-text'
 import { cn } from '@/lib/utils'
 import { ChatModelChip } from '@/components/chat/ChatModelChip'
 import { ChatReasoningPicker } from '@/components/chat/ChatReasoningPicker'
 import { FastModeChip } from '@/components/chat/ChatFastModeToggle'
 import { loadModelPickerRows, type ModelPickerRow } from '@/components/chat/model-picker-rows'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { SearchSelect, type SearchOption } from '@/components/ui/search-select'
+import type { SearchOption } from '@/components/ui/search-select'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { RoutineHostBadge, RoutineSavedPermissionLabel } from './RoutineOutcomeBadge'
+import { ScheduleFields } from './ScheduleFields'
 
 export type RoutineEditorTarget =
   | {
@@ -116,7 +115,6 @@ function buildTimezoneOptions(): SearchOption[] {
   return zones.map((id) => ({ id, label: id.replaceAll('_', ' ') }))
 }
 
-const ISO_DAYS = [1, 2, 3, 4, 5, 6, 7] as const
 const PERM_OPTIONS: readonly ChatPermMode[] = ['ask', 'auto', 'full']
 
 export function RoutineEditorFormBody({
@@ -150,9 +148,6 @@ export function RoutineEditorFormBody({
   const modelLabelId = useId()
   const titleInputId = useId()
   const instructionInputId = useId()
-  const timeInputId = useId()
-  const everyInputId = useId()
-  const unitInputId = useId()
   const notifyInputId = useId()
   const retentionInputId = useId()
 
@@ -333,14 +328,6 @@ export function RoutineEditorFormBody({
         : null
 
   const validation = useMemo(() => validateEditorForm(form, tr), [form, t])
-  const previewValidation = useMemo(
-    () => validateEditorForm({ ...form, title: 'x', instruction: 'x' }, tr),
-    [form, t]
-  )
-  const previewDates = useMemo(() => {
-    if (!previewValidation.ok) return []
-    return upcomingRunDates(previewValidation.draft.schedule, 4)
-  }, [previewValidation])
 
   const activeError =
     submitError ?? (tried && !validation.ok ? validation.message : null)
@@ -360,13 +347,6 @@ export function RoutineEditorFormBody({
 
   const showHostField = selectableHosts.length > 1 || hostInfo.isRemote
   const hostStarting = Boolean(startingHostIds?.has(selectedHostId)) || hostInfo.starting
-
-  const toggleDay = (day: number) => {
-    setForm((prev) => ({
-      ...prev,
-      days: prev.days.includes(day) ? prev.days.filter((d) => d !== day) : [...prev.days, day],
-    }))
-  }
 
   const handleSubmit = async () => {
     setTried(true)
@@ -555,142 +535,12 @@ export function RoutineEditorFormBody({
 
         <div className="h-px bg-border" />
 
-        <fieldset className="m-0 grid gap-1.5 border-0 p-0">
-          <legend className="mb-1.5 text-[12.5px] font-medium text-foreground/78">{t('editor.scheduleLegend')}</legend>
-          <div className="routine-seg" role="radiogroup" aria-label={t('editor.scheduleLegend')}>
-            {(['weekly', 'interval'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                role="radio"
-                aria-checked={form.mode === mode}
-                onClick={() => setForm((prev) => ({ ...prev, mode }))}
-                className="routine-choice"
-              >
-                <span>{t(mode === 'weekly' ? 'editor.weekly' : 'editor.interval')}</span>
-                <span className="routine-mark" />
-              </button>
-            ))}
-          </div>
-        </fieldset>
-
-        {form.mode === 'weekly' ? (
-          <>
-            <div className="grid grid-cols-2 gap-2.5 max-[560px]:grid-cols-1">
-              <div className="grid content-start gap-[5px]">
-                <label htmlFor={timeInputId} className="text-[12.5px] font-medium text-foreground/78">
-                  {t('editor.timeLabel')}
-                </label>
-                <input
-                  id={timeInputId}
-                  type="time"
-                  value={form.time}
-                  onChange={(e) => setForm((prev) => ({ ...prev, time: e.target.value }))}
-                  aria-invalid={invalidField === 'time' ? 'true' : undefined}
-                  className={cn(inputClass, 'h-[34px] font-mono tabular-nums')}
-                />
-              </div>
-              <div className="grid content-start gap-[5px]">
-                <span className="text-[12.5px] font-medium text-foreground/78">{t('editor.timezoneLabel')}</span>
-                <SearchSelect
-                  value={form.timezone}
-                  options={timezoneOptions}
-                  onChange={(tz) => setForm((prev) => ({ ...prev, timezone: tz ?? systemTimeZone() }))}
-                  invalid={invalidField === 'timezone'}
-                  ariaLabel={t('editor.timezoneLabel')}
-                  avoidOverflow
-                />
-              </div>
-            </div>
-
-            <fieldset className="m-0 grid gap-1.5 border-0 p-0">
-              <legend className="mb-1.5 text-[12.5px] font-medium text-foreground/78">{t('editor.daysLegend')}</legend>
-              <div className="flex flex-wrap gap-1">
-                {ISO_DAYS.map((day) => (
-                  <button
-                    key={day}
-                    type="button"
-                    aria-pressed={form.days.includes(day)}
-                    onClick={() => toggleDay(day)}
-                    className={cn(
-                      'h-7 min-w-[42px] rounded-[7px] border px-2 text-[12px] transition-colors',
-                      form.days.includes(day)
-                        ? 'border-[rgba(237,234,227,0.5)] bg-[rgba(237,234,227,0.1)] text-foreground'
-                        : 'border-border text-muted-foreground hover:border-border-strong hover:text-foreground'
-                    )}
-                  >
-                    {t(`schedule.daysShort.${day}` as never)}
-                  </button>
-                ))}
-              </div>
-              <span className="text-[11.5px] text-[rgba(154,149,140,0.58)]">{t('editor.daysHint')}</span>
-            </fieldset>
-          </>
-        ) : (
-          <div className="grid gap-1.5">
-            <div className="grid grid-cols-2 gap-2.5 max-[560px]:grid-cols-1">
-              <div className="grid content-start gap-[5px]">
-                <label htmlFor={everyInputId} className="text-[12.5px] font-medium text-foreground/78">
-                  {t('editor.everyLabel')}
-                </label>
-                <input
-                  id={everyInputId}
-                  type="number"
-                  min={1}
-                  value={form.everyValue}
-                  onChange={(e) => setForm((prev) => ({ ...prev, everyValue: e.target.value }))}
-                  aria-invalid={invalidField === 'every' ? 'true' : undefined}
-                  className={cn(inputClass, 'h-[34px] font-mono tabular-nums')}
-                />
-              </div>
-              <div className="grid content-start gap-[5px]">
-                <label htmlFor={unitInputId} className="text-[12.5px] font-medium text-foreground/78">
-                  {t('editor.unitLabel')}
-                </label>
-                <Select
-                  value={form.everyUnit}
-                  onValueChange={(value) =>
-                    setForm((prev) => ({ ...prev, everyUnit: value as 'minutes' | 'hours' }))
-                  }
-                >
-                  <SelectTrigger id={unitInputId} className={cn(inputClass, 'h-[34px] shadow-none')}>
-                    <SelectValue>
-                      {form.everyUnit === 'hours' ? t('editor.unitHours') : t('editor.unitMinutes')}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="minutes" className="text-[13px]">
-                      {t('editor.unitMinutes')}
-                    </SelectItem>
-                    <SelectItem value="hours" className="text-[13px]">
-                      {t('editor.unitHours')}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <span className="text-[11.5px] text-[rgba(154,149,140,0.58)]">{t('editor.intervalHint')}</span>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-1 text-[11.5px] text-[rgba(154,149,140,0.58)]">
-          <span>{t('editor.nextPreview')}</span>
-          {previewDates.length === 0 ? (
-            <span>—</span>
-          ) : (
-            previewDates.map((d) => {
-              const ts = d.getTime()
-              return (
-                <span
-                  key={ts}
-                  className="inline-flex items-center rounded-[5px] bg-white/[0.06] px-[6px] py-[1px] font-mono text-[11px] text-foreground/85"
-                >
-                  {formatUpcomingDay(ts, Date.now(), tr)} {formatHHMM(ts)}
-                </span>
-              )
-            })
-          )}
-        </div>
+        <ScheduleFields
+          value={form}
+          onChange={(updater) => setForm((prev) => ({ ...prev, ...updater(prev) }))}
+          timezoneOptions={timezoneOptions}
+          invalidField={invalidField}
+        />
 
         <fieldset className="m-0 grid gap-1.5 border-0 p-0">
           <legend className="mb-1.5 text-[12.5px] font-medium text-foreground/78">

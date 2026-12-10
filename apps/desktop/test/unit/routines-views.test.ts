@@ -402,4 +402,66 @@ describe('RoutineDetailView', () => {
     )
     expect(sidebarSrc).toContain('shouldShowChatsRoutineHint(q, routines?.routines.length ?? 0)')
   })
+
+  it('renders completed once routines, multi-time weekly, monthly, and cron across Detail and Sidebar', () => {
+    const completedOnce = makeRoutine({
+      id: 'r-once-done',
+      title: 'Lembrete único',
+      enabled: false,
+      pausedAt: null,
+      nextRunAt: null,
+      schedule: { kind: 'once', date: '2026-12-10', time: '08:40', timezone: 'America/Sao_Paulo' },
+    })
+    const cronRoutine = makeRoutine({
+      id: 'r-cron',
+      title: 'Cron semanal',
+      schedule: { kind: 'cron', expression: '0 9 * * 1-5', timezone: 'UTC' },
+    })
+    const detailHtml = renderToStaticMarkup(
+      createElement(RoutineDetailView, {
+        routine: completedOnce,
+        runs: [],
+        totalRuns: 0,
+        hasMoreRuns: false,
+        timelineRuns: [],
+        savedPermissions: [],
+        filter: 'all',
+        modelInfo: { name: 'Claude Sonnet 4.6', providerName: 'Claude' },
+        onFilterChange: vi.fn(),
+        onShowMore: vi.fn(),
+        onBackAgenda: vi.fn(),
+        onToggleEnabled: vi.fn(),
+        onRunNow: vi.fn(),
+        onStopRun: vi.fn(),
+        onEdit: vi.fn(),
+        onDuplicate: vi.fn(),
+        onDelete: vi.fn(),
+        onOpenRun: vi.fn(),
+        onRemoveSavedPermission: vi.fn(),
+        onOpenFolder: vi.fn(),
+        onOpenOriginChat: vi.fn(),
+      })
+    )
+    expect(detailHtml).toContain('Concluída')
+    expect(detailHtml).toContain('Uma vez')
+
+    const sidebarHtml = renderToStaticMarkup(
+      createElement(RoutinesSidebarPanel, {
+        routines: [cronRoutine, completedOnce],
+        runsByRoutine: { 'r-cron': [], 'r-once-done': [] },
+        query: '',
+        view: null,
+        activeConversationId: null,
+        backgroundEnabled: true,
+        expandedIds: new Set<string>(),
+        onToggleExpanded: vi.fn(),
+        onOpenAgenda: vi.fn(),
+        onOpenRoutine: vi.fn(),
+        onOpenRun: vi.fn(),
+        onEnableBackground: vi.fn(),
+      })
+    )
+    expect(sidebarHtml).toContain('0 9 * * 1-5')
+    expect(sidebarHtml).toContain('concluída')
+  })
 })

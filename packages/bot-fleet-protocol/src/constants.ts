@@ -14,7 +14,15 @@ export const FLEET_ROUTINE_PROMPT_MAX = 4_000
  * Every routine run is a full model turn, so intervals have a floor. A bot may create routines for itself (the owner
  * approves each one unless its ceiling allows it), up to `botCreatedMax`; the owner's own routines do not count.
  */
-export const FLEET_ROUTINE_LIMITS = { intervalMinMinutes: 15, intervalMaxMinutes: 1440, botCreatedMax: 10 } as const
+export const FLEET_ROUTINE_LIMITS = {
+  intervalMinMinutes: 15,
+  intervalMaxMinutes: 1440,
+  botCreatedMax: 10,
+  fixedTimesMax: 24,
+  everyDaysMin: 1,
+  everyDaysMax: 365,
+  cronMaxLength: 120,
+} as const
 /**
  * A bot compacts its conversation with a model the owner chooses: summaries are prepared in the background every
  * `intervalTokens` of new conversation, and the same model compacts on the spot when no prepared summary fits. The owner
@@ -627,6 +635,13 @@ export const FLEET_ORDER_IDS_MAX = 500
  * inside its container and answers `routines:*` over the bridge.
  */
 export const FLEET_HOST_ROUTINES_FEATURE = 'host-routines'
+
+/**
+ * Gateway feature (`moreFeatures` of `/v1/meta` only — never in legacy `features`, which is capped at
+ * `FLEET_META_FEATURES_LEGACY_MAX` for desktops up to 0.18): routines accept v2 schedule shapes (`once`, multi-time
+ * `weekly`, constrained `interval` with days/window, `every_days`, `monthly`, and 5-field `cron`).
+ */
+export const FLEET_ROUTINE_SCHEDULES_V2_FEATURE = 'routine-schedules-v2'
 
 /**
  * Gateway feature (`moreFeatures` of `/v1/meta`): the server backs up environments to storage the owner chooses and

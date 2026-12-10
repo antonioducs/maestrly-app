@@ -2,7 +2,7 @@ import { z } from 'zod'
 import {
   FLEET_ROUTINE_RUN_LIMITS,
   fleetRoutineScheduleSchema,
-  isValidTimeZone,
+  validateRoutineSchedule,
   type FleetRoutineSchedule,
 } from '@maestrly/bot-fleet-protocol'
 import type { ChatPermMode, ChatReasoningEffort } from './chat'
@@ -176,11 +176,11 @@ export const DEFAULT_ROUTINE_SETTINGS: RoutineSettings = {
 }
 
 export const routineScheduleSchema = fleetRoutineScheduleSchema.superRefine((schedule, ctx) => {
-  if (schedule.kind === 'weekly' && !isValidTimeZone(schedule.timezone)) {
+  const error = validateRoutineSchedule(schedule)
+  if (error) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: 'Invalid time zone',
-      path: ['timezone'],
+      message: error,
     })
   }
 })
