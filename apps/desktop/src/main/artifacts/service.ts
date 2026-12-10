@@ -16,6 +16,7 @@ import {
   type BoardRead,
   type BundleFile,
   type CommentView,
+  type FolderRecord,
   isTextPath,
   MAX_RESPONSES_PER_ARTIFACT,
   MAX_TEXT_READ_BYTES,
@@ -23,19 +24,29 @@ import {
   readBundleDirectory,
   type ReadBoardOptions,
   type ResponseView,
+  type TagRecord,
   type TextEdit,
 } from '@maestrly/artifact-host'
 import type { Op } from '@maestrly/whiteboard'
 import type {
   ArtifactCommentView,
+  ArtifactDeleteFolderResult,
   ArtifactDetailView,
   ArtifactEventView,
+  ArtifactFolderView,
   ArtifactListItem,
+  ArtifactOrganizationView,
+  ArtifactOrganizeResult,
   ArtifactRemoveManyResult,
   ArtifactRemoveResult,
   ArtifactResponseView,
+  ArtifactSetTagsChange,
+  ArtifactSetTagsResult,
   ArtifactSharingPatch,
   ArtifactSharingView,
+  ArtifactTagColor,
+  ArtifactTagSummary,
+  ArtifactTagView,
   ArtifactThumbnailView,
   LegacyArtifactView,
   LegacyMoveState,
@@ -48,6 +59,16 @@ import type { ArtifactServerSet } from './servers'
 import type { Conversation } from '../../shared/conversation'
 import type { InviteVault } from './invite-vault'
 import type { LegacyArtifacts } from './legacy'
+import {
+  callOrganization,
+  ensureFolderPath,
+  resolveFolderPath,
+  safeListFolders,
+  safeListTags,
+  sourceSupportsOrganization,
+  toFolderView,
+  toTagView,
+} from './organization'
 
 export type ToolBundleInput = { files?: BundleFile[]; directory?: string }
 
@@ -204,13 +225,39 @@ export class ArtifactsService {
 
   async create(
     convId: string,
-    input: { title: string; description?: string; entry?: string } & ToolBundleInput
-  ): Promise<{ detail: ArtifactDetail; skipped: string[] }> {
+    input: {
+      title: string
+      description?: string
+      entry?: string
+      folderId?: string | null
+      folderPath?: string
+      tags?: string[]
+    } & ToolBundleInput
+  ): Promise<{ detail: ArtifactDetail; skipped: string[]; folder: { id: string; path: string } | null; tags: string[] }> {
+    if (input.folderId !== undefined && input.folderPath !== undefined)
+      throw new ArtifactHostError('invalid_input', 'Provide either folderId or folderPath, not both')
     const conversation = this.conversation(convId)
-    const { files, skipped } = await this.bundle(conversation, input)
     await this.refreshSources()
     const source = this.sources.publishTarget(conversation)
+    const wantsOrg = input.folderId !== undefined || input.folderPath !== undefined || (input.tags?.length ?? 0) > 0
+    if (wantsOrg && !sourceSupportsOrganization(source))
+      throw serverUnavailable('server_unsupported', this.serverLabel(source)?.name)
+    const { files, skipped } = await this.bundle(conversation, input)
     const admin = await source.admin()
+    let resolvedFolder: { id: string; path: string } | null = null
+    let folderId: string | null | undefined = input.folderId
+    if (input.folderPath !== undefined) {
+      const folder = await callOrganization(source, this.serverLabel(source)?.name, (a) =>
+        ensureFolderPath(a, input.folderPath!)
+      )
+      folderId = folder.id
+      resolvedFolder = { id: folder.id, path: folder.path }
+    } else if (folderId) {
+      const folders = await callOrganization(source, this.serverLabel(source)?.name, (a) => a.listFolders())
+      const match = folders.find((f) => f.id === folderId)
+      if (!match) throw new ArtifactHostError('not_found', 'Folder not found')
+      resolvedFolder = { id: match.id, path: match.path }
+    }
     const detail = await admin.create({
       title: input.title,
       description: input.description,
@@ -223,10 +270,17 @@ export class ArtifactsService {
       },
       createdBy: 'agent',
       files,
+      ...(folderId !== undefined ? { folderId } : {}),
+      ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
     })
     this.locations.set(detail.id, source)
     if (source.viewerBase()) this.deps.requestThumbnail?.(detail.id, detail.currentVersion)
-    return { detail, skipped }
+    const tagNames = detail.tagIds?.length
+      ? (await safeListTags(source))
+          .filter((tag) => detail.tagIds.includes(tag.id))
+          .map((tag) => tag.name)
+      : []
+    return { detail, skipped, folder: resolvedFolder, tags: tagNames }
   }
 
   async update(
@@ -262,11 +316,40 @@ export class ArtifactsService {
   }
 
   /** A whiteboard drawn by the agent's ops, published where the conversation's pages are. */
-  async createBoard(convId: string, input: { title: string; description?: string; ops?: Op[] }): Promise<BoardCreated> {
+  async createBoard(
+    convId: string,
+    input: {
+      title: string
+      description?: string
+      ops?: Op[]
+      folderId?: string | null
+      folderPath?: string
+      tags?: string[]
+    }
+  ): Promise<BoardCreated & { folder: { id: string; path: string } | null; tags: string[] }> {
+    if (input.folderId !== undefined && input.folderPath !== undefined)
+      throw new ArtifactHostError('invalid_input', 'Provide either folderId or folderPath, not both')
     const conversation = this.conversation(convId)
     await this.refreshSources()
     const source = this.sources.publishTarget(conversation)
+    const wantsOrg = input.folderId !== undefined || input.folderPath !== undefined || (input.tags?.length ?? 0) > 0
+    if (wantsOrg && !sourceSupportsOrganization(source))
+      throw serverUnavailable('server_unsupported', this.serverLabel(source)?.name)
     const admin = await source.admin()
+    let resolvedFolder: { id: string; path: string } | null = null
+    let folderId: string | null | undefined = input.folderId
+    if (input.folderPath !== undefined) {
+      const folder = await callOrganization(source, this.serverLabel(source)?.name, (a) =>
+        ensureFolderPath(a, input.folderPath!)
+      )
+      folderId = folder.id
+      resolvedFolder = { id: folder.id, path: folder.path }
+    } else if (folderId) {
+      const folders = await callOrganization(source, this.serverLabel(source)?.name, (a) => a.listFolders())
+      const match = folders.find((f) => f.id === folderId)
+      if (!match) throw new ArtifactHostError('not_found', 'Folder not found')
+      resolvedFolder = { id: match.id, path: match.path }
+    }
     const created = await admin.createBoard({
       title: input.title,
       description: input.description,
@@ -277,10 +360,17 @@ export class ArtifactsService {
         conversationId: conversation.id,
         conversationTitle: conversation.name,
       },
+      ...(folderId !== undefined ? { folderId } : {}),
+      ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
     })
     this.locations.set(created.detail.id, source)
     if (source.viewerBase()) this.deps.requestThumbnail?.(created.detail.id, 1)
-    return created
+    const tagNames = created.detail.tagIds?.length
+      ? (await safeListTags(source))
+          .filter((tag) => created.detail.tagIds.includes(tag.id))
+          .map((tag) => tag.name)
+      : []
+    return { ...created, folder: resolvedFolder, tags: tagNames }
   }
 
   /**
@@ -432,11 +522,25 @@ export class ArtifactsService {
     return groups.flat().sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
   }
 
-  private toListItem(artifact: ArtifactSummary, source: ArtifactSource): ArtifactListItem {
+  private serverLabel(source: ArtifactSource): { id: FleetServerId; name: string } | null {
+    return source.server && this.deps.servers
+      ? { id: source.server, name: this.deps.servers.name(source.server) }
+      : null
+  }
+
+  private toListItem(
+    artifact: ArtifactSummary,
+    source: ArtifactSource,
+    tagById: ReadonlyMap<string, ArtifactTagSummary> = new Map()
+  ): ArtifactListItem {
     const own = artifact.ownerKind === source.owner.kind && artifact.ownerId === source.owner.id
     const localConversation = own && artifact.ownerKind !== 'bot'
     const conversation =
       localConversation && artifact.conversationId ? this.deps.getConversation(artifact.conversationId) : undefined
+    const tags: ArtifactTagSummary[] = (artifact.tagIds ?? []).flatMap((tagId) => {
+      const tag = tagById.get(tagId)
+      return tag ? [tag] : []
+    })
     return {
       id: artifact.id,
       kind: artifact.kind ?? 'page',
@@ -451,8 +555,7 @@ export class ArtifactsService {
         artifact.ownerKind === 'bot'
           ? { id: artifact.ownerId, name: this.deps.botName?.(artifact.ownerId, source.server) ?? null }
           : null,
-      server:
-        source.server && this.deps.servers ? { id: source.server, name: this.deps.servers.name(source.server) } : null,
+      server: this.serverLabel(source),
       elsewhere: artifact.ownerKind === 'device' && !own,
       project:
         localConversation && artifact.workspaceId
@@ -463,6 +566,8 @@ export class ArtifactsService {
       unseenEvents: artifact.unseenEvents,
       pendingRequests: artifact.pendingRequests,
       openComments: artifact.openComments,
+      folderId: sourceSupportsOrganization(source) ? (artifact.folderId ?? null) : null,
+      tags: sourceSupportsOrganization(source) ? tags : [],
       conversation:
         localConversation && artifact.conversationId
           ? {
@@ -478,12 +583,16 @@ export class ArtifactsService {
     await this.refreshSources()
     const results = await Promise.allSettled(
       this.sources.managed().map(async (source) => {
-        const artifacts = await (await source.admin()).list()
+        const admin = await source.admin()
+        const [artifacts, tags] = await Promise.all([admin.list(), safeListTags(source)])
+        const tagById = new Map<string, ArtifactTagSummary>(
+          tags.map((tag) => [tag.id, { id: tag.id, name: tag.name, color: tag.color }])
+        )
         return artifacts.map((artifact) => {
           this.locations.set(artifact.id, source)
           if (source.viewerBase() && artifact.thumbnailVersion !== artifact.currentVersion)
             this.deps.requestThumbnail?.(artifact.id, artifact.currentVersion)
-          return this.toListItem(artifact, source)
+          return this.toListItem(artifact, source, tagById)
         })
       })
     )
@@ -518,8 +627,12 @@ export class ArtifactsService {
     const found = await this.at(id)
     if (!found) return null
     const { artifact, source } = found
+    const tags = await safeListTags(source)
+    const tagById = new Map<string, ArtifactTagSummary>(
+      tags.map((tag) => [tag.id, { id: tag.id, name: tag.name, color: tag.color }])
+    )
     return {
-      ...this.toListItem(artifact, source),
+      ...this.toListItem(artifact, source, tagById),
       versions: artifact.versions.map((version) => ({
         number: version.number,
         summary: version.summary,
@@ -928,5 +1041,663 @@ export class ArtifactsService {
     if (!this.deps.legacy?.exists()) return false
     await mkdir(targetDir, { recursive: true, mode: 0o700 })
     return this.deps.legacy.snapshot(path.join(targetDir, 'artifacts.sqlite'))
+  }
+
+  // --- Folders & Tags (owner UI + agent tools) ---
+
+  private pickManagedSource(serverId?: FleetServerId): ArtifactSource {
+    const managed = this.sources.managed()
+    if (serverId) {
+      const match = managed.find((s) => s.server === serverId)
+      if (!match) throw serverUnavailable('server_absent')
+      return match
+    }
+    const publishing = this.deps.servers?.publishingId()
+    if (publishing) {
+      const match = managed.find((s) => s.server === publishing)
+      if (match) return match
+    }
+    const ready = managed.find((s) => s.ready()) ?? managed[0]
+    if (!ready) throw serverUnavailable('server_absent')
+    return ready
+  }
+
+  private async findFolderOwner(
+    folderId: string,
+    sources: readonly ArtifactSource[]
+  ): Promise<{ source: ArtifactSource; admin: ArtifactAdmin; folder: FolderRecord } | null> {
+    let unavailable: unknown
+    for (const source of sources) {
+      if (!sourceSupportsOrganization(source)) continue
+      try {
+        const folders = await callOrganization(source, this.serverLabel(source)?.name, (admin) => admin.listFolders())
+        const folder = folders.find((candidate) => candidate.id === folderId)
+        if (folder) return { source, admin: await source.admin(), folder }
+      } catch (error) {
+        if (error instanceof ArtifactHostError && error.code === 'host_unavailable') {
+          unavailable = error
+          continue
+        }
+        throw error
+      }
+    }
+    if (unavailable) throw unavailable
+    return null
+  }
+
+  private async findTagOwner(
+    tagId: string,
+    sources: readonly ArtifactSource[]
+  ): Promise<{ source: ArtifactSource; admin: ArtifactAdmin; tag: TagRecord } | null> {
+    let unavailable: unknown
+    for (const source of sources) {
+      if (!sourceSupportsOrganization(source)) continue
+      try {
+        const tags = await callOrganization(source, this.serverLabel(source)?.name, (admin) => admin.listTags())
+        const tag = tags.find((candidate) => candidate.id === tagId)
+        if (tag) return { source, admin: await source.admin(), tag }
+      } catch (error) {
+        if (error instanceof ArtifactHostError && error.code === 'host_unavailable') {
+          unavailable = error
+          continue
+        }
+        throw error
+      }
+    }
+    if (unavailable) throw unavailable
+    return null
+  }
+
+  async organization(): Promise<ArtifactOrganizationView> {
+    await this.refreshSources()
+    const results = await Promise.allSettled(
+      this.sources.managed().map(async (source) => {
+        if (!source.ready() || !sourceSupportsOrganization(source)) return { folders: [], tags: [] }
+        const [folders, tags] = await Promise.all([safeListFolders(source), safeListTags(source)])
+        const label = this.serverLabel(source)
+        return {
+          folders: folders.map((folder) => toFolderView(folder, label)),
+          tags: tags.map((tag) => toTagView(tag, label)),
+        }
+      })
+    )
+    const folders: ArtifactFolderView[] = []
+    const tags: ArtifactTagView[] = []
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue
+      folders.push(...result.value.folders)
+      tags.push(...result.value.tags)
+    }
+    folders.sort((a, b) => a.path.toLowerCase().localeCompare(b.path.toLowerCase()) || a.id.localeCompare(b.id))
+    tags.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id))
+    return { folders, tags }
+  }
+
+  async createFolder(input: {
+    name: string
+    parentId?: string | null
+    serverId?: FleetServerId
+  }): Promise<ArtifactFolderView> {
+    await this.refreshSources()
+    let source: ArtifactSource
+    if (input.parentId) {
+      const parentOwner = await this.findFolderOwner(input.parentId, this.sources.managed())
+      if (!parentOwner) throw new ArtifactHostError('not_found', 'Parent folder not found')
+      if (input.serverId && parentOwner.source.server && parentOwner.source.server !== input.serverId)
+        throw new ArtifactHostError('invalid_input', 'Parent folder belongs to a different server')
+      source = parentOwner.source
+    } else {
+      source = this.pickManagedSource(input.serverId)
+    }
+    const created = await callOrganization(source, this.serverLabel(source)?.name, (admin) =>
+      admin.createFolder({ name: input.name, parentId: input.parentId ?? null })
+    )
+    this.deps.emitChanged?.()
+    return toFolderView(created, this.serverLabel(source))
+  }
+
+  async renameFolder(id: string, name: string): Promise<ArtifactFolderView> {
+    await this.refreshSources()
+    const found = await this.findFolderOwner(id, this.sources.managed())
+    if (!found) throw new ArtifactHostError('not_found', 'Folder not found')
+    const updated = await found.admin.renameFolder(id, name)
+    this.deps.emitChanged?.()
+    return toFolderView(updated, this.serverLabel(found.source))
+  }
+
+  async moveFolder(id: string, parentId: string | null): Promise<ArtifactFolderView> {
+    await this.refreshSources()
+    const managed = this.sources.managed()
+    const found = await this.findFolderOwner(id, managed)
+    if (!found) throw new ArtifactHostError('not_found', 'Folder not found')
+    if (parentId !== null) {
+      const dest = await this.findFolderOwner(parentId, managed)
+      if (!dest) throw new ArtifactHostError('not_found', 'Destination folder not found')
+      if (dest.source !== found.source)
+        throw new ArtifactHostError('invalid_input', 'Cannot move a folder to a different server')
+    }
+    const updated = await found.admin.moveFolder(id, parentId)
+    this.deps.emitChanged?.()
+    return toFolderView(updated, this.serverLabel(found.source))
+  }
+
+  async deleteFolder(id: string): Promise<ArtifactDeleteFolderResult> {
+    await this.refreshSources()
+    const found = await this.findFolderOwner(id, this.sources.managed())
+    if (!found) return { deleted: false, movedArtifacts: 0, deletedFolders: 0 }
+    const result = await found.admin.deleteFolder(id)
+    if (result.deleted) this.deps.emitChanged?.()
+    return result
+  }
+
+  async createTag(input: {
+    name: string
+    color?: ArtifactTagColor
+    serverId?: FleetServerId
+  }): Promise<ArtifactTagView> {
+    await this.refreshSources()
+    const source = this.pickManagedSource(input.serverId)
+    const created = await callOrganization(source, this.serverLabel(source)?.name, (admin) =>
+      admin.createTag({ name: input.name, ...(input.color ? { color: input.color } : {}) })
+    )
+    this.deps.emitChanged?.()
+    return toTagView(created, this.serverLabel(source))
+  }
+
+  async updateTag(id: string, patch: { name?: string; color?: ArtifactTagColor }): Promise<ArtifactTagView> {
+    await this.refreshSources()
+    const found = await this.findTagOwner(id, this.sources.managed())
+    if (!found) throw new ArtifactHostError('not_found', 'Tag not found')
+    const updated = await found.admin.updateTag(id, patch)
+    this.deps.emitChanged?.()
+    return toTagView(updated, this.serverLabel(found.source))
+  }
+
+  async deleteTag(id: string): Promise<boolean> {
+    await this.refreshSources()
+    const found = await this.findTagOwner(id, this.sources.managed())
+    if (!found) return false
+    const deleted = await found.admin.deleteTag(id)
+    if (deleted) this.deps.emitChanged?.()
+    return deleted
+  }
+
+  private async groupArtifactsBySource(
+    ids: readonly string[],
+    sources: readonly ArtifactSource[]
+  ): Promise<{ groups: Map<ArtifactSource, string[]>; missing: string[] }> {
+    const groups = new Map<ArtifactSource, string[]>()
+    const missing: string[] = []
+    for (const id of [...new Set(ids)]) {
+      const found = await this.find(id, this.preferredFirst(id, [...sources]))
+      if (!found) {
+        missing.push(id)
+        continue
+      }
+      const list = groups.get(found.source) ?? []
+      list.push(id)
+      groups.set(found.source, list)
+    }
+    return { groups, missing }
+  }
+
+  async setArtifactsFolder(ids: readonly string[], folderId: string | null): Promise<ArtifactOrganizeResult> {
+    await this.refreshSources()
+    const managed = this.sources.managed()
+    let targetOwner: { source: ArtifactSource; admin: ArtifactAdmin } | null = null
+    if (folderId !== null) {
+      const found = await this.findFolderOwner(folderId, managed)
+      if (!found) throw new ArtifactHostError('not_found', 'Folder not found')
+      targetOwner = { source: found.source, admin: found.admin }
+    }
+    const { groups, missing } = await this.groupArtifactsBySource(ids, managed)
+    if (targetOwner) {
+      for (const source of groups.keys()) {
+        if (source !== targetOwner.source)
+          throw new ArtifactHostError('invalid_input', 'Cannot move an artifact into a folder on a different server')
+      }
+    }
+    const updated: string[] = []
+    const allMissing = [...missing]
+    for (const [source, batch] of groups) {
+      const result = await callOrganization(source, this.serverLabel(source)?.name, (admin) =>
+        admin.setArtifactFolder(batch, folderId)
+      )
+      updated.push(...result.updated)
+      allMissing.push(...result.missing)
+    }
+    if (updated.length > 0) this.deps.emitChanged?.()
+    return { updated, missing: allMissing }
+  }
+
+  async setArtifactsTags(ids: readonly string[], change: ArtifactSetTagsChange): Promise<ArtifactSetTagsResult> {
+    await this.refreshSources()
+    const managed = this.sources.managed()
+    const { groups, missing } = await this.groupArtifactsBySource(ids, managed)
+    const updated: string[] = []
+    const allMissing = [...missing]
+    const tags: ArtifactTagView[] = []
+    for (const [source, batch] of groups) {
+      const result = await callOrganization(source, this.serverLabel(source)?.name, (admin) =>
+        admin.setArtifactTags(batch, change)
+      )
+      updated.push(...result.updated)
+      allMissing.push(...result.missing)
+      const label = this.serverLabel(source)
+      tags.push(...result.tags.map((tag) => toTagView(tag, label)))
+    }
+    if (updated.length > 0) this.deps.emitChanged?.()
+    return { updated, missing: allMissing, tags }
+  }
+
+  async getEnrichedForConversation(
+    convId: string,
+    id: string
+  ): Promise<{
+    detail: ArtifactDetail
+    folder: { id: string; name: string; path: string } | null
+    tags: ArtifactTagSummary[]
+    organizationSupported: boolean
+  }> {
+    const { source, artifact } = await this.scoped(this.conversation(convId), id)
+    if (!sourceSupportsOrganization(source))
+      return { detail: artifact, folder: null, tags: [], organizationSupported: false }
+    const [folders, tags] = await Promise.all([safeListFolders(source), safeListTags(source)])
+    const folder = artifact.folderId ? folders.find((f) => f.id === artifact.folderId) ?? null : null
+    const tagById = new Map(tags.map((t) => [t.id, t]))
+    const resolvedTags: ArtifactTagSummary[] = (artifact.tagIds ?? []).flatMap((tagId) => {
+      const tag = tagById.get(tagId)
+      return tag ? [{ id: tag.id, name: tag.name, color: tag.color }] : []
+    })
+    return {
+      detail: artifact,
+      folder: folder ? { id: folder.id, name: folder.name, path: folder.path } : null,
+      tags: resolvedTags,
+      organizationSupported: true,
+    }
+  }
+
+  async listEnrichedForConversation(
+    convId: string,
+    options: {
+      scope?: 'all' | 'project' | 'conversation'
+      folderId?: string
+      folderPath?: string
+      unfiled?: boolean
+      recursive?: boolean
+      tags?: string[]
+    } = {}
+  ): Promise<{
+    artifacts: Array<ArtifactSummary & { folderPath: string | null; tagNames: string[] }>
+    folders: FolderRecord[]
+    tags: TagRecord[]
+    organizationSupported: boolean
+  }> {
+    const conversation = this.conversation(convId)
+    const scope = options.scope ?? 'all'
+    if (options.folderId !== undefined && options.folderPath !== undefined)
+      throw new ArtifactHostError('invalid_input', 'Provide either folderId or folderPath, not both')
+    if (options.unfiled && (options.folderId !== undefined || options.folderPath !== undefined))
+      throw new ArtifactHostError('invalid_input', 'Cannot combine unfiled with folderId or folderPath')
+    await this.refreshSources()
+    const sources = this.sources.forConversation(conversation)
+    const baseFilter =
+      scope === 'all'
+        ? {}
+        : scope === 'conversation' || conversation.scope === 'standalone'
+          ? { conversationId: conversation.id }
+          : { workspaceId: conversation.workspaceId }
+    const wantsOrgFilter =
+      options.folderId !== undefined ||
+      options.folderPath !== undefined ||
+      options.unfiled === true ||
+      (options.tags?.length ?? 0) > 0
+    const recursive = options.recursive ?? true
+    const wantedTagLowers = (options.tags ?? []).map((name) => name.trim().toLowerCase()).filter(Boolean)
+    const publishing = this.deps.servers?.publishingId() ?? undefined
+
+    const outcomes = await Promise.all(
+      sources.map(async (source) => {
+        try {
+          const admin = await source.admin()
+          const orgSupported = sourceSupportsOrganization(source)
+          if (wantsOrgFilter && !orgSupported)
+            throw serverUnavailable('server_unsupported', this.serverLabel(source)?.name)
+          const [folders, tags] = orgSupported
+            ? await Promise.all([safeListFolders(source), safeListTags(source)])
+            : [[], []]
+          const folderById = new Map(folders.map((f) => [f.id, f]))
+          const tagById = new Map(tags.map((t) => [t.id, t]))
+
+          let skipArtifacts = false
+          const filter: Record<string, unknown> = { ...baseFilter }
+          if (options.unfiled) {
+            filter.folderId = null
+          } else if (options.folderId !== undefined) {
+            if (!folderById.has(options.folderId)) skipArtifacts = true
+            else {
+              filter.folderId = options.folderId
+              filter.includeSubfolders = recursive
+            }
+          } else if (options.folderPath !== undefined) {
+            const matched = await resolveFolderPath(admin, options.folderPath)
+            if (!matched) skipArtifacts = true
+            else {
+              filter.folderId = matched.id
+              filter.includeSubfolders = recursive
+            }
+          }
+          if (!skipArtifacts && wantedTagLowers.length > 0) {
+            const tagIds: string[] = []
+            for (const lower of wantedTagLowers) {
+              const foundTag = tags.find((t) => t.name.toLowerCase() === lower)
+              if (!foundTag) {
+                skipArtifacts = true
+                break
+              }
+              tagIds.push(foundTag.id)
+            }
+            if (!skipArtifacts) filter.tagIds = tagIds
+          }
+
+          const rawArtifacts = skipArtifacts
+            ? []
+            : Object.keys(filter).length > 0
+              ? await admin.list(filter)
+              : await admin.list()
+          for (const artifact of rawArtifacts) this.locations.set(artifact.id, source)
+          const enriched = rawArtifacts.map((artifact) => ({
+            ...artifact,
+            folderPath: artifact.folderId ? (folderById.get(artifact.folderId)?.path ?? null) : null,
+            tagNames: (artifact.tagIds ?? []).flatMap((tagId) => {
+              const tag = tagById.get(tagId)
+              return tag ? [tag.name] : []
+            }),
+          }))
+          return { ok: true as const, artifacts: enriched, folders, tags, orgSupported }
+        } catch (error) {
+          if (!(error instanceof ArtifactHostError) || error.code !== 'host_unavailable') throw error
+          return { ok: false as const, source, error }
+        }
+      })
+    )
+
+    const okOutcomes = outcomes.filter((o) => o.ok)
+    if (okOutcomes.length === 0) {
+      const failures = outcomes.filter((o) => !o.ok)
+      const chosen = (publishing && failures.find((f) => f.source.server === publishing)) ?? failures[0]
+      if (chosen) throw chosen.error
+    }
+    return {
+      artifacts: okOutcomes
+        .flatMap((o) => o.artifacts)
+        .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)),
+      folders: okOutcomes
+        .flatMap((o) => o.folders)
+        .sort((a, b) => a.path.toLowerCase().localeCompare(b.path.toLowerCase()) || a.id.localeCompare(b.id)),
+      tags: okOutcomes
+        .flatMap((o) => o.tags)
+        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id)),
+      organizationSupported: okOutcomes.some((o) => o.orgSupported),
+    }
+  }
+
+  async organizeForConversation(
+    convId: string,
+    input: {
+      ids: string[]
+      folderId?: string | null
+      folderPath?: string | null
+      setTags?: string[]
+      addTags?: string[]
+      removeTags?: string[]
+    }
+  ): Promise<{
+    updated: string[]
+    missing: string[]
+    folder: { id: string; path: string } | null | undefined
+    tags: TagRecord[]
+  }> {
+    if (input.folderId !== undefined && input.folderPath !== undefined)
+      throw new ArtifactHostError('invalid_input', 'Provide either folderId or folderPath, not both')
+    if (input.setTags !== undefined && (input.addTags !== undefined || input.removeTags !== undefined))
+      throw new ArtifactHostError('invalid_input', 'Cannot combine setTags with addTags or removeTags')
+    const hasFolderChange = input.folderId !== undefined || input.folderPath !== undefined
+    const hasTagChange =
+      input.setTags !== undefined ||
+      (input.addTags !== undefined && input.addTags.length > 0) ||
+      (input.removeTags !== undefined && input.removeTags.length > 0)
+    if (!hasFolderChange && !hasTagChange)
+      throw new ArtifactHostError('invalid_input', 'Provide a folder or tag change')
+
+    const conversation = this.conversation(convId)
+    await this.refreshSources()
+    const sources = this.sources.forConversation(conversation)
+    const { groups, missing } = await this.groupArtifactsBySource(input.ids, sources)
+    if (groups.size === 0) return { updated: [], missing, folder: undefined, tags: [] }
+
+    // Validate explicit folderId ownership across sources before mutating.
+    let explicitFolder: { source: ArtifactSource; folder: FolderRecord } | null = null
+    if (input.folderId) {
+      const found = await this.findFolderOwner(input.folderId, sources)
+      if (!found) throw new ArtifactHostError('not_found', 'Folder not found')
+      for (const source of groups.keys()) {
+        if (source !== found.source)
+          throw new ArtifactHostError('invalid_input', 'Cannot move an artifact into a folder on a different server')
+      }
+      explicitFolder = { source: found.source, folder: found.folder }
+    }
+
+    const updatedSet = new Set<string>()
+    const allMissing = new Set<string>(missing)
+    let resolvedFolder: { id: string; path: string } | null | undefined = undefined
+    const tags: TagRecord[] = []
+
+    for (const [source, batch] of groups) {
+      await callOrganization(source, this.serverLabel(source)?.name, async (admin) => {
+        if (hasFolderChange) {
+          let targetId: string | null = null
+          if (input.folderPath !== undefined) {
+            if (input.folderPath === null || input.folderPath.trim() === '') {
+              targetId = null
+              resolvedFolder = null
+            } else {
+              const ensured = await ensureFolderPath(admin, input.folderPath)
+              targetId = ensured.id
+              resolvedFolder = { id: ensured.id, path: ensured.path }
+            }
+          } else if (input.folderId === null) {
+            targetId = null
+            resolvedFolder = null
+          } else if (explicitFolder) {
+            targetId = explicitFolder.folder.id
+            resolvedFolder = { id: explicitFolder.folder.id, path: explicitFolder.folder.path }
+          }
+          const res = await admin.setArtifactFolder(batch, targetId)
+          for (const id of res.updated) updatedSet.add(id)
+          for (const id of res.missing) allMissing.add(id)
+        }
+        if (hasTagChange) {
+          const res = await admin.setArtifactTags(batch, {
+            ...(input.setTags !== undefined ? { set: input.setTags } : {}),
+            ...(input.addTags !== undefined ? { add: input.addTags } : {}),
+            ...(input.removeTags !== undefined ? { remove: input.removeTags } : {}),
+            by: 'name',
+          })
+          for (const id of res.updated) updatedSet.add(id)
+          for (const id of res.missing) allMissing.add(id)
+          tags.push(...res.tags)
+        }
+      })
+    }
+    if (updatedSet.size > 0) this.deps.emitChanged?.()
+    return { updated: [...updatedSet], missing: [...allMissing], folder: resolvedFolder, tags }
+  }
+
+  async manageFolderForConversation(
+    convId: string,
+    input: {
+      action: 'create' | 'rename' | 'move' | 'delete'
+      id?: string
+      name?: string
+      path?: string
+      parentId?: string | null
+      parentPath?: string | null
+    }
+  ): Promise<{ folder?: FolderRecord; deleted?: ArtifactDeleteFolderResult }> {
+    const conversation = this.conversation(convId)
+    await this.refreshSources()
+    const sources = this.sources.forConversation(conversation)
+    const publish = this.sources.publishTarget(conversation)
+
+    if (input.action === 'create') {
+      if (input.path !== undefined) {
+        if (input.parentId !== undefined || input.parentPath !== undefined || input.name !== undefined)
+          throw new ArtifactHostError('invalid_input', 'Provide either path or name/parent, not both')
+        const folder = await callOrganization(publish, this.serverLabel(publish)?.name, (admin) =>
+          ensureFolderPath(admin, input.path!)
+        )
+        this.deps.emitChanged?.()
+        return { folder }
+      }
+      if (!input.name) throw new ArtifactHostError('invalid_input', 'Folder name or path is required')
+      if (input.parentId !== undefined && input.parentPath !== undefined)
+        throw new ArtifactHostError('invalid_input', 'Provide either parentId or parentPath, not both')
+      let source = publish
+      let parentId: string | null = input.parentId ?? null
+      if (input.parentId) {
+        const owner = await this.findFolderOwner(input.parentId, sources)
+        if (!owner) throw new ArtifactHostError('not_found', 'Parent folder not found')
+        source = owner.source
+      } else if (input.parentPath !== undefined && input.parentPath !== null && input.parentPath.trim() !== '') {
+        const parent = await callOrganization(publish, this.serverLabel(publish)?.name, (admin) =>
+          ensureFolderPath(admin, input.parentPath!)
+        )
+        parentId = parent.id
+      }
+      const folder = await callOrganization(source, this.serverLabel(source)?.name, (admin) =>
+        admin.createFolder({ name: input.name!, parentId })
+      )
+      this.deps.emitChanged?.()
+      return { folder }
+    }
+
+    // Resolve target folder for rename / move / delete by id or path.
+    let target: { source: ArtifactSource; admin: ArtifactAdmin; folder: FolderRecord } | null = null
+    if (input.id) {
+      target = await this.findFolderOwner(input.id, sources)
+    } else if (input.path) {
+      const ordered = [publish, ...sources.filter((s) => s !== publish)]
+      for (const source of ordered) {
+        if (!sourceSupportsOrganization(source)) continue
+        const found = await callOrganization(source, this.serverLabel(source)?.name, async (admin) => {
+          const match = await resolveFolderPath(admin, input.path!)
+          return match ? { source, admin, folder: match } : null
+        })
+        if (found) {
+          target = found
+          break
+        }
+      }
+    } else {
+      throw new ArtifactHostError('invalid_input', 'Folder id or path is required')
+    }
+    if (!target) throw new ArtifactHostError('not_found', 'Folder not found')
+
+    if (input.action === 'rename') {
+      if (!input.name) throw new ArtifactHostError('invalid_input', 'New folder name is required')
+      const folder = await target.admin.renameFolder(target.folder.id, input.name)
+      this.deps.emitChanged?.()
+      return { folder }
+    }
+
+    if (input.action === 'move') {
+      if (input.parentId !== undefined && input.parentPath !== undefined)
+        throw new ArtifactHostError('invalid_input', 'Provide either parentId or parentPath, not both')
+      if (input.parentId === undefined && input.parentPath === undefined)
+        throw new ArtifactHostError('invalid_input', 'Provide parentId or parentPath (null or "" for root)')
+      let nextParentId: string | null = null
+      if (input.parentId !== undefined) {
+        if (input.parentId !== null) {
+          const dest = await this.findFolderOwner(input.parentId, sources)
+          if (!dest) throw new ArtifactHostError('not_found', 'Destination folder not found')
+          if (dest.source !== target.source)
+            throw new ArtifactHostError('invalid_input', 'Cannot move a folder to a different server')
+          nextParentId = dest.folder.id
+        }
+      } else if (input.parentPath !== null && input.parentPath!.trim() !== '') {
+        const ensured = await ensureFolderPath(target.admin, input.parentPath!)
+        nextParentId = ensured.id
+      }
+      const folder = await target.admin.moveFolder(target.folder.id, nextParentId)
+      this.deps.emitChanged?.()
+      return { folder }
+    }
+
+    const deleted = await target.admin.deleteFolder(target.folder.id)
+    if (deleted.deleted) this.deps.emitChanged?.()
+    return { deleted }
+  }
+
+  async manageTagForConversation(
+    convId: string,
+    input: {
+      action: 'create' | 'update' | 'delete'
+      id?: string
+      name?: string
+      newName?: string
+      color?: ArtifactTagColor
+    }
+  ): Promise<{ tag?: TagRecord; deleted?: boolean }> {
+    const conversation = this.conversation(convId)
+    await this.refreshSources()
+    const sources = this.sources.forConversation(conversation)
+    const publish = this.sources.publishTarget(conversation)
+
+    if (input.action === 'create') {
+      if (!input.name) throw new ArtifactHostError('invalid_input', 'Tag name is required')
+      const tag = await callOrganization(publish, this.serverLabel(publish)?.name, (admin) =>
+        admin.createTag({ name: input.name!, ...(input.color ? { color: input.color } : {}) })
+      )
+      this.deps.emitChanged?.()
+      return { tag }
+    }
+
+    let target: { source: ArtifactSource; admin: ArtifactAdmin; tag: TagRecord } | null = null
+    if (input.id) {
+      target = await this.findTagOwner(input.id, sources)
+    } else if (input.name) {
+      const lower = input.name.trim().toLowerCase()
+      const ordered = [publish, ...sources.filter((s) => s !== publish)]
+      for (const source of ordered) {
+        if (!sourceSupportsOrganization(source)) continue
+        const found = await callOrganization(source, this.serverLabel(source)?.name, async (admin) => {
+          const match = (await admin.listTags()).find((t) => t.name.toLowerCase() === lower)
+          return match ? { source, admin, tag: match } : null
+        })
+        if (found) {
+          target = found
+          break
+        }
+      }
+    } else {
+      throw new ArtifactHostError('invalid_input', 'Tag id or name is required')
+    }
+    if (!target) throw new ArtifactHostError('not_found', 'Tag not found')
+
+    if (input.action === 'update') {
+      if (input.newName === undefined && input.color === undefined)
+        throw new ArtifactHostError('invalid_input', 'Provide newName or color to update')
+      const tag = await target.admin.updateTag(target.tag.id, {
+        ...(input.newName !== undefined ? { name: input.newName } : {}),
+        ...(input.color !== undefined ? { color: input.color } : {}),
+      })
+      this.deps.emitChanged?.()
+      return { tag }
+    }
+
+    const deleted = await target.admin.deleteTag(target.tag.id)
+    if (deleted) this.deps.emitChanged?.()
+    return { deleted }
   }
 }

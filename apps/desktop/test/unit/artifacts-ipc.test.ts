@@ -61,6 +61,16 @@ function setup(chooseSaveFile?: ChooseSaveFile) {
       },
     ]),
     deleteResponse: vi.fn(async () => {}),
+    organization: vi.fn(async () => ({ folders: [], tags: [] })),
+    createFolder: vi.fn(async (input: unknown) => input),
+    renameFolder: vi.fn(async (_id: string, name: string) => ({ id, name })),
+    moveFolder: vi.fn(async () => ({ id })),
+    deleteFolder: vi.fn(async () => ({ deleted: true, movedArtifacts: 0, deletedFolders: 1 })),
+    createTag: vi.fn(async (input: unknown) => input),
+    updateTag: vi.fn(async () => ({ id })),
+    deleteTag: vi.fn(async () => true),
+    setArtifactsFolder: vi.fn(async (ids: string[]) => ({ updated: ids, missing: [] })),
+    setArtifactsTags: vi.fn(async (ids: string[]) => ({ updated: ids, missing: [], tags: [] })),
   }
   registerArtifactsIpc(reg, {
     service: () => service as unknown as ArtifactsService,
@@ -88,6 +98,10 @@ describe('artifacts IPC', () => {
       'artifacts:device-revoke',
       'artifacts:events',
       'artifacts:events-seen',
+      'artifacts:folder-create',
+      'artifacts:folder-delete',
+      'artifacts:folder-move',
+      'artifacts:folder-rename',
       'artifacts:invite-create',
       'artifacts:invite-link',
       'artifacts:invite-reset',
@@ -99,6 +113,7 @@ describe('artifacts IPC', () => {
       'artifacts:list',
       'artifacts:open-external',
       'artifacts:open-in-conversation',
+      'artifacts:organization',
       'artifacts:person-revoke',
       'artifacts:publish-server-set',
       'artifacts:request-decide',
@@ -110,8 +125,13 @@ describe('artifacts IPC', () => {
       'artifacts:server-status',
       'artifacts:servers',
       'artifacts:sessions-revoke',
+      'artifacts:set-folder',
+      'artifacts:set-tags',
       'artifacts:sharing-get',
       'artifacts:sharing-set',
+      'artifacts:tag-create',
+      'artifacts:tag-delete',
+      'artifacts:tag-update',
       'artifacts:thumbnail',
       'artifacts:unseen-count',
     ])
@@ -335,4 +355,53 @@ it('validates server settings before calling the owner service', async () => {
   expect(service.setPublishing).not.toHaveBeenCalled()
   await call('artifacts:publish-server-set', server)
   expect(service.setPublishing).toHaveBeenCalledWith(server)
+})
+
+it('validates folder and tag organization inputs before reaching the service', async () => {
+  const { call, service } = setup()
+  const server = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const refused: [string, ...unknown[]][] = [
+    ['artifacts:folder-create', { name: '' }],
+    ['artifacts:folder-create', { name: 'Bad/Slash' }],
+    ['artifacts:folder-create', { name: 'Ok', parentId: 'nope' }],
+    ['artifacts:folder-create', { name: 'Ok', serverId: '../x' }],
+    ['artifacts:folder-rename', 'nope', 'New'],
+    ['artifacts:folder-rename', id, 'Bad/Name'],
+    ['artifacts:folder-move', 'nope', null],
+    ['artifacts:folder-move', id, 'nope'],
+    ['artifacts:folder-delete', 'nope'],
+    ['artifacts:tag-create', { name: '' }],
+    ['artifacts:tag-create', { name: 'ok', color: 'neon' }],
+    ['artifacts:tag-update', 'nope', { name: 'ok' }],
+    ['artifacts:tag-update', id, {}],
+    ['artifacts:tag-delete', 'nope'],
+    ['artifacts:set-folder', [], null],
+    ['artifacts:set-folder', ['nope'], null],
+    ['artifacts:set-folder', [id], 'nope'],
+    ['artifacts:set-tags', [], { add: [person] }],
+    ['artifacts:set-tags', [id], {}],
+    ['artifacts:set-tags', [id], { set: [person], add: [person] }],
+  ]
+  for (const [channel, ...args] of refused) await expect(call(channel, ...args), channel).rejects.toThrow()
+  for (const method of Object.values(service)) expect(method).not.toHaveBeenCalled()
+
+  expect(await call('artifacts:organization')).toEqual({ folders: [], tags: [] })
+  await call('artifacts:folder-create', { name: '  Clients  ', parentId: null, serverId: server })
+  expect(service.createFolder).toHaveBeenCalledWith({ name: 'Clients', parentId: null, serverId: server })
+  await call('artifacts:folder-rename', id, '  Accounts  ')
+  expect(service.renameFolder).toHaveBeenCalledWith(id, 'Accounts')
+  await call('artifacts:folder-move', id, person)
+  expect(service.moveFolder).toHaveBeenCalledWith(id, person)
+  await call('artifacts:folder-delete', id)
+  expect(service.deleteFolder).toHaveBeenCalledWith(id)
+  await call('artifacts:tag-create', { name: 'dashboard', color: 'blue', serverId: server })
+  expect(service.createTag).toHaveBeenCalledWith({ name: 'dashboard', color: 'blue', serverId: server })
+  await call('artifacts:tag-update', id, { name: 'KPI', color: 'emerald' })
+  expect(service.updateTag).toHaveBeenCalledWith(id, { name: 'KPI', color: 'emerald' })
+  await call('artifacts:tag-delete', id)
+  expect(service.deleteTag).toHaveBeenCalledWith(id)
+  await call('artifacts:set-folder', [id], person)
+  expect(service.setArtifactsFolder).toHaveBeenCalledWith([id], person)
+  await call('artifacts:set-tags', [id], { add: ['dashboard'], by: 'name' })
+  expect(service.setArtifactsTags).toHaveBeenCalledWith([id], { add: ['dashboard'], by: 'name' })
 })

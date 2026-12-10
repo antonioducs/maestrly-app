@@ -5,6 +5,72 @@ export const MIN_ACCESS_CODE_CHARS = 6
 export const MAX_ACCESS_CODE_CHARS = 64
 export const MAX_LINK_EXPIRY_DAYS = 365
 export const MAX_ARTIFACT_BATCH_DELETE = 1000
+export const MAX_ARTIFACT_FOLDER_NAME_CHARS = 80
+export const MAX_ARTIFACT_FOLDER_DEPTH = 10
+export const MAX_ARTIFACT_TAG_NAME_CHARS = 40
+export const MAX_ARTIFACT_TAGS_PER_ARTIFACT = 20
+
+export const ARTIFACT_TAG_COLORS = ['slate', 'blue', 'emerald', 'amber', 'rose', 'violet', 'cyan', 'orange'] as const
+export type ArtifactTagColor = (typeof ARTIFACT_TAG_COLORS)[number]
+
+export interface ArtifactTagSummary {
+  id: string
+  name: string
+  color: ArtifactTagColor
+}
+
+export interface ArtifactFolderView {
+  id: string
+  name: string
+  parentId: string | null
+  path: string
+  depth: number
+  directArtifactCount: number
+  totalArtifactCount: number
+  directSubfolderCount: number
+  createdAt: number
+  updatedAt: number
+  /** The paired server this folder lives on; null when there is only one host. */
+  server: { id: string; name: string } | null
+}
+
+export interface ArtifactTagView {
+  id: string
+  name: string
+  color: ArtifactTagColor
+  artifactCount: number
+  createdAt: number
+  updatedAt: number
+  /** The paired server this tag lives on; null when there is only one host. */
+  server: { id: string; name: string } | null
+}
+
+export interface ArtifactOrganizationView {
+  folders: ArtifactFolderView[]
+  tags: ArtifactTagView[]
+}
+
+export interface ArtifactDeleteFolderResult {
+  deleted: boolean
+  movedArtifacts: number
+  deletedFolders: number
+}
+
+export interface ArtifactOrganizeResult {
+  updated: string[]
+  missing: string[]
+}
+
+export interface ArtifactSetTagsChange {
+  set?: string[]
+  add?: string[]
+  remove?: string[]
+  by?: 'id' | 'name'
+}
+
+export interface ArtifactSetTagsResult extends ArtifactOrganizeResult {
+  tags: ArtifactTagView[]
+}
 
 export type ArtifactVisibility = 'private' | 'people' | 'link'
 /** A page is the files of its versions; a whiteboard is one board that people and agents edit in place. */
@@ -38,6 +104,10 @@ export interface ArtifactListItem {
   pendingRequests: number
   /** Comment threads that are neither resolved nor deleted. */
   openComments: number
+  /** Folder holding this artifact, or null when at root (or on servers older than organization). */
+  folderId: string | null
+  /** Tags attached to this artifact, ordered alphabetically by name. */
+  tags: ArtifactTagSummary[]
   /** The paired server it lives on, by this computer's id for it; null where artifacts have one host only. */
   server: { id: string; name: string } | null
 }
@@ -276,6 +346,8 @@ export type ArtifactServerStatus =
       canOpen: boolean
       /** Whether the server accepts artifacts moved from this computer. */
       canMove: boolean
+      /** Whether the server supports nested folders and colored tags (`artifacts-organization`). */
+      canOrganize?: boolean
       artifactCount: number
       storageBytes: number
       quotaBytes: number

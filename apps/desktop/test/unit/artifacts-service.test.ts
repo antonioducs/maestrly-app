@@ -806,4 +806,169 @@ describe('ArtifactsService', () => {
       deleteSpy.mockRestore()
     }
   })
+
+  it('enriches listAll and detail with folderId and resolved colored tags, and manages folders/tags', async () => {
+    const conversation = makeConversation(makeWorkspace().id)
+    const clients = await service.createFolder({ name: 'Clients' })
+    const acme = await service.createFolder({ name: 'Acme', parentId: clients.id })
+    const dash = await service.createTag({ name: 'dashboard', color: 'blue' })
+    const q4 = await service.createTag({ name: 'q4', color: 'violet' })
+
+    const created = await service.create(conversation.id, {
+      title: 'MRR Report',
+      files: page,
+      folderPath: 'clients/acme/reports',
+      tags: ['DASHBOARD', 'q4'],
+    })
+    expect(created.detail.folderId).not.toBeNull()
+
+    const org = await service.organization()
+    expect(org.folders.map((f) => f.path)).toEqual(['Clients', 'Clients/Acme', 'Clients/Acme/reports'])
+    expect(org.tags.map((t) => ({ name: t.name, color: t.color, artifactCount: t.artifactCount }))).toEqual([
+      { name: 'dashboard', color: 'blue', artifactCount: 1 },
+      { name: 'q4', color: 'violet', artifactCount: 1 },
+    ])
+
+    const [listed] = await service.listAll()
+    expect(listed.folderId).toBe(created.detail.folderId)
+    expect(listed.tags).toEqual([
+      { id: dash.id, name: 'dashboard', color: 'blue' },
+      { id: q4.id, name: 'q4', color: 'violet' },
+    ])
+
+    const detailView = await service.detail(created.detail.id)
+    expect(detailView?.folderId).toBe(created.detail.folderId)
+    expect(detailView?.tags).toEqual(listed.tags)
+
+    // Rename & recolor tag globally, move artifact to root, delete folder subtree safely.
+    await service.updateTag(dash.id, { name: 'KPI', color: 'emerald' })
+    await service.setArtifactsFolder([created.detail.id], acme.id)
+    await service.setArtifactsTags([created.detail.id], { add: ['approved'], remove: ['q4'], by: 'name' })
+    const [afterEdit] = await service.listAll()
+    expect(afterEdit.folderId).toBe(acme.id)
+    expect(afterEdit.tags.map((t) => t.name)).toEqual(['approved', 'KPI'])
+
+    const del = await service.deleteFolder(clients.id)
+    expect(del).toEqual({ deleted: true, movedArtifacts: 1, deletedFolders: 3 })
+    expect((await service.listAll())[0]?.folderId).toBeNull()
+  })
+
+  it('degrades cleanly on older servers without artifacts-organization and fails fast on explicit org ops', async () => {
+    const conversation = makeConversation(makeWorkspace().id)
+    const legacySource: ArtifactSource = {
+      key: 'server',
+      owner: { kind: 'device', id: 'dev-legacy' },
+      admin: async () => host.admin,
+      ready: () => true,
+      supportsOrganization: () => false,
+      viewerBase: () => null,
+      publicBase: () => null,
+      linkExpiryDays: () => null,
+    }
+    const legacyService = new ArtifactsService({
+      sources: {
+        publishTarget: () => legacySource,
+        forConversation: () => [legacySource],
+        managed: () => [legacySource],
+      },
+      vault,
+      getConversation,
+      workspaceName: () => 'Project',
+      resolveDirectory: deps.resolveDirectory,
+      openExternal: deps.openExternal,
+      openInDrawer: deps.openInDrawer,
+    })
+
+    const created = await legacyService.create(conversation.id, { title: 'Plain', files: page })
+    expect(created.detail.id).toBeTruthy()
+    expect(await legacyService.organization()).toEqual({ folders: [], tags: [] })
+    const [item] = await legacyService.listAll()
+    expect(item.folderId).toBeNull()
+    expect(item.tags).toEqual([])
+
+    // Explicit folder/tag on create or manage fails fast with server_unsupported.
+    const createErr = await errorOf(
+      legacyService.create(conversation.id, { title: 'Tagged', files: page, folderPath: 'Clients' })
+    )
+    expect(createErr.code).toBe('host_unavailable')
+    expect(createErr.details?.reason).toBe('server_unsupported')
+
+    const manageErr = await errorOf(
+      legacyService.manageFolderForConversation(conversation.id, { action: 'create', name: 'Clients' })
+    )
+    expect(manageErr.code).toBe('host_unavailable')
+    expect(manageErr.details?.reason).toBe('server_unsupported')
+  })
+
+  it('rejects cross-server folder moves and routes mutations to the owning server', async () => {
+    const secondRoot = mkdtempSync(path.join(os.tmpdir(), 'maestrly-art-svc-2-'))
+    const secondHost = await openArtifactHost({
+      dataDir: secondRoot,
+      host: '127.0.0.1',
+      port: 0,
+      anyLoopbackPort: true,
+      quotaBytes: 50 * 1024 * 1024,
+    })
+    try {
+      const serverA = 'aaaaaaaa-0000-4000-8000-000000000001' as FleetServerId
+      const serverB = 'bbbbbbbb-0000-4000-8000-000000000002' as FleetServerId
+      const srcA: ArtifactSource = {
+        key: 'server',
+        server: serverA,
+        owner: { kind: 'device', id: 'dev-a' },
+        admin: async () => host.admin,
+        ready: () => true,
+        supportsOrganization: () => true,
+        viewerBase: () => null,
+        publicBase: () => null,
+        linkExpiryDays: () => null,
+      }
+      const srcB: ArtifactSource = {
+        key: 'server',
+        server: serverB,
+        owner: { kind: 'device', id: 'dev-b' },
+        admin: async () => secondHost.admin,
+        ready: () => true,
+        supportsOrganization: () => true,
+        viewerBase: () => null,
+        publicBase: () => null,
+        linkExpiryDays: () => null,
+      }
+      const multi = new ArtifactsService({
+        sources: createDesktopSources({
+          servers: () => [
+            { serverId: serverA, source: srcA, unavailable: () => serverUnavailable() },
+            { serverId: serverB, source: srcB, unavailable: () => serverUnavailable() },
+          ],
+          publishing: () => serverA,
+        }),
+        servers: {
+          publishing: () => null,
+          publishingId: () => serverA,
+          get: () => null,
+          entries: () => [],
+          views: () => [],
+          name: (id) => (id === serverA ? 'Alpha' : 'Beta'),
+          refresh: async () => {},
+        },
+        vault,
+        getConversation,
+        workspaceName: () => 'Project',
+        resolveDirectory: deps.resolveDirectory,
+        openExternal: deps.openExternal,
+        openInDrawer: deps.openInDrawer,
+      })
+
+      const conv = makeConversation(makeWorkspace().id)
+      const artA = await multi.create(conv.id, { title: 'On A', files: page })
+      const folderB = await multi.createFolder({ name: 'Beta Folder', serverId: serverB })
+      expect(folderB.server).toEqual({ id: serverB, name: 'Beta' })
+
+      const crossErr = await errorOf(multi.setArtifactsFolder([artA.detail.id], folderB.id))
+      expect(crossErr.code).toBe('invalid_input')
+    } finally {
+      await secondHost.close()
+      rmSync(secondRoot, { recursive: true, force: true })
+    }
+  })
 })

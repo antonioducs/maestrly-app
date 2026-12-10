@@ -13,6 +13,8 @@ export interface ArtifactSource {
   readonly owner: { kind: 'device' | 'bot'; id: string }
   admin(): Promise<ArtifactAdmin>
   ready(): boolean
+  /** Whether this host advertises `artifacts-organization`; omitted sources default to supported. */
+  supportsOrganization?: () => boolean
   viewerBase(): string | null
   publicBase(): string | null
   linkExpiryDays(): number | null
