@@ -98,6 +98,8 @@ describe('ArtifactStore', () => {
       unseenEvents: 0,
       pendingRequests: 0,
       openComments: 0,
+      folderId: null,
+      tagIds: [],
     })
     expect(store.getArtifact('missing')).toBeNull()
     expect(store.countArtifacts()).toBe(1)
