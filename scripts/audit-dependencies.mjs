@@ -150,14 +150,33 @@ export function evaluateAuditReport(report, allowlist, now = new Date()) {
 }
 
 /** Projects audited against the same allowlist; a nested one is named by the path its exceptions start with. */
-const AUDIT_TARGETS = [
+export const AUDIT_TARGETS = [
   { dir: root, prefix: '', args: [] },
   {
     dir: path.join(root, 'packages', 'whiteboard', 'viewer'),
     prefix: 'packages/whiteboard/viewer/',
     args: ['--omit=dev'],
   },
+  {
+    dir: path.join(root, 'apps', 'desktop', 'runtime-assets', 'local-ml'),
+    prefix: 'apps/desktop/runtime-assets/local-ml/',
+    args: ['--omit=dev'],
+  },
 ]
+
+export function mergeAuditReports(targetReports) {
+  const report = { auditReportVersion: 2, vulnerabilities: {} }
+  for (const { prefix, report: found } of targetReports) {
+    for (const [key, vulnerability] of Object.entries(found.vulnerabilities)) {
+      // A project outside the workspaces has node paths of its own; prefixing them keeps exceptions exact.
+      const nodes = Array.isArray(vulnerability?.nodes)
+        ? vulnerability.nodes.map((node) => (typeof node === 'string' ? `${prefix}${node}` : node))
+        : vulnerability?.nodes
+      report.vulnerabilities[`${prefix}${key}`] = isRecord(vulnerability) ? { ...vulnerability, nodes } : vulnerability
+    }
+  }
+  return report
+}
 
 function auditTarget({ dir, args }) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
@@ -193,19 +212,9 @@ function runAudit() {
     throw new Error(`could not read ${path.relative(root, allowlistPath)}: ${error.message}`)
   }
 
-  const report = { auditReportVersion: 2, vulnerabilities: {} }
-  for (const target of AUDIT_TARGETS) {
-    const found = auditTarget(target)
-    for (const [key, vulnerability] of Object.entries(found.vulnerabilities)) {
-      // A project outside the workspaces has node paths of its own; prefixing them keeps exceptions exact.
-      const nodes = Array.isArray(vulnerability?.nodes)
-        ? vulnerability.nodes.map((node) => (typeof node === 'string' ? `${target.prefix}${node}` : node))
-        : vulnerability?.nodes
-      report.vulnerabilities[`${target.prefix}${key}`] = isRecord(vulnerability)
-        ? { ...vulnerability, nodes }
-        : vulnerability
-    }
-  }
+  const report = mergeAuditReports(
+    AUDIT_TARGETS.map((target) => ({ prefix: target.prefix, report: auditTarget(target) }))
+  )
   const evaluation = evaluateAuditReport(report, allowlist)
   for (const finding of evaluation.accepted) {
     console.log(
