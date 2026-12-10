@@ -208,6 +208,7 @@ export function ArtifactsCenter({
   const scrollRef = useRef<HTMLElement>(null)
   const previousItems = useRef<ArtifactListItem[] | null>(null)
   const previousTrailIds = useRef<string[]>([])
+  const pendingTagRenameRef = useRef<{ from: string; to: string } | null>(null)
   const shown = useRef<ReadonlySet<string>>(new Set())
   const selectionAnchorRef = useRef<string | null>(null)
   const deletingRef = useRef(false)
@@ -303,9 +304,19 @@ export function ArtifactsCenter({
     push({ tone: 'info', text: t('artifacts.folders.noticeFolderRemovedExternally') })
   }, [listed, currentFolderId, folderById, folders, push, t])
 
-  // Tags deleted elsewhere drop out of the active tag filter automatically.
+  // Tags deleted elsewhere drop out of the active tag filter automatically; active renames swap atomically on refresh.
   useEffect(() => {
     if (!listed || selectedTags.length === 0) return
+    const rename = pendingTagRenameRef.current
+    if (rename) {
+      if (!tags.some((entry) => entry.name.toLowerCase() === rename.to.toLowerCase())) return
+      pendingTagRenameRef.current = null
+      setSelectedTags((current) => {
+        const mapped = current.map((entry) => (entry.toLowerCase() === rename.from ? rename.to : entry))
+        return pruneSelectedTags(mapped, tags)
+      })
+      return
+    }
     const next = pruneSelectedTags(selectedTags, tags)
     if (next.length !== selectedTags.length) setSelectedTags(next)
   }, [listed, selectedTags, tags])
@@ -750,14 +761,21 @@ export function ArtifactsCenter({
 
   const updateTag = async (id: string, patch: { name?: string; color?: ArtifactTagColor }) => {
     const before = tags.find((entry) => entry.id === id)
-    const updated = await window.api.artifacts.updateTag(id, patch)
-    if (before && patch.name && before.name.toLowerCase() !== updated.name.toLowerCase()) {
-      setSelectedTags((current) =>
-        current.map((entry) => (entry.toLowerCase() === before.name.toLowerCase() ? updated.name : entry))
-      )
+    const renaming = Boolean(before && patch.name && before.name.toLowerCase() !== patch.name.trim().toLowerCase())
+    if (renaming && before && patch.name) {
+      pendingTagRenameRef.current = { from: before.name.toLowerCase(), to: patch.name.trim() }
     }
-    await refresh()
-    push({ tone: 'ok', text: t('artifacts.tags.noticeUpdated', { name: updated.name }) })
+    try {
+      const updated = await window.api.artifacts.updateTag(id, patch)
+      if (renaming && before) {
+        pendingTagRenameRef.current = { from: before.name.toLowerCase(), to: updated.name }
+      }
+      await refresh()
+      push({ tone: 'ok', text: t('artifacts.tags.noticeUpdated', { name: updated.name }) })
+    } catch (reason) {
+      pendingTagRenameRef.current = null
+      throw reason
+    }
   }
 
   const confirmDeleteTag = async () => {

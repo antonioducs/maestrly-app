@@ -84,7 +84,7 @@ export function TagFilterPopover({
 
   const handleSaveEdit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!editing || !editing.name.trim() || busy) return
+    if (!editing?.name.trim() || busy) return
     setBusy(true)
     setError(null)
     try {

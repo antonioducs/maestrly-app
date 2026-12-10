@@ -1490,7 +1490,7 @@ export class ArtifactsService {
 
     const updatedSet = new Set<string>()
     const allMissing = new Set<string>(missing)
-    let resolvedFolder: { id: string; path: string } | null | undefined = undefined
+    let resolvedFolder: { id: string; path: string } | null | undefined
     const tags: TagRecord[] = []
 
     for (const [source, batch] of groups) {

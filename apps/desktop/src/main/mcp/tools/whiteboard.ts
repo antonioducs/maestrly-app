@@ -65,7 +65,7 @@ export function registerWhiteboardTools(
             artifact: {
               ...base.artifact,
               ...(created.folder ? { folder: created.folder } : {}),
-              ...(created.tags && created.tags.length ? { tags: created.tags } : {}),
+              ...(created.tags?.length ? { tags: created.tags } : {}),
             },
             revision: created.revision,
             created: created.created,

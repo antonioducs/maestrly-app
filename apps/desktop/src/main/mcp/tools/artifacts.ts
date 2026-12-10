@@ -102,7 +102,7 @@ export function registerArtifactTools(
           title: result.detail.title,
           version: result.detail.currentVersion,
           ...(result.folder ? { folder: result.folder } : {}),
-          ...(result.tags && result.tags.length ? { tags: result.tags } : {}),
+          ...(result.tags?.length ? { tags: result.tags } : {}),
         },
         skipped: result.skipped,
         note: t('returns.artifacts.note'),
