@@ -30,7 +30,12 @@ export function normalizeTagName(raw: string): string {
 
 /** Splits a slash-separated folder path (e.g. "Clients/Acme") into validated segments. */
 export function parseFolderPathSegments(raw: string): string[] {
-  const trimmed = raw.trim().replace(/^\/+|\/+$/g, '')
+  const outer = raw.trim()
+  let start = 0
+  let end = outer.length
+  while (start < end && outer.charCodeAt(start) === 47) start++
+  while (end > start && outer.charCodeAt(end - 1) === 47) end--
+  const trimmed = outer.slice(start, end)
   if (!trimmed) throw new ArtifactHostError('invalid_input', 'Folder path cannot be empty')
   const parts = trimmed.split('/')
   if (parts.length > MAX_FOLDER_DEPTH)

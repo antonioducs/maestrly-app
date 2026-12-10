@@ -95,6 +95,8 @@ describe('organization helpers', () => {
     expect(() => normalizeTagName('Bad\tTag')).toThrow(ArtifactHostError)
 
     expect(parseFolderPathSegments(' /Clients/Acme/Q4/ ')).toEqual(['Clients', 'Acme', 'Q4'])
+    expect(parseFolderPathSegments('////Clients/Acme////')).toEqual(['Clients', 'Acme'])
+    expect(() => parseFolderPathSegments('/////')).toThrow(ArtifactHostError)
     expect(() => parseFolderPathSegments('Clients//Acme')).toThrow(ArtifactHostError)
     expect(() => parseFolderPathSegments('   ')).toThrow(ArtifactHostError)
 

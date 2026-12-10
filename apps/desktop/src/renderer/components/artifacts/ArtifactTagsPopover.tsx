@@ -33,13 +33,16 @@ export function ArtifactTagsPopover({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const sessionKey = targets && targets.length > 0 ? targets.map((item) => item.id).join(',') : ''
+
+  // Reset only when opening for a new target set so background refreshes and tag toggles never wipe input state.
   useEffect(() => {
-    if (!targets) return
+    if (!sessionKey) return
     setQuery('')
     setColor('blue')
     setBusy(false)
     setError(null)
-  }, [targets])
+  }, [sessionKey])
 
   const targetServers = useMemo(
     () => new Set((targets ?? []).map((item) => item.server?.id ?? null)),

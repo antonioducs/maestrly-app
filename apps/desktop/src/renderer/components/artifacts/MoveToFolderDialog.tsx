@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Folder, FolderPlus, Home, Search } from 'lucide-react'
 import type { ArtifactFolderView, ArtifactListItem } from '../../../shared/artifacts'
@@ -39,15 +39,29 @@ export function MoveToFolderDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const sessionKey = !target
+    ? ''
+    : target.kind === 'folder'
+      ? `folder:${target.folder.id}`
+      : `artifacts:${target.items.map((item) => item.id).join(',')}`
+  const initialChosen = !target
+    ? null
+    : target.kind === 'folder'
+      ? target.folder.parentId
+      : (target.items[0]?.folderId ?? null)
+  const initialChosenRef = useRef(initialChosen)
+  initialChosenRef.current = initialChosen
+
+  // Reset only when opening for a new target identity so background artifact/preview refreshes never wipe the chosen folder.
   useEffect(() => {
-    if (!target) return
+    if (!sessionKey) return
     setSearch('')
-    setChosen(target.kind === 'folder' ? target.folder.parentId : (target.items[0]?.folderId ?? null))
+    setChosen(initialChosenRef.current)
     setCreating(false)
     setNewName('')
     setBusy(false)
     setError(null)
-  }, [target])
+  }, [sessionKey])
 
   const tree = useMemo(() => folderTreeOptions(folders, locale), [folders, locale])
   const needle = search.trim().toLocaleLowerCase(locale)
