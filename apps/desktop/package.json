@@ -29,7 +29,7 @@
     "size:report": "node ../../scripts/report-bundle-size.mjs dist --json=dist/bundle-size-report.json",
     "size:check": "node ../../scripts/check-bundle-size.mjs --report=dist/bundle-size-report.json",
     "size:baseline": "node ../../scripts/check-bundle-size.mjs --report=dist/bundle-size-report.json --update-baseline",
-    "audit:dependencies": "node ../../scripts/audit-dependencies.mjs && npm audit --omit=dev --prefix runtime-assets/local-ml",
+    "audit:dependencies": "node ../../scripts/audit-dependencies.mjs",
     "coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
     "rebuild": "electron-rebuild -f -w node-pty",

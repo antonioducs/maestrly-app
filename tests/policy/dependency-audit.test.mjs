@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { advisoryId, evaluateAuditReport } from '../../scripts/audit-dependencies.mjs'
+import { AUDIT_TARGETS, advisoryId, evaluateAuditReport, mergeAuditReports } from '../../scripts/audit-dependencies.mjs'
 
 const nodePath = 'node_modules/example-runtime/node_modules/undici'
 const ghsa = 'GHSA-vrm6-8vpv-qv8q'
@@ -135,4 +135,33 @@ test('extracts only canonical GitHub advisory identifiers', () => {
   assert.equal(advisoryId(`https://github.com/advisories/${ghsa}/extra`), null)
   assert.equal(advisoryId(`https://example.com/advisories/${ghsa}`), null)
   assert.equal(advisoryId(null), null)
+})
+
+test('audits root, whiteboard viewer, and local ML closures with exact prefixed paths', () => {
+  assert.deepEqual(
+    AUDIT_TARGETS.map((target) => ({ prefix: target.prefix, args: target.args })),
+    [
+      { prefix: '', args: [] },
+      { prefix: 'packages/whiteboard/viewer/', args: ['--omit=dev'] },
+      { prefix: 'apps/desktop/runtime-assets/local-ml/', args: ['--omit=dev'] },
+    ]
+  )
+
+  const prefix = 'apps/desktop/runtime-assets/local-ml/'
+  const merged = mergeAuditReports([
+    { prefix: '', report: { auditReportVersion: 2, vulnerabilities: {} } },
+    { prefix, report: report(`https://github.com/advisories/${ghsa}`, ['node_modules/undici']) },
+  ])
+  const now = new Date('2026-09-05T12:00:00Z')
+
+  const scoped = evaluateAuditReport(merged, allowlist({ path: `${prefix}node_modules/undici` }), now)
+  assert.deepEqual(scoped.failures, [])
+  assert.deepEqual(
+    scoped.accepted.map((item) => item.path),
+    [`${prefix}node_modules/undici`]
+  )
+
+  const unscoped = evaluateAuditReport(merged, allowlist({ path: 'node_modules/undici' }), now)
+  assert.ok(unscoped.failures.includes(`unapproved advisory ${ghsa} for undici at ${prefix}node_modules/undici`))
+  assert.ok(unscoped.failures.includes(`stale exception ${ghsa} at node_modules/undici`))
 })

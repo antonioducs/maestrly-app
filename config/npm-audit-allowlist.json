@@ -63,6 +63,27 @@
       ],
       "expiresOn": "2027-01-07",
       "reason": "Build-time only: tar 7.5.21 is required by @electron/rebuild -> node-gyp 12.3.0 (^7.5.4) during native module rebuilds and does not ship in the app at runtime. node-gyp/lib/install.js pipes downloaded official Node/Electron header tarballs into tar.extract(...) as a Node.js Writable stream; tar 8.x removed that streaming extract API (extract always returns a Promise), so overriding to tar 8 breaks node-gyp, and even node-gyp 13.1.0 still requires tar ^7.5.7. Remove once node-gyp migrates to tar >=8.0.2."
+    },
+    {
+      "package": "css-what",
+      "path": "node_modules/css-what",
+      "advisories": [
+        "GHSA-2xp8-p559-r942",
+        "GHSA-4x64-245j-54h4",
+        "GHSA-9j36-46c5-8qff"
+      ],
+      "expiresOn": "2027-01-09",
+      "reason": "Unreachable in mobile and absent from desktop: css-what 6.2.2 is pulled in only through @maestrly/mobile -> react-native-svg 15.16.0 (also a peer dependency of react-native-marked 8.3.4) -> css-select 5.2.2 (^5.1.0). Inside react-native-svg, css-select and css-what are imported only by the react-native-svg/css sub-package (SvgCss/SvgCssUri/inlineStyles), which neither apps/mobile nor react-native-marked imports (they use only core SVG primitives and SvgXml/SvgFromXml from react-native-svg). All three advisories are fixed only in css-what 8.1.0, which is pure ESM and incompatible with css-select 5.2.2 (^6.1.0, CommonJS); css-select 6.x/7.x are also pure ESM, and the latest react-native-svg 15.16.2 still requires css-select ^5.1.0. Remove once react-native-svg migrates to a patched css-select/css-what."
+    },
+    {
+      "package": "protobufjs",
+      "path": "apps/desktop/runtime-assets/local-ml/node_modules/protobufjs",
+      "advisories": [
+        "GHSA-85hq-9rm8-3w8q",
+        "GHSA-vr58-973w-rrxh"
+      ],
+      "expiresOn": "2027-01-09",
+      "reason": "Unreachable in the Node.js local ML worker: protobufjs 7.6.5 is pulled in only through @xenova/transformers 2.17.2 -> onnxruntime-web 1.14.0 -> onnx-proto 4.0.4 (overridden via protobufjs ^7.2.6 in apps/desktop/runtime-assets/local-ml/package.json). apps/desktop/runtime-assets/local-ml/runtime.mjs runs strictly in Electron's Node.js utilityProcess, where @xenova/transformers selects onnxruntime-node 1.14.0 (which depends only on onnxruntime-common, not onnx-proto or protobufjs); onnxruntime-web's Node entrypoint (dist/ort-web.node.js) also never imports onnx-proto or protobufjs (used only by the unused browser WebGL lib/onnxjs backend). Upgrading protobufjs to 8.x changes the pinned deterministic runtime archives and requires rebuilding and re-hashing manifest.json on native mac-arm64, linux-x64, and win-x64 hosts. Remove when local-ml-runtime is rebuilt with protobufjs >=8.x."
     }
   ]
 }

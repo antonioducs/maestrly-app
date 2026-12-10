@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import { AUDIT_TARGETS } from '../../scripts/audit-dependencies.mjs'
 
 const root = path.resolve(import.meta.dirname, '../..')
 const workflows = path.join(root, '.github', 'workflows')
@@ -297,7 +298,17 @@ test('packages include synchronized project and runtime license notices', () => 
 
 test('dependency policy covers the packaged local ML closure', () => {
   const manifest = JSON.parse(read('package.json'))
-  assert.match(manifest.scripts['audit:dependencies'], /--prefix apps\/desktop\/runtime-assets\/local-ml/)
+  assert.equal(manifest.scripts['audit:dependencies'], 'node scripts/audit-dependencies.mjs')
+
+  const desktopManifest = JSON.parse(read('apps/desktop/package.json'))
+  assert.equal(desktopManifest.scripts['audit:dependencies'], 'node ../../scripts/audit-dependencies.mjs')
+
+  const localMlTarget = AUDIT_TARGETS.find((target) => target.prefix === 'apps/desktop/runtime-assets/local-ml/')
+  assert.deepEqual(localMlTarget, {
+    dir: path.join(root, 'apps', 'desktop', 'runtime-assets', 'local-ml'),
+    prefix: 'apps/desktop/runtime-assets/local-ml/',
+    args: ['--omit=dev'],
+  })
 
   const runtimeManifest = JSON.parse(read('apps/desktop/runtime-assets/local-ml/package.json'))
   assert.equal(runtimeManifest.overrides.sharp, '0.35.5')
