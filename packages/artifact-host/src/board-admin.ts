@@ -16,6 +16,7 @@ import {
   readBoardOptions,
 } from './schemas.js'
 import type { ArtifactStore } from './store/artifact-store.js'
+import type { OrganizationStore } from './store/organization-store.js'
 import type { SharingStore } from './store/sharing-store.js'
 import type { WhiteboardViewer } from './whiteboard-viewer.js'
 
@@ -32,6 +33,7 @@ export interface BoardAdmin {
 export function createBoardAdmin(deps: {
   store: ArtifactStore
   sharing: SharingStore
+  organization: OrganizationStore
   boards: BoardService
   clock: () => number
   viewer: WhiteboardViewer | null
@@ -40,7 +42,7 @@ export function createBoardAdmin(deps: {
   exclusive: <T>(fn: () => Promise<T>) => Promise<T>
   onChange?: (artifactId: string) => void
 }): BoardAdmin {
-  const { store, boards, clock } = deps
+  const { store, organization, boards, clock } = deps
 
   /** A whiteboard of this host, or why it is not one. */
   const whiteboard = (id: string) => {
@@ -59,6 +61,8 @@ export function createBoardAdmin(deps: {
           reason: 'no_whiteboards',
         })
       return deps.exclusive(async () => {
+        if (input.folderId != null && !organization.hasFolder(input.folderId))
+          throw new ArtifactHostError('not_found', 'Folder not found')
         const id = newArtifactId()
         const now = clock()
         store.createArtifact(
@@ -72,9 +76,13 @@ export function createBoardAdmin(deps: {
             workspaceId: input.origin.workspaceId,
             conversationId: input.origin.conversationId,
             conversationTitle: input.origin.conversationTitle,
+            folderId: input.folderId ?? null,
             createdAt: now,
           },
-          { entry: 'index.html', summary: '', createdBy: 'agent', createdAt: now, files: [] }
+          { entry: 'index.html', summary: '', createdBy: 'agent', createdAt: now, files: [] },
+          () => {
+            if (input.tags?.length) organization.attachTagsInTransaction(id, input.tags, now)
+          }
         )
         let drawn = { revision: 0, created: [] as string[] }
         try {

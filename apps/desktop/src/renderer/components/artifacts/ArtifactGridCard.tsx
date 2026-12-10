@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import {
   ArrowUpRight,
   Check,
+  Folder,
+  FolderInput,
   Link2,
   ListChecks,
   Loader2,
@@ -11,6 +13,7 @@ import {
   MoreHorizontal,
   PanelRight,
   Share2,
+  Tag,
   Trash2,
   Users,
 } from 'lucide-react'
@@ -28,6 +31,7 @@ import { useLocale } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { ArtifactThumbnail } from './ArtifactThumbnail'
 import type { Arrival } from './artifacts-view'
+import { TagPill } from './TagPill'
 
 /** Sheets behind a preview, one per earlier version up to three: how much history an artifact has, at a glance. */
 export function VersionStack({ versions }: { versions: number }) {
@@ -98,6 +102,8 @@ export function ArtifactOrigin({
 export function ArtifactGridCard({
   item,
   projectLabel,
+  folderPath,
+  canOrganize = false,
   showSize,
   arrival,
   entering,
@@ -110,11 +116,20 @@ export function ArtifactGridCard({
   onOpen,
   onShare,
   onDelete,
+  onMove,
+  onEditTags,
+  onClickTag,
+  onClickFolder,
+  onDragStart,
+  onDragEnd,
   onGoToConversation,
 }: {
   item: ArtifactListItem
   /** Shown above the title while the list spans several projects. */
   projectLabel: string | null
+  /** Shown during recursive search/filter to locate which folder holds this artifact. */
+  folderPath?: string | null
+  canOrganize?: boolean
   showSize: boolean
   arrival: Arrival | undefined
   entering: boolean
@@ -127,6 +142,12 @@ export function ArtifactGridCard({
   onOpen: () => void
   onShare: () => void
   onDelete: () => void
+  onMove?: () => void
+  onEditTags?: () => void
+  onClickTag?: (name: string) => void
+  onClickFolder?: () => void
+  onDragStart?: () => void
+  onDragEnd?: () => void
   onGoToConversation: () => void
 }) {
   const { t } = useTranslation('ui')
@@ -134,11 +155,24 @@ export function ArtifactGridCard({
   const conversation = item.bot || item.elsewhere ? null : item.conversation
   const shared = item.visibility !== 'private'
   const showCheckbox = selectionMode || checked
+  const shownTags = item.tags.slice(0, 3)
+  const extraTags = item.tags.length - shownTags.length
   return (
     <li
       data-testid="artifact-card"
       data-artifact-id={item.id}
       data-checked={checked ? 'true' : undefined}
+      draggable={canOrganize}
+      onDragStart={
+        canOrganize
+          ? (event) => {
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData('application/x-maestrly-artifacts', item.id)
+              onDragStart?.()
+            }
+          : undefined
+      }
+      onDragEnd={canOrganize ? () => onDragEnd?.() : undefined}
       className={cn(
         'artifact-card group relative flex flex-col rounded-[10px] pt-4',
         entering && 'artifact-enter',
@@ -299,6 +333,16 @@ export function ArtifactGridCard({
               <DropdownMenuItem onSelect={onSelect}>
                 <PanelRight /> {t('artifacts.menu.details')}
               </DropdownMenuItem>
+              {canOrganize && onMove && (
+                <DropdownMenuItem data-testid="artifact-menu-move" onSelect={onMove}>
+                  <FolderInput /> {t('artifacts.menu.move')}
+                </DropdownMenuItem>
+              )}
+              {canOrganize && onEditTags && (
+                <DropdownMenuItem data-testid="artifact-menu-tags" onSelect={onEditTags}>
+                  <Tag /> {t('artifacts.menu.tags')}
+                </DropdownMenuItem>
+              )}
               {onToggleCheck && (
                 <DropdownMenuItem data-testid="artifact-menu-select" onSelect={() => onToggleCheck(false)}>
                   <ListChecks /> {checked ? t('artifacts.menu.deselect') : t('artifacts.menu.select')}
@@ -360,6 +404,40 @@ export function ArtifactGridCard({
         <div className="mt-1.5">
           <ArtifactOrigin item={item} onGoToConversation={onGoToConversation} />
         </div>
+        {(folderPath || shownTags.length > 0) && (
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            {folderPath && (
+              <button
+                type="button"
+                data-testid="artifact-card-folder"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onClickFolder?.()
+                }}
+                title={folderPath}
+                className="relative z-[2] inline-flex max-w-[180px] items-center gap-1 rounded-full border border-border-strong bg-white/[0.04] px-1.5 py-0 text-[10.5px] leading-[18px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+              >
+                <Folder className="size-2.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{folderPath}</span>
+              </button>
+            )}
+            {shownTags.map((tag) => (
+              <TagPill
+                key={tag.id}
+                name={tag.name}
+                color={tag.color}
+                size="xs"
+                title={t('artifacts.tags.filterByTag', { name: tag.name })}
+                onClick={onClickTag ? () => onClickTag(tag.name) : undefined}
+              />
+            ))}
+            {extraTags > 0 && (
+              <span className="rounded-full border border-border-strong px-1.5 text-[10.5px] leading-[18px] text-muted-foreground">
+                +{extraTags}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </li>
   )

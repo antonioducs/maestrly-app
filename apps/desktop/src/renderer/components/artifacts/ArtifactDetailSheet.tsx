@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUpRight, Link2, Loader2, Lock, MessagesSquare, Send, Share2, Trash2, Users, X } from 'lucide-react'
+import {
+  ArrowUpRight,
+  Folder,
+  Link2,
+  Loader2,
+  Lock,
+  MessagesSquare,
+  Plus,
+  Send,
+  Share2,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react'
 import type {
   ArtifactAccessRequestView,
   ArtifactCommentView,
@@ -23,6 +36,7 @@ import { draftFromComments } from './comments-view'
 import { ArtifactThumbnail } from './ArtifactThumbnail'
 import { VersionStack } from './ArtifactGridCard'
 import { eventText, sharingSummary } from './sharing-view'
+import { TagPill } from './TagPill'
 
 const MAX_EVENTS_SHOWN = 6
 
@@ -33,11 +47,17 @@ const MAX_EVENTS_SHOWN = 6
 export function ArtifactDetailSheet({
   item,
   projectName,
+  folderPath,
+  canOrganize = false,
   isOpening,
   onOpen,
   onOpenBot,
   onGoToConversation,
   onShare,
+  onMove,
+  onUnfile,
+  onEditTags,
+  onRemoveTag,
   onDelete,
   onClose,
   onError,
@@ -45,11 +65,17 @@ export function ArtifactDetailSheet({
 }: {
   item: ArtifactListItem
   projectName: string
+  folderPath?: string | null
+  canOrganize?: boolean
   isOpening: (version?: number) => boolean
   onOpen: (version?: number) => void
   onOpenBot: (id: string) => void
   onGoToConversation: () => void
   onShare: () => void
+  onMove?: () => void
+  onUnfile?: () => void
+  onEditTags?: () => void
+  onRemoveTag?: (tagId: string) => void
   onDelete: () => void
   onClose: () => void
   onError: (message: string) => void
@@ -291,6 +317,63 @@ export function ArtifactDetailSheet({
                 busy={deciding}
                 onDecide={(request, approve, name) => void decide(request, approve, name)}
               />
+            </section>
+          )}
+          {canOrganize && (
+            <section className="mb-[18px] grid gap-2.5 rounded-lg border border-border-strong bg-black/[0.18] p-3" data-testid="artifact-detail-organization">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">{t('artifacts.detail.folder')}</span>
+                <div className="flex min-w-0 items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="artifact-detail-folder"
+                    onClick={onMove}
+                    className="inline-flex max-w-[230px] items-center gap-1.5 rounded-md border border-border-strong bg-black/25 px-2 py-1 text-xs text-foreground hover:border-primary/40"
+                    title={t('artifacts.folders.changeFolder')}
+                  >
+                    <Folder className="size-3 shrink-0 text-primary/80" aria-hidden="true" />
+                    <span className="truncate">{folderPath ?? t('artifacts.folders.noFolder')}</span>
+                  </button>
+                  {item.folderId && onUnfile && (
+                    <button
+                      type="button"
+                      data-testid="artifact-detail-unfile"
+                      aria-label={t('artifacts.folders.removeFromFolder')}
+                      title={t('artifacts.folders.removeFromFolder')}
+                      onClick={onUnfile}
+                      className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-white/10 hover:text-foreground"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <span className="pt-0.5 text-xs text-muted-foreground">{t('artifacts.detail.tags')}</span>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {item.tags.map((tag) => (
+                    <TagPill
+                      key={tag.id}
+                      name={tag.name}
+                      color={tag.color}
+                      size="sm"
+                      removeLabel={t('artifacts.tags.removeTag', { name: tag.name })}
+                      onRemove={onRemoveTag ? () => onRemoveTag(tag.id) : undefined}
+                    />
+                  ))}
+                  {onEditTags && (
+                    <button
+                      type="button"
+                      data-testid="artifact-detail-add-tag"
+                      onClick={onEditTags}
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong px-2 py-0.5 text-[11.5px] leading-4 text-muted-foreground hover:border-primary/50 hover:text-foreground"
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      {t('artifacts.tags.addTag')}
+                    </button>
+                  )}
+                </div>
+              </div>
             </section>
           )}
           <dl className="mb-[22px] grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 py-3 text-[12.5px] hairline-b hairline-t">

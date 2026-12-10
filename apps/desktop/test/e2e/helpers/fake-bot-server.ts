@@ -6,6 +6,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { ADMIN_METHODS, UPLOAD_METHODS, callAdmin, openArtifactHost, type ArtifactHost } from '@maestrly/artifact-host'
 import {
+  FLEET_ARTIFACTS_ORGANIZATION_FEATURE,
   FLEET_GATEWAY_ROUTES,
   fleetBotSchema,
   fleetArtifactSettingsSchema,
@@ -344,6 +345,7 @@ export class FakeGateway {
             ...(this.options.artifacts && this.options.gatewayViewer ? ['artifacts-gateway-viewer'] : []),
             ...(this.options.artifacts && this.options.transfer ? ['artifacts-transfer'] : []),
           ],
+          moreFeatures: [...(this.options.artifacts ? [FLEET_ARTIFACTS_ORGANIZATION_FEATURE] : [])],
         })
       case 'pair': {
         const { code, deviceName } = body as { code: string; deviceName: string }

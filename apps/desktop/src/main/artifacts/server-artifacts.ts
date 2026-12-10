@@ -1,6 +1,7 @@
 import {
   FLEET_ARTIFACTS_FEATURE,
   FLEET_ARTIFACTS_GATEWAY_VIEWER_FEATURE,
+  FLEET_ARTIFACTS_ORGANIZATION_FEATURE,
   FLEET_ARTIFACTS_TRANSFER_FEATURE,
   fleetArtifactHostSchema,
   type FleetArtifactHost,
@@ -76,6 +77,7 @@ export class ServerArtifacts {
       state: 'ready',
       canOpen: this.cached.status.state === 'running' && !!this.base(),
       canMove: this.has(FLEET_ARTIFACTS_TRANSFER_FEATURE),
+      canOrganize: this.has(FLEET_ARTIFACTS_ORGANIZATION_FEATURE),
       artifactCount: this.cached.status.artifactCount,
       storageBytes: this.cached.status.storageBytes,
       quotaBytes: this.cached.status.quotaBytes,
@@ -158,6 +160,7 @@ export class ServerArtifacts {
         return createFleetAdmin(fleet, validate)
       },
       ready: () => identity === this.currentIdentity() && this.status().state === 'ready' && !this.unavailable(),
+      supportsOrganization: () => this.has(FLEET_ARTIFACTS_ORGANIZATION_FEATURE),
       viewerBase: () => (identity === this.currentIdentity() ? this.base() : null),
       publicBase: () => (identity === this.currentIdentity() ? this.cached?.settings.publicAddress || null : null),
       linkExpiryDays: () => this.cached?.settings.linkExpiryDays ?? null,

@@ -42,6 +42,8 @@ function item(id: string, overrides: Partial<ArtifactListItem> = {}): ArtifactLi
     unseenEvents: 0,
     pendingRequests: 0,
     openComments: 0,
+    folderId: null,
+    tags: [],
     ...overrides,
   }
 }

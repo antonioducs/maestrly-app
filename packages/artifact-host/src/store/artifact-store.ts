@@ -35,6 +35,10 @@ export interface ArtifactRecord {
   pendingRequests: number
   /** Comment threads that are neither resolved nor deleted. */
   openComments: number
+  /** Folder containing this artifact, or null when at root (unfiled). */
+  folderId: string | null
+  /** IDs of tags attached to this artifact, ordered alphabetically by tag name. */
+  tagIds: string[]
 }
 
 export type NewArtifact = Pick<
@@ -48,7 +52,7 @@ export type NewArtifact = Pick<
   | 'conversationId'
   | 'conversationTitle'
   | 'createdAt'
-> & { kind?: ArtifactKind }
+> & { kind?: ArtifactKind; folderId?: string | null }
 
 export interface FileRecord {
   path: string
@@ -114,6 +118,12 @@ export interface ArtifactListFilter {
   ownerId?: string
   workspaceId?: string
   conversationId?: string
+  /** Filter by folder: a folder ID, or `null` for root (unfiled) artifacts only. */
+  folderId?: string | null
+  /** When `folderId` is a folder ID, also match artifacts inside its nested subfolders. */
+  includeSubfolders?: boolean
+  /** Match only artifacts carrying every listed tag ID (AND semantics). */
+  tagIds?: string[]
 }
 
 type Row = Record<string, unknown>
@@ -130,14 +140,14 @@ const ARTIFACT_COLUMNS = `a.*,
   (SELECT COUNT(*) FROM access_requests r WHERE r.artifact_id = a.id AND r.status = 'pending') AS pending_requests,
   (SELECT COUNT(*) FROM comments c WHERE c.artifact_id = a.id AND c.parent_id IS NULL AND c.status = 'open'
      AND c.deleted_at IS NULL) AS open_comments`
-const FILTER_COLUMNS: Record<keyof ArtifactListFilter, string> = {
+const FILTER_COLUMNS: Record<'ownerKind' | 'ownerId' | 'workspaceId' | 'conversationId', string> = {
   ownerKind: 'owner_kind',
   ownerId: 'owner_id',
   workspaceId: 'workspace_id',
   conversationId: 'conversation_id',
 }
 
-const toArtifact = (row: Row): ArtifactRecord => ({
+const toArtifact = (row: Row, tagIds: string[] = []): ArtifactRecord => ({
   id: row.id as string,
   kind: row.kind as ArtifactKind,
   title: row.title as string,
@@ -157,6 +167,8 @@ const toArtifact = (row: Row): ArtifactRecord => ({
   unseenEvents: row.unseen_events as number,
   pendingRequests: row.pending_requests as number,
   openComments: row.open_comments as number,
+  folderId: (row.folder_id as string | null) ?? null,
+  tagIds,
 })
 
 const toVersion = (row: Row): VersionRecord => ({
@@ -193,13 +205,17 @@ export const toSession = (row: Row): SessionRecord => ({
 export class ArtifactStore {
   constructor(readonly db: DatabaseSync) {}
 
-  createArtifact(artifact: NewArtifact, version: NewVersion): void {
+  createArtifact(artifact: NewArtifact, version: NewVersion, also: () => void = () => {}): void {
     transaction(this.db, () => {
+      if (artifact.folderId != null) {
+        const exists = this.db.prepare('SELECT 1 FROM folders WHERE id = ?').get(artifact.folderId)
+        if (!exists) throw new ArtifactHostError('not_found', 'Folder not found')
+      }
       this.db
         .prepare(
           `INSERT INTO artifacts (id, kind, title, description, owner_kind, owner_id, workspace_id, conversation_id,
-             conversation_title, current_version, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+             conversation_title, folder_id, current_version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
         )
         .run(
           artifact.id,
@@ -211,10 +227,12 @@ export class ArtifactStore {
           artifact.workspaceId,
           artifact.conversationId,
           artifact.conversationTitle,
+          artifact.folderId ?? null,
           artifact.createdAt,
           artifact.createdAt
         )
       this.insertVersion(artifact.id, 1, version)
+      also()
     })
   }
 
@@ -310,9 +328,32 @@ export class ArtifactStore {
     for (const file of version.files) insertFile.run(id, number, file.path, file.sha256, file.bytes, file.contentType)
   }
 
+  private loadTagMap(artifactIds: readonly string[]): Map<string, string[]> {
+    const map = new Map<string, string[]>()
+    if (artifactIds.length === 0) return map
+    const placeholders = Array.from({ length: artifactIds.length }, () => '?').join(', ')
+    const rows = this.db
+      .prepare(
+        `SELECT at.artifact_id, at.tag_id
+         FROM artifact_tags at
+         JOIN tags t ON t.id = at.tag_id
+         WHERE at.artifact_id IN (${placeholders})
+         ORDER BY LOWER(t.name), t.id`
+      )
+      .all(...artifactIds) as Row[]
+    for (const row of rows) {
+      const artifactId = row.artifact_id as string
+      const list = map.get(artifactId) ?? []
+      list.push(row.tag_id as string)
+      map.set(artifactId, list)
+    }
+    return map
+  }
+
   getArtifact(id: string): ArtifactRecord | null {
     const row = this.db.prepare(`SELECT ${ARTIFACT_COLUMNS} FROM artifacts a WHERE a.id = ?`).get(id) as Row | undefined
-    return row ? toArtifact(row) : null
+    if (!row) return null
+    return toArtifact(row, this.loadTagMap([id]).get(id) ?? [])
   }
 
   countArtifacts(): number {
@@ -322,18 +363,46 @@ export class ArtifactStore {
   listArtifacts(filter: ArtifactListFilter = {}): ArtifactRecord[] {
     const clauses: string[] = []
     const params: SQLInputValue[] = []
-    for (const key of Object.keys(FILTER_COLUMNS) as (keyof ArtifactListFilter)[]) {
+    for (const key of Object.keys(FILTER_COLUMNS) as (keyof typeof FILTER_COLUMNS)[]) {
       const value = filter[key]
       if (value === undefined) continue
       clauses.push(`a.${FILTER_COLUMNS[key]} = ?`)
       params.push(value)
     }
+    if (filter.folderId === null) {
+      clauses.push('a.folder_id IS NULL')
+    } else if (filter.folderId !== undefined) {
+      if (filter.includeSubfolders) {
+        clauses.push(
+          `a.folder_id IN (
+             WITH RECURSIVE subtree(id) AS (
+               SELECT id FROM folders WHERE id = ?
+               UNION ALL
+               SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+             )
+             SELECT id FROM subtree
+           )`
+        )
+        params.push(filter.folderId)
+      } else {
+        clauses.push('a.folder_id = ?')
+        params.push(filter.folderId)
+      }
+    }
+    const uniqueTagIds = filter.tagIds ? [...new Set(filter.tagIds)] : []
+    if (uniqueTagIds.length > 0) {
+      const placeholders = Array.from({ length: uniqueTagIds.length }, () => '?').join(', ')
+      clauses.push(
+        `(SELECT COUNT(DISTINCT at.tag_id) FROM artifact_tags at WHERE at.artifact_id = a.id AND at.tag_id IN (${placeholders})) = ?`
+      )
+      params.push(...uniqueTagIds, uniqueTagIds.length)
+    }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
-    return (
-      this.db
-        .prepare(`SELECT ${ARTIFACT_COLUMNS} FROM artifacts a ${where} ORDER BY a.updated_at DESC, a.id`)
-        .all(...params) as Row[]
-    ).map(toArtifact)
+    const rows = this.db
+      .prepare(`SELECT ${ARTIFACT_COLUMNS} FROM artifacts a ${where} ORDER BY a.updated_at DESC, a.id`)
+      .all(...params) as Row[]
+    const tagMap = this.loadTagMap(rows.map((row) => row.id as string))
+    return rows.map((row) => toArtifact(row, tagMap.get(row.id as string) ?? []))
   }
 
   listVersions(id: string): VersionRecord[] {

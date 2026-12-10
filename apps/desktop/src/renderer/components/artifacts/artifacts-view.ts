@@ -1,5 +1,11 @@
 /** What the Artifacts center shows, derived from the list and the bot server's state. No React, so it is tested directly. */
-import type { ArtifactListItem, ArtifactServerStatus, LegacyArtifactView } from '../../../shared/artifacts'
+import type {
+  ArtifactFolderView,
+  ArtifactListItem,
+  ArtifactServerStatus,
+  LegacyArtifactView,
+} from '../../../shared/artifacts'
+import { folderDescendantIds, isBrowsingMode } from './artifacts-organization-view'
 
 /** Who published an artifact, when it was not this computer's own agents: a bot, or another paired computer. */
 export function artifactSource(item: ArtifactListItem): 'bot' | 'elsewhere' | 'own' {
@@ -73,9 +79,29 @@ export function visibleArtifacts(
     newsOnly?: boolean
     /** Stays listed under `newsOnly` after its activity is seen, so the open artifact does not vanish under its sheet. */
     keep?: string | null
+    /** Active folder in Drive-style navigation (null = root); omitted keeps flat listing. */
+    currentFolderId?: string | null
+    /** Available folders, used for recursive search/filter inside `currentFolderId`. */
+    folders?: readonly ArtifactFolderView[]
+    /** Active tag filters (case-insensitive tag names, AND semantics). */
+    selectedTags?: readonly string[]
   }
 ): ArtifactListItem[] {
   const needle = options.query.trim().toLocaleLowerCase(options.locale)
+  const selectedTags = (options.selectedTags ?? []).map((tag) => tag.toLowerCase())
+  const folderAware = options.currentFolderId !== undefined
+  const browsing =
+    folderAware &&
+    isBrowsingMode({
+      query: options.query,
+      selectedTags,
+      project: options.project,
+      newsOnly: options.newsOnly,
+    })
+  const scopeFolders =
+    folderAware && !browsing && options.currentFolderId
+      ? folderDescendantIds(options.folders ?? [], options.currentFolderId)
+      : null
   const compare: Record<ArtifactSort, (a: ArtifactListItem, b: ArtifactListItem) => number> = {
     updated: (a, b) => b.updatedAt - a.updatedAt,
     created: (a, b) => b.createdAt - a.createdAt,
@@ -83,17 +109,48 @@ export function visibleArtifacts(
     size: (a, b) => b.storageBytes - a.storageBytes,
   }
   return items
-    .filter(
-      (item) =>
-        matchesProject(item, options.project) &&
-        (!options.newsOnly || hasNews(item) || item.id === options.keep) &&
-        (!needle || `${item.title}\n${item.description}`.toLocaleLowerCase(options.locale).includes(needle))
-    )
+    .filter((item) => {
+      if (folderAware) {
+        if (browsing) {
+          if (item.folderId !== (options.currentFolderId ?? null)) return false
+        } else if (scopeFolders && (!item.folderId || !scopeFolders.has(item.folderId))) {
+          return false
+        }
+      }
+      if (!matchesProject(item, options.project)) return false
+      if (options.newsOnly && !hasNews(item) && item.id !== options.keep) return false
+      if (selectedTags.length > 0) {
+        const itemTags = new Set(item.tags.map((tag) => tag.name.toLowerCase()))
+        if (selectedTags.some((wanted) => !itemTags.has(wanted))) return false
+      }
+      if (needle) {
+        const haystack = [item.title, item.description, ...item.tags.map((tag) => tag.name)]
+          .join('\n')
+          .toLocaleLowerCase(options.locale)
+        if (!haystack.includes(needle)) return false
+      }
+      return true
+    })
     .sort((a, b) => compare[options.sort](a, b) || b.updatedAt - a.updatedAt)
 }
 
-export function showToolbar(count: number, query: string, project: ProjectFilter, newsOnly = false): boolean {
-  return count >= TOOLBAR_MIN_ARTIFACTS || query.trim() !== '' || project !== ALL_PROJECTS || newsOnly
+export function showToolbar(
+  count: number,
+  query: string,
+  project: ProjectFilter,
+  newsOnly = false,
+  org?: { foldersCount?: number; tagsCount?: number; selectedTagsCount?: number; currentFolderId?: string | null }
+): boolean {
+  return (
+    count >= TOOLBAR_MIN_ARTIFACTS ||
+    query.trim() !== '' ||
+    project !== ALL_PROJECTS ||
+    newsOnly ||
+    (org?.foldersCount ?? 0) > 0 ||
+    (org?.tagsCount ?? 0) > 0 ||
+    (org?.selectedTagsCount ?? 0) > 0 ||
+    Boolean(org?.currentFolderId)
+  )
 }
 
 export function nearQuota(server: ArtifactServerStatus | null): boolean {
@@ -108,6 +165,7 @@ export type CenterBody =
   | { kind: 'loading' }
   | { kind: 'unavailable'; reason: UnavailableReason }
   | { kind: 'empty' }
+  | { kind: 'empty-folder' }
   | { kind: 'no-match' }
   | { kind: 'grid' }
 
@@ -128,13 +186,21 @@ export function centerBody(input: {
   listed: boolean
   total: number
   visible: number
+  visibleFolders?: number
+  inFolder?: boolean
+  filtering?: boolean
 }): CenterBody {
   if (input.loading) return { kind: 'loading' }
   const reason = serverUnavailableReason(input.server)
   if (reason) return { kind: 'unavailable', reason }
   if (!input.listed) return { kind: 'unavailable', reason: 'unreachable' }
-  if (input.total === 0) return { kind: 'empty' }
-  return input.visible === 0 ? { kind: 'no-match' } : { kind: 'grid' }
+  const foldersCount = input.visibleFolders ?? 0
+  if (input.total === 0 && foldersCount === 0 && !input.inFolder) return { kind: 'empty' }
+  if (input.visible === 0 && foldersCount === 0) {
+    if (input.inFolder && !input.filtering) return { kind: 'empty-folder' }
+    return { kind: 'no-match' }
+  }
+  return { kind: 'grid' }
 }
 
 /** What the offer to move this computer's artifacts can do with the bot server as it is. */

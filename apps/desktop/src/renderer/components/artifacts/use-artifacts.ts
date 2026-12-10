@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
+  ArtifactFolderView,
   ArtifactListItem,
   ArtifactServerStatus,
+  ArtifactTagView,
   LegacyArtifactView,
   LegacyMoveState,
 } from '../../../shared/artifacts'
 
 const CHANGED_COALESCE_MS = 60
 
-/** Artifacts on the bot server and the server's state, kept current by the main process's change events. */
+/** Artifacts, folders, and tags on the bot server, kept current by the main process's change events. */
 export function useArtifacts() {
   const [items, setItems] = useState<ArtifactListItem[]>([])
+  const [folders, setFolders] = useState<ArtifactFolderView[]>([])
+  const [tags, setTags] = useState<ArtifactTagView[]>([])
   const [serverStatus, setServerStatus] = useState<ArtifactServerStatus | null>(null)
   const [loading, setLoading] = useState(true)
   // Whether the last list came from the server: without it, an empty list says nothing about what is stored.
@@ -25,16 +29,33 @@ export function useArtifacts() {
     const server = await window.api.artifacts.serverStatus().catch(() => null)
     if (!mounted.current) return
     try {
-      const next = server?.state === 'ready' ? await window.api.artifacts.list() : []
-      if (!mounted.current) return
-      setServerStatus(server)
-      setItems(next)
-      setListed(server?.state === 'ready')
-      setError(null)
+      if (server?.state === 'ready') {
+        const [nextItems, org] = await Promise.all([
+          window.api.artifacts.list(),
+          window.api.artifacts.organization().catch(() => ({ folders: [], tags: [] })),
+        ])
+        if (!mounted.current) return
+        setServerStatus(server)
+        setItems(nextItems)
+        setFolders(org.folders)
+        setTags(org.tags)
+        setListed(true)
+        setError(null)
+      } else {
+        if (!mounted.current) return
+        setServerStatus(server)
+        setItems([])
+        setFolders([])
+        setTags([])
+        setListed(false)
+        setError(null)
+      }
     } catch (reason) {
       if (!mounted.current) return
       setServerStatus(server)
       setItems([])
+      setFolders([])
+      setTags([])
       setListed(false)
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -98,7 +119,10 @@ export function useArtifacts() {
     }
   }, [refresh, scheduleRefresh])
 
-  return { items, serverStatus, loading, listed, error, refresh }
+  const canOrganize =
+    serverStatus?.state === 'ready' && (serverStatus.canOrganize === true || folders.length > 0 || tags.length > 0)
+
+  return { items, folders, tags, canOrganize, serverStatus, loading, listed, error, refresh }
 }
 
 const IDLE: LegacyMoveState = { phase: 'idle', items: [], moved: [], current: null, stopping: false, error: null }

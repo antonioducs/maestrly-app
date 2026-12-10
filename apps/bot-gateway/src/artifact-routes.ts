@@ -14,6 +14,19 @@ import { GatewayError } from './errors.js'
 export const DEVICE_ADMIN_METHODS = ADMIN_METHODS.filter(
   (method) => method !== 'snapshot' && !(UPLOAD_METHODS as readonly string[]).includes(method)
 )
+export const ORGANIZATION_ADMIN_METHODS = [
+  'listFolders',
+  'createFolder',
+  'renameFolder',
+  'moveFolder',
+  'deleteFolder',
+  'listTags',
+  'createTag',
+  'updateTag',
+  'deleteTag',
+  'setArtifactFolder',
+  'setArtifactTags',
+] as const satisfies readonly AdminMethod[]
 export const AGENT_ADMIN_METHODS = [
   'get',
   'list',
@@ -26,6 +39,7 @@ export const AGENT_ADMIN_METHODS = [
   'createBoard',
   'readBoard',
   'applyBoard',
+  ...ORGANIZATION_ADMIN_METHODS,
 ] as const satisfies readonly AdminMethod[]
 export const AGENT_UPLOAD_METHODS = ['create', 'update'] as const satisfies readonly AdminMethod[]
 const invalid = () => new ArtifactHostError('invalid_input', 'Invalid artifact arguments')
@@ -65,9 +79,13 @@ async function agentArgs(
       {
         ...(filter.conversationId !== undefined ? { conversationId: filter.conversationId } : {}),
         ...(filter.workspaceId !== undefined ? { workspaceId: filter.workspaceId } : {}),
+        ...(filter.folderId !== undefined ? { folderId: filter.folderId } : {}),
+        ...(filter.includeSubfolders !== undefined ? { includeSubfolders: filter.includeSubfolders } : {}),
+        ...(filter.tagIds !== undefined ? { tagIds: filter.tagIds } : {}),
       },
     ]
   }
+  if ((ORGANIZATION_ADMIN_METHODS as readonly string[]).includes(method)) return args
   const id = method === 'update' || method === 'applyBoard' ? object(args[0]).id : args[0]
   if (typeof id !== 'string') throw invalid()
   const artifact = await admin.get(id)

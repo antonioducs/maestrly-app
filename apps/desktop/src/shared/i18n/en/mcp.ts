@@ -32,6 +32,10 @@ export default {
         directory:
           "folder to publish, relative to this conversation's files (for example dist); hidden files and node_modules are skipped",
         entry: 'HTML file opened first (default index.html)',
+        folderId: 'existing folder id on the server to place this artifact in (mutually exclusive with folderPath)',
+        folderPath:
+          'slash-separated folder path such as "Clients/Acme"; reuses existing folders and creates any missing segments',
+        tags: 'tag names to attach to this artifact; existing tags are reused case-insensitively and missing ones are created automatically',
       },
     },
     artifact_update: {
@@ -62,13 +66,60 @@ export default {
     artifact_list: {
       title: 'List artifacts',
       description:
-        'Lists artifacts on the server (pages and whiteboards), or narrows to this project with scope=project or this conversation with scope=conversation.',
-      params: { scope: 'all (default), project, or conversation' },
+        'Lists artifacts on the server (pages and whiteboards) together with existing folders and colored tags. Filter by scope (all, project, conversation), folder (folderId, folderPath, or unfiled), and tags (AND match).',
+      params: {
+        scope: 'all (default), project, or conversation',
+        folderId: 'return artifacts inside this folder id (mutually exclusive with folderPath and unfiled)',
+        folderPath: 'return artifacts inside this slash-separated folder path such as "Clients/Acme"',
+        unfiled: 'when true, return only root artifacts that are not in any folder',
+        recursive: 'when filtering by folderId or folderPath, include nested subfolders (default true)',
+        tags: 'return only artifacts that have all of these tag names (case-insensitive AND match)',
+      },
     },
     artifact_open: {
       title: 'Open artifact',
       description: "Opens an artifact for the user in this conversation's browser drawer.",
       params: { id: 'artifact id', version: 'version to show (default: current)' },
+    },
+    artifact_organize: {
+      title: 'Organize artifacts',
+      description:
+        'Moves one or more artifacts (pages or whiteboards) into a folder (or back to root) and/or sets, adds, or removes tags without creating a new version.',
+      params: {
+        id: 'single artifact id to organize (use id or ids)',
+        ids: 'list of artifact ids to organize in one call (up to 100)',
+        folderId: 'target folder id, or empty string "" to move to root (mutually exclusive with folderPath)',
+        folderPath:
+          'target slash-separated folder path such as "Clients/Acme" (creates missing folders), or empty string "" to move to root',
+        setTags: 'replace all tags on the artifact(s) with this list of tag names (mutually exclusive with addTags/removeTags)',
+        addTags: 'tag names to add (reuses existing tags case-insensitively and auto-creates missing ones)',
+        removeTags: 'tag names to remove from the artifact(s)',
+      },
+    },
+    artifact_folder_manage: {
+      title: 'Manage artifact folders',
+      description:
+        'Creates, renames, moves, or deletes nested artifact folders. Deleting a folder removes it and any nested subfolders while safely moving all contained artifacts up to the parent folder (or root) — artifacts are never deleted.',
+      params: {
+        action: 'operation to perform: create, rename, move, or delete',
+        id: 'target folder id (for rename, move, or delete)',
+        name: 'folder name without "/" (for create or rename)',
+        path: 'slash-separated folder path such as "Clients/Acme": creates missing segments for create, or identifies the target folder for rename/move/delete',
+        parentId: 'parent folder id (for create or move), or empty string "" for root',
+        parentPath: 'parent folder path such as "Clients" (for create or move), or empty string "" for root',
+      },
+    },
+    artifact_tag_manage: {
+      title: 'Manage artifact tags',
+      description:
+        'Creates, renames/recolors, or deletes artifact tags globally across the server. Palette colors: slate, blue, emerald, amber, rose, violet, cyan, orange.',
+      params: {
+        action: 'operation to perform: create, update, or delete',
+        id: 'target tag id (for update or delete; alternatively identify by name)',
+        name: 'tag name (for create, or to look up an existing tag for update/delete)',
+        newName: 'new tag name (for update)',
+        color: 'palette color: slate, blue, emerald, amber, rose, violet, cyan, or orange',
+      },
     },
     artifact_comments: {
       title: 'Read artifact comments',
@@ -115,6 +166,10 @@ export default {
         title: 'title of the whiteboard',
         description: 'short description',
         ops: 'Ops, applied in order: card {id, text, shape?: rectangle|ellipse|diamond, color?, at?, in?, width?, suggested?}; text {id, text, size?: s|m|l|xl, at?, in?}; section {id, title, at?, width?, height?}; connect {from, to, id?, label?, dashed?, head?, suggested?}; update {id, text?, title?, color?, shape?, suggested?}; move {id, to?, in?: section id or null}; delete {id, keepContents?}; layout {as: grid|row|column|flow, in?, ids?, gap?}. `at` is {x, y} or {near: id, side?: right|below|left|above, gap?}; without it the board places the element. Colors: none, yellow, green, blue, red, violet, orange, gray. You choose the ids (letters, digits, - and _), and refer to them in later ops.',
+        folderId: 'existing folder id on the server to place this whiteboard in (mutually exclusive with folderPath)',
+        folderPath:
+          'slash-separated folder path such as "Clients/Acme"; reuses existing folders and creates any missing segments',
+        tags: 'tag names to attach to this whiteboard; existing tags are reused case-insensitively and missing ones are created automatically',
       },
     },
     whiteboard_read: {
@@ -800,7 +855,7 @@ export default {
       quota_exceeded:
         'The artifact storage limit was reached. The user can raise it in Settings → Artifacts or delete artifacts.',
       port_in_use: 'The artifact host could not start: port {{port}} is in use.',
-      already_exists: 'An artifact with this ID already exists.',
+      already_exists: '{{message}}',
       storage: 'The artifact storage failed: {{message}}',
       host_unavailable: 'The artifact host is unavailable. Check Settings → Artifacts.',
       limit_reached: '{{message}}.',

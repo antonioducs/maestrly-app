@@ -201,13 +201,12 @@ describe('host schema', () => {
     db.close()
   })
 
-  it('migrates a version 4 database to schema 5, preserving existing comments and adding suggestion_json', () => {
+  it('migrates a version 4 database, preserving existing comments and adding suggestion_json', () => {
     const file = fileIn()
     const old = new DatabaseSync(file)
     old.exec(V4)
     old.close()
     const db = openDatabase(file)
-    expect(meta(db, 'schema_version')).toBe('5')
     expect(meta(db, 'schema_version')).toBe(String(SCHEMA_VERSION))
 
     const existing = db

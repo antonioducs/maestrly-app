@@ -554,3 +554,128 @@ test('a bot creates whiteboards under its own name and reads or edits whiteboard
   ).json()
   expect(missing).toMatchObject({ ok: false, error: { code: 'not_found' } })
 })
+
+test('meta advertises artifacts-organization in moreFeatures, and devices, enabled bots, and workspaces organize folders and tags', async () => {
+  const { fleetGatewayEventSchema, FLEET_META_FEATURES_LEGACY_MAX } = await import('@maestrly/bot-fleet-protocol')
+  const h = await harness()
+  await h.artifacts.update({ enabled: true })
+
+  const meta = await (await h.request('GET', '/v1/meta')).json()
+  expect(meta.features.length).toBeLessThanOrEqual(FLEET_META_FEATURES_LEGACY_MAX)
+  expect(meta.features).not.toContain('artifacts-organization')
+  expect(meta.moreFeatures).toContain('artifacts-organization')
+
+  // Disabled bot is rejected with bot_off.
+  expect(
+    await (await h.request('POST', '/internal/v1/artifacts/admin', call('listFolders', []), true)).json()
+  ).toMatchObject({ ok: false, error: { code: 'host_unavailable', details: { reason: 'bot_off' } } })
+
+  await h.lifecycle.patch(h.bot.id, { publishArtifacts: true })
+
+  // Bot creates nested folders, tags, and an artifact already filed & tagged.
+  const f1 = await (
+    await h.request('POST', '/internal/v1/artifacts/admin', call('createFolder', [{ name: 'Clients' }]), true)
+  ).json()
+  expect(f1).toMatchObject({ ok: true, value: { name: 'Clients', path: 'Clients' } })
+
+  const f2 = await (
+    await h.request(
+      'POST',
+      '/internal/v1/artifacts/admin',
+      call('createFolder', [{ name: 'Acme', parentId: f1.value.id }]),
+      true
+    )
+  ).json()
+  expect(f2).toMatchObject({ ok: true, value: { path: 'Clients/Acme' } })
+
+  const tag = await (
+    await h.request('POST', '/internal/v1/artifacts/admin', call('createTag', [{ name: 'dashboard', color: 'blue' }]), true)
+  ).json()
+  expect(tag).toMatchObject({ ok: true, value: { name: 'dashboard', color: 'blue' } })
+
+  const art = await (
+    await h.request(
+      'POST',
+      '/internal/v1/artifacts/upload',
+      call('create', [bundle({ folderId: f2.value.id, tags: ['dashboard', 'q4'] })]),
+      true
+    )
+  ).json()
+  expect(art).toMatchObject({ ok: true, value: { folderId: f2.value.id } })
+  expect(art.value.tagIds).toHaveLength(2)
+
+  // Filtered list forwards folderId, includeSubfolders, tagIds.
+  const listed = await (
+    await h.request(
+      'POST',
+      '/internal/v1/artifacts/admin',
+      call('list', [{ folderId: f1.value.id, includeSubfolders: true, tagIds: [tag.value.id] }]),
+      true
+    )
+  ).json()
+  expect(listed.ok).toBe(true)
+  expect(listed.value.map((a: { id: string }) => a.id)).toEqual([art.value.id])
+
+  // Workspaces environment caller can rename/move/delete folders and manage tags.
+  const ctx = { artifacts: h.artifacts, store: h.store } as GatewayContext
+  const envCaller = { environmentId: 'env-ws-1' }
+  const renamed = (await artifactRoute(
+    ctx,
+    'artifactBotAdmin',
+    call('renameFolder', [f2.value.id, 'Acme Corp']),
+    envCaller
+  )) as { ok: boolean; value: { path: string } }
+  expect(renamed).toMatchObject({ ok: true, value: { path: 'Clients/Acme Corp' } })
+
+  const retagged = (await artifactRoute(
+    ctx,
+    'artifactBotAdmin',
+    call('setArtifactTags', [[art.value.id], { add: ['approved'], by: 'name' }]),
+    envCaller
+  )) as { ok: boolean; value: { updated: string[] } }
+  expect(retagged).toMatchObject({ ok: true, value: { updated: [art.value.id] } })
+
+  const updatedTag = (await artifactRoute(
+    ctx,
+    'artifactBotAdmin',
+    call('updateTag', [tag.value.id, { color: 'emerald' }]),
+    envCaller
+  )) as { ok: boolean; value: { color: string } }
+  expect(updatedTag).toMatchObject({ ok: true, value: { color: 'emerald' } })
+
+  // Deleting folder keeps artifact safely at root.
+  const delFolder = (await artifactRoute(
+    ctx,
+    'artifactBotAdmin',
+    call('deleteFolder', [f1.value.id]),
+    envCaller
+  )) as { ok: boolean; value: { deleted: boolean; movedArtifacts: number; deletedFolders: number } }
+  expect(delFolder).toEqual({ ok: true, value: { deleted: true, movedArtifacts: 1, deletedFolders: 2 } })
+  expect((await h.artifacts.admin()!.get(art.value.id))?.folderId).toBeNull()
+
+  // Paired device also has full access to organization methods.
+  const devTag = await (
+    await h.request('POST', '/v1/artifacts/admin', call('deleteTag', [tag.value.id]))
+  ).json()
+  expect(devTag).toEqual({ ok: true, value: true })
+
+  // Every emitted SSE event conforms to the closed fleetGatewayEventSchema.
+  const changedEvents = h.events.filter((e) => e.type === 'artifact.changed')
+  expect(changedEvents.length).toBeGreaterThanOrEqual(6)
+  for (const event of changedEvents) expect(fleetGatewayEventSchema.safeParse(event).success).toBe(true)
+
+  // Agents still cannot delete artifacts or modify sharing.
+  expect(
+    await (await h.request('POST', '/internal/v1/artifacts/admin', call('delete', [art.value.id]), true)).json()
+  ).toMatchObject({ ok: false, error: { code: 'invalid_input' } })
+  expect(
+    await (
+      await h.request(
+        'POST',
+        '/internal/v1/artifacts/admin',
+        call('setSharing', [art.value.id, { visibility: 'link' }]),
+        true
+      )
+    ).json()
+  ).toMatchObject({ ok: false, error: { code: 'invalid_input' } })
+})

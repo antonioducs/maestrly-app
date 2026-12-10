@@ -91,6 +91,11 @@ export const FLEET_ARTIFACTS_GATEWAY_VIEWER_FEATURE = 'artifacts-gateway-viewer'
 export const FLEET_ARTIFACTS_TRANSFER_FEATURE = 'artifacts-transfer'
 /** The artifact viewer and comment store support Design mode v2 manifests, token edits and token suggestions. */
 export const FLEET_ARTIFACTS_DESIGN_FEATURE = 'artifacts-design'
+/**
+ * Gateway feature (`moreFeatures` of `/v1/meta` only — never in legacy `features`, which is capped at
+ * `FLEET_META_FEATURES_LEGACY_MAX`): nested folders and colored tags for artifacts.
+ */
+export const FLEET_ARTIFACTS_ORGANIZATION_FEATURE = 'artifacts-organization'
 /** JSON body limit for artifact uploads, including base64 encoding. */
 export const FLEET_ARTIFACT_BODY_MAX = 72 * 1024 * 1024
 

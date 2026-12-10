@@ -42,6 +42,17 @@ export const ADMIN_METHODS = [
   'createBoard',
   'readBoard',
   'applyBoard',
+  'listFolders',
+  'createFolder',
+  'renameFolder',
+  'moveFolder',
+  'deleteFolder',
+  'listTags',
+  'createTag',
+  'updateTag',
+  'deleteTag',
+  'setArtifactFolder',
+  'setArtifactTags',
 ] as const satisfies readonly (keyof ArtifactAdmin)[]
 
 export type AdminMethod = (typeof ADMIN_METHODS)[number]

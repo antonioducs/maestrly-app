@@ -5,15 +5,23 @@ import { ipcRenderer } from 'electron'
 import type {
   ArtifactActivity,
   ArtifactCommentView,
+  ArtifactDeleteFolderResult,
   ArtifactDetailView,
   ArtifactEventView,
+  ArtifactFolderView,
   ArtifactListItem,
+  ArtifactOrganizationView,
+  ArtifactOrganizeResult,
   ArtifactRemoveManyResult,
   ArtifactRemoveResult,
   ArtifactResponsesExportResult,
   ArtifactResponseView,
+  ArtifactSetTagsChange,
+  ArtifactSetTagsResult,
   ArtifactSharingPatch,
   ArtifactSharingView,
+  ArtifactTagColor,
+  ArtifactTagView,
   ArtifactThumbnailView,
   LegacyArtifactView,
   LegacyMoveState,
@@ -79,6 +87,30 @@ export const artifactsApi = {
     /** Asks where to save, then writes every response of the artifact as CSV or JSON. */
     exportResponses: (id: string, format: 'csv' | 'json'): Promise<ArtifactResponsesExportResult> =>
       ipcRenderer.invoke('artifacts:responses-export', id, format),
+    organization: (): Promise<ArtifactOrganizationView> => ipcRenderer.invoke('artifacts:organization'),
+    createFolder: (input: {
+      name: string
+      parentId?: string | null
+      serverId?: FleetServerId
+    }): Promise<ArtifactFolderView> => ipcRenderer.invoke('artifacts:folder-create', input),
+    renameFolder: (id: string, name: string): Promise<ArtifactFolderView> =>
+      ipcRenderer.invoke('artifacts:folder-rename', id, name),
+    moveFolder: (id: string, parentId: string | null): Promise<ArtifactFolderView> =>
+      ipcRenderer.invoke('artifacts:folder-move', id, parentId),
+    deleteFolder: (id: string): Promise<ArtifactDeleteFolderResult> =>
+      ipcRenderer.invoke('artifacts:folder-delete', id),
+    createTag: (input: {
+      name: string
+      color?: ArtifactTagColor
+      serverId?: FleetServerId
+    }): Promise<ArtifactTagView> => ipcRenderer.invoke('artifacts:tag-create', input),
+    updateTag: (id: string, patch: { name?: string; color?: ArtifactTagColor }): Promise<ArtifactTagView> =>
+      ipcRenderer.invoke('artifacts:tag-update', id, patch),
+    deleteTag: (id: string): Promise<boolean> => ipcRenderer.invoke('artifacts:tag-delete', id),
+    setFolder: (ids: string[], folderId: string | null): Promise<ArtifactOrganizeResult> =>
+      ipcRenderer.invoke('artifacts:set-folder', ids, folderId),
+    setTags: (ids: string[], change: ArtifactSetTagsChange): Promise<ArtifactSetTagsResult> =>
+      ipcRenderer.invoke('artifacts:set-tags', ids, change),
     onChanged: (cb: () => void): (() => void) => {
       const listener = () => cb()
       ipcRenderer.on('artifacts:changed', listener)

@@ -61,6 +61,13 @@ export const MAX_MANIFEST_BYTES = 64 * 1024
 export const MAX_TOKENS_FILE_BYTES = 256 * 1024
 export const MAX_DESIGN_CACHE_ENTRIES = 64
 export const MAX_SUGGESTION_CHANGES = 200
+export const MAX_FOLDER_NAME_CHARS = 80
+export const MAX_FOLDER_DEPTH = 10
+export const MAX_FOLDERS = 500
+export const MAX_TAG_NAME_CHARS = 40
+export const MAX_TAGS = 200
+export const MAX_TAGS_PER_ARTIFACT = 20
+export const MAX_ORGANIZE_BATCH = 1000
 export {
   DESIGN_MANIFEST_PATH,
   DESIGN_SCHEMA,

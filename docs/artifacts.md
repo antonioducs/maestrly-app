@@ -18,11 +18,14 @@ edit and send. The agent uses these tools:
 
 | Tool | What it does |
 | --- | --- |
-| `artifact_create` | Publishes a page, from files passed inline (up to 5 MiB) or from a folder in the conversation's files, such as a build output. The entry file defaults to `index.html`. |
+| `artifact_create` | Publishes a page, from files passed inline (up to 5 MiB) or from a folder in the conversation's files, such as a build output. The entry file defaults to `index.html`. Optionally places the page into a folder (`folderId` or `folderPath`) and attaches `tags`. |
 | `artifact_update` | Creates a new version from exact text edits, added, replaced, or removed files, or a folder. The agent passes the version it read; if a newer version exists, the update fails instead of overwriting it. |
-| `artifact_get` | Reads an artifact's versions and files, or the text of one file. |
-| `artifact_list` | Lists the server's artifacts (pages and whiteboards), or narrows to the project or conversation. |
+| `artifact_get` | Reads an artifact's versions, folder, tags, and files, or the text of one file. |
+| `artifact_list` | Lists the server's artifacts (pages and whiteboards) together with existing folders and colored tags; narrows by project, conversation, folder (`folderId`, `folderPath`, or `unfiled`), or `tags`. |
 | `artifact_open` | Opens an artifact in the conversation's browser drawer. |
+| `artifact_organize` | Moves one or more artifacts into a folder (or back to the root) and/or sets, adds, or removes tags without creating a new version. |
+| `artifact_folder_manage` | Creates, renames, moves, or deletes nested folders (up to 10 levels deep). Deleting a folder moves all contained artifacts safely up to its parent folder or root and never deletes artifacts. |
+| `artifact_tag_manage` | Creates, renames, recolors, or deletes tags globally across the server using the 8-color palette. |
 | `artifact_comments` | Reads the [comments](#comments) people left: each thread with the passage it quotes or the element it was placed on, its version, its author, and its replies. Open threads by default. |
 | `artifact_comment_reply` | Replies to a thread on your behalf. The reply is shown as written by your agent. |
 | `artifact_comment_resolve` | Marks a thread as resolved. |
@@ -38,14 +41,14 @@ any artifact on the server, regardless of which conversation, project, paired
 computer, workspaces environment, or bot created it. Agents cannot delete or
 share artifacts.
 
-Bots have seven of these tools: all except `artifact_open`. Enable **Publish
+Bots have these tools except `artifact_open` (and `whiteboard_snapshot`). Enable **Publish
 artifacts** for the bot to let it use them on the server; an enabled bot can
-read, update, reply to, and resolve comments on any artifact on that server,
+read, update, organize folders and tags, and reply to or resolve comments on any artifact on that server,
 while new artifacts it creates are attributed to the bot. **Open** on a bot
 publication card in the desktop opens the external viewer.
 
 Chats on a server's [workspaces environment](remote-workspaces.md) publish on
-that server with all eight tools and nothing to set up. The gateway gives the
+that server with all artifact tools and nothing to set up. The gateway gives the
 environment a token of its own, which works only for the agent tools while
 reaching any artifact on that server. The server's browser
 cannot reach the viewer, so `artifact_open` and **Open** on their cards open the
@@ -84,6 +87,26 @@ the browser's session on it. Viewing an earlier version shows a notice with a
 way back to the current one. When you open an artifact from Maestrly, the link
 carries a single-use ticket that expires after 60 seconds and is removed from the
 address bar immediately.
+
+### Folders and tags
+
+Artifacts (both pages and whiteboards) can be organized on the bot server using **nested folders** and **colored tags**,
+shared across every paired desktop, bot, and workspaces environment:
+
+- **Nested folders**: each artifact lives in at most one folder (up to 10 levels deep) or at the root. The Artifacts
+  center uses Drive-style navigation with clickable breadcrumbs at the top and subfolder cards above the artifact grid.
+  Drag artifacts or folders onto a folder card or parent breadcrumb, use the card menu, edit in the detail sheet, or
+  select multiple artifacts to move them in one batch. Deleting a folder removes that folder and any nested subfolders
+  while moving every contained artifact safely up to the deleted folder's parent (or root) — artifacts are never
+  deleted.
+- **Colored tags**: attach multiple tags to an artifact using an 8-color palette (`slate`, `blue`, `emerald`, `amber`,
+  `rose`, `violet`, `cyan`, `orange`). Open **Tags** in the toolbar to filter by one or more tags (AND match), create
+  new tags, rename or recolor existing tags globally, or delete tags. While browsing at the root, only top-level folders
+  and unfiled artifacts appear; typing a search query or activating tag filters searches recursively across nested
+  folders and shows each artifact's folder path on its card.
+- **Content immutability & privacy**: organizing an artifact into a folder or changing its tags never creates a new
+  version and never changes its last-updated timestamp. Folders and tags stay private to the owner and their agents and
+  are never exposed on public viewer routes.
 
 ### Previews
 
@@ -514,7 +537,7 @@ on a whiteboard, and it draws the first version for you to rearrange.
 
 | Tool | What it does |
 | --- | --- |
-| `whiteboard_create` | Creates a whiteboard and draws its first content. |
+| `whiteboard_create` | Creates a whiteboard and draws its first content. Optionally places it into a folder (`folderId` or `folderPath`) and attaches `tags`. |
 | `whiteboard_read` | Reads the board as an outline: sections, cards, texts, and links with their places, what a person made, and warnings about what reads badly, such as cards piled on each other, arrows crossing cards, or text that does not fit. With a revision it read before, it also says what changed since and who changed it. |
 | `whiteboard_edit` | Adds, changes, moves, connects, deletes, and arranges things, from the revision the agent read. |
 | `whiteboard_snapshot` | Looks at the board as you see it, to check the layout after a large change. Available in desktop conversations; bots use the warnings of `whiteboard_read` instead. |

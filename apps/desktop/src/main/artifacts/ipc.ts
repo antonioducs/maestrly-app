@@ -3,11 +3,14 @@ import { fleetArtifactSettingsPatchSchema } from '@maestrly/bot-fleet-protocol'
 import { isArtifactId } from '@maestrly/artifact-host'
 import { z } from 'zod'
 import {
+  ARTIFACT_TAG_COLORS,
   type ArtifactResponsesExportResult,
   MAX_ACCESS_CODE_CHARS,
   MAX_ARTIFACT_BATCH_DELETE,
   MAX_ARTIFACT_COMMENT_CHARS,
+  MAX_ARTIFACT_FOLDER_NAME_CHARS,
   MAX_ARTIFACT_NAME_CHARS,
+  MAX_ARTIFACT_TAG_NAME_CHARS,
   MIN_ACCESS_CODE_CHARS,
 } from '../../shared/artifacts'
 import { type FleetServerId, parseFleetServerId } from '../../shared/fleet-servers'
@@ -49,6 +52,65 @@ const optionalServer = (value: unknown): FleetServerId | undefined =>
   value === undefined || value === null ? undefined : parseFleetServerId(value)
 
 const exportFormat = z.enum(['csv', 'json'])
+const folderName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_ARTIFACT_FOLDER_NAME_CHARS)
+  .regex(/^\P{Cc}*$/u, 'Use a single line of text')
+  .refine((value) => !value.includes('/'), 'Folder name cannot contain "/"')
+const tagName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_ARTIFACT_TAG_NAME_CHARS)
+  .regex(/^\P{Cc}*$/u, 'Use a single line of text')
+const tagColor = z.enum(ARTIFACT_TAG_COLORS)
+const folderCreateInput = z
+  .object({
+    name: folderName,
+    parentId: recordId.nullable().optional(),
+    serverId: z
+      .unknown()
+      .optional()
+      .transform((value) => optionalServer(value)),
+  })
+  .strict()
+const tagCreateInput = z
+  .object({
+    name: tagName,
+    color: tagColor.optional(),
+    serverId: z
+      .unknown()
+      .optional()
+      .transform((value) => optionalServer(value)),
+  })
+  .strict()
+const tagUpdateInput = z
+  .object({
+    name: tagName.optional(),
+    color: tagColor.optional(),
+  })
+  .strict()
+  .refine((patch) => patch.name !== undefined || patch.color !== undefined, 'Provide a new name or color')
+const tagToken = z.string().trim().min(1).max(MAX_ARTIFACT_TAG_NAME_CHARS)
+const setTagsInput = z
+  .object({
+    set: z.array(tagToken).max(200).optional(),
+    add: z.array(tagToken).max(200).optional(),
+    remove: z.array(tagToken).max(200).optional(),
+    by: z.enum(['id', 'name']).optional(),
+  })
+  .strict()
+  .refine(
+    (change) => !(change.set !== undefined && (change.add !== undefined || change.remove !== undefined)),
+    'Cannot combine set with add/remove'
+  )
+  .refine(
+    (change) =>
+      change.set !== undefined || (change.add?.length ?? 0) > 0 || (change.remove?.length ?? 0) > 0,
+    'Provide at least one tag change'
+  )
 
 export interface SaveFileOptions {
   defaultPath: string
@@ -181,5 +243,29 @@ export function registerArtifactsIpc(
       await fsp.writeFile(target, text, { encoding: 'utf8', mode: 0o600 })
       return { ok: true, path: target }
     }
+  )
+
+  // Organization: nested folders and colored tags shared across desktops, bots, and remote workspaces.
+  reg.mhandle('artifacts:organization', async () => service().organization())
+  reg.mhandle('artifacts:folder-create', async (_e, input: unknown) =>
+    service().createFolder(folderCreateInput.parse(input))
+  )
+  reg.mhandle('artifacts:folder-rename', async (_e, id: unknown, name: unknown) =>
+    service().renameFolder(recordId.parse(id), folderName.parse(name))
+  )
+  reg.mhandle('artifacts:folder-move', async (_e, id: unknown, parentId: unknown) =>
+    service().moveFolder(recordId.parse(id), recordId.nullable().parse(parentId))
+  )
+  reg.mhandle('artifacts:folder-delete', async (_e, id: unknown) => service().deleteFolder(recordId.parse(id)))
+  reg.mhandle('artifacts:tag-create', async (_e, input: unknown) => service().createTag(tagCreateInput.parse(input)))
+  reg.mhandle('artifacts:tag-update', async (_e, id: unknown, patch: unknown) =>
+    service().updateTag(recordId.parse(id), tagUpdateInput.parse(patch))
+  )
+  reg.mhandle('artifacts:tag-delete', async (_e, id: unknown) => service().deleteTag(recordId.parse(id)))
+  reg.mhandle('artifacts:set-folder', async (_e, ids: unknown, folderId: unknown) =>
+    service().setArtifactsFolder(requiredIdList.parse(ids), recordId.nullable().parse(folderId))
+  )
+  reg.mhandle('artifacts:set-tags', async (_e, ids: unknown, change: unknown) =>
+    service().setArtifactsTags(requiredIdList.parse(ids), setTagsInput.parse(change))
   )
 }

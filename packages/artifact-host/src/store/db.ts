@@ -16,8 +16,39 @@ CREATE TABLE IF NOT EXISTS board_elements (
 );
 CREATE INDEX IF NOT EXISTS board_elements_rev ON board_elements (artifact_id, rev);`
 
+const TAG_COLORS_SQL = "'slate', 'blue', 'emerald', 'amber', 'rose', 'violet', 'cyan', 'orange'"
+
+const ORGANIZATION_TABLES = `
+CREATE TABLE IF NOT EXISTS folders (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS folders_parent ON folders (parent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS folders_sibling_name ON folders (COALESCE(parent_id, ''), LOWER(name));
+CREATE TABLE IF NOT EXISTS tags (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'slate' CHECK (color IN (${TAG_COLORS_SQL})),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tags_name_ci ON tags (LOWER(name));`
+
+const ARTIFACT_TAGS_TABLE = `
+CREATE TABLE IF NOT EXISTS artifact_tags (
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (artifact_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS artifact_tags_tag ON artifact_tags (tag_id);`
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS host_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+${ORGANIZATION_TABLES}
 CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -38,7 +69,8 @@ CREATE TABLE IF NOT EXISTS artifacts (
   updated_at INTEGER NOT NULL,
   kind TEXT NOT NULL DEFAULT 'page' CHECK (kind IN ('page', 'whiteboard')),
   board_revision INTEGER NOT NULL DEFAULT 0,
-  board_editors TEXT NOT NULL DEFAULT 'owner' CHECK (board_editors IN ('owner', 'people'))
+  board_editors TEXT NOT NULL DEFAULT 'owner' CHECK (board_editors IN ('owner', 'people')),
+  folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS artifacts_workspace ON artifacts (workspace_id, updated_at);
 CREATE INDEX IF NOT EXISTS artifacts_conversation ON artifacts (conversation_id, updated_at);
@@ -153,10 +185,11 @@ CREATE TABLE IF NOT EXISTS owner_tickets (
   artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL
 );
-${BOARD_ELEMENTS}`
+${BOARD_ELEMENTS}
+${ARTIFACT_TAGS_TABLE}`
 
 /** Bumped with every change that tables created by an earlier build need applied through `MIGRATIONS`. */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 const hasColumn = (db: DatabaseSync, table: string, column: string): boolean =>
   db
@@ -195,6 +228,12 @@ ALTER TABLE artifacts ADD COLUMN versions_visible INTEGER NOT NULL DEFAULT 0;`,
   5: (db) => {
     if (!hasColumn(db, 'comments', 'suggestion_json')) db.exec('ALTER TABLE comments ADD COLUMN suggestion_json TEXT;')
   },
+  // Nested folders and colored tags organize artifacts across desktops, bots, and workspaces.
+  6: (db) => {
+    db.exec(`${ORGANIZATION_TABLES}${ARTIFACT_TAGS_TABLE}`)
+    if (!hasColumn(db, 'artifacts', 'folder_id'))
+      db.exec('ALTER TABLE artifacts ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL;')
+  },
 }
 
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {
@@ -226,6 +265,8 @@ export function openDatabase(file: string): DatabaseSync {
         if (typeof step === 'string') db.exec(step)
         else step(db)
       }
+      if (hasColumn(db, 'artifacts', 'folder_id'))
+        db.exec('CREATE INDEX IF NOT EXISTS artifacts_folder ON artifacts (folder_id, updated_at);')
       // A database from a newer host keeps its version: this build never lowers it.
       db.prepare(
         `INSERT INTO host_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value

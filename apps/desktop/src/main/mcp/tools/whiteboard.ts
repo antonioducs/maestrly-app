@@ -43,14 +43,30 @@ export function registerWhiteboardTools(
         title: z.string().describe(t('tools.whiteboard_create.params.title')),
         description: z.string().optional().describe(t('tools.whiteboard_create.params.description')),
         ops: opsSchema.optional().describe(t('tools.whiteboard_create.params.ops')),
+        folderId: z.string().optional().describe(t('tools.whiteboard_create.params.folderId')),
+        folderPath: z.string().optional().describe(t('tools.whiteboard_create.params.folderPath')),
+        tags: z.array(z.string()).optional().describe(t('tools.whiteboard_create.params.tags')),
       },
     },
-    async ({ title, description, ops }) => {
+    async ({ title, description, ops, folderId, folderPath, tags }) => {
       try {
-        const created = await resolveService().createBoard(convId, { title, description, ops })
+        const created = await resolveService().createBoard(convId, {
+          title,
+          description,
+          ops,
+          ...(folderId !== undefined ? { folderId } : {}),
+          ...(folderPath !== undefined ? { folderPath } : {}),
+          ...(tags !== undefined ? { tags } : {}),
+        })
+        const base = card(created.detail.id, created.detail.title)
         return ok(
           JSON.stringify({
-            ...card(created.detail.id, created.detail.title),
+            ...base,
+            artifact: {
+              ...base.artifact,
+              ...(created.folder ? { folder: created.folder } : {}),
+              ...(created.tags?.length ? { tags: created.tags } : {}),
+            },
             revision: created.revision,
             created: created.created,
             warnings: created.warnings,

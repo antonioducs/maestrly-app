@@ -190,4 +190,14 @@ describe('artifact contracts', () => {
     ).toBe(false)
     expect(fleet.fleetGatewayEventSchema.safeParse({ type: 'artifact.activity', at, artifactId }).success).toBe(false)
   })
+
+  it('exports the artifacts-organization capability flag for moreFeatures', () => {
+    expect(fleet.FLEET_ARTIFACTS_ORGANIZATION_FEATURE).toBe('artifacts-organization')
+    expect(
+      fleet.fleetMetaFeatures({
+        features: [fleet.FLEET_ARTIFACTS_FEATURE],
+        moreFeatures: [fleet.FLEET_ARTIFACTS_ORGANIZATION_FEATURE],
+      })
+    ).toContain('artifacts-organization')
+  })
 })
