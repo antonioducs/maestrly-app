@@ -780,8 +780,21 @@ export function BotConversation({
     const schedules = new Map<string, string>()
     if (routines?.botId !== bot.id) return schedules
     const dayLabels = [1, 2, 3, 4, 5, 6, 7].map((day) => t(`routine.day.${day}`))
+    const monthLabels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((month) => t(`routine.month.${month}`))
+    const ordinals = {
+      '1': t('routine.ordinal.1'),
+      '2': t('routine.ordinal.2'),
+      '3': t('routine.ordinal.3'),
+      '4': t('routine.ordinal.4'),
+      '-1': t('routine.ordinal.-1'),
+    }
+    const lastDay = t('routine.schedule.lastDay')
     for (const routine of routines.list) {
-      const summary = routineScheduleSummary(routine.schedule, dayLabels, t('routine.schedule.everyDay'))
+      const summary = routineScheduleSummary(routine.schedule, dayLabels, t('routine.schedule.everyDay'), {
+        months: monthLabels,
+        ordinals,
+        lastDay,
+      })
       schedules.set(routine.id, t(summary.key, summary.values))
     }
     return schedules

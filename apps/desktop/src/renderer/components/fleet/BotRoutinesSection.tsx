@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { History, MoreHorizontal, Pencil, Play, Plus, Trash2 } from 'lucide-react'
-import type { FleetBot, FleetRoutine } from '@maestrly/bot-fleet-protocol'
+import {
+  FLEET_ROUTINE_SCHEDULES_V2_FEATURE,
+  nextRun,
+  type FleetBot,
+  type FleetRoutine,
+} from '@maestrly/bot-fleet-protocol'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
@@ -20,40 +25,45 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { SearchSelect } from '@/components/ui/search-select'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { choiceClass } from '@/lib/fleet/choice'
+import { ScheduleFields } from '@/components/routines/ScheduleFields'
 import { fleetErrorMessage, fleetErrorText } from '@/lib/fleet/errors'
 import { useFleetInstaller } from '@/lib/fleet/use-fleet-installer'
 import {
-  nextRadioIndex,
+  applyScheduleFormState,
   ROUTINE_ACTIVITY_KINDS,
   routineFormFrom,
   routineSchedule,
   routineScheduleSummary,
+  toScheduleFormState,
   validateRoutine,
   type RoutineForm,
 } from '@/lib/fleet/forms'
+import { defaultScheduleForm } from '@/lib/routines/schedule-form'
 import type { FleetController } from '@/lib/fleet/use-fleet'
 import { cn } from '@/lib/utils'
-import { ChoiceMark } from './ChoiceMark'
 import { RoutineRunHistory } from './RoutineRunHistory'
 import { SavesNowTag, SettingsSection } from './SettingsSection'
 import { SettingsSwitch } from './SettingsSwitch'
 
 const timezones = Intl.supportedValuesOf('timeZone').map((id) => ({ id, label: id.replaceAll('_', ' ') }))
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-const emptyRoutine = (): RoutineForm => ({
-  mode: 'weekly',
-  every: '30',
-  everyUnit: 'minutes',
-  title: '',
-  prompt: '',
-  time: '09:00',
-  days: [],
-  timezone: localZone,
-  enabled: true,
-})
+const emptyRoutine = (): RoutineForm => {
+  const base = defaultScheduleForm(localZone)
+  return {
+    ...base,
+    every: '30',
+    everyUnit: 'minutes',
+    time: '09:00',
+    times: ['09:00'],
+    title: '',
+    prompt: '',
+    enabled: true,
+  }
+}
+
+function isBotRoutineCompleted(item: FleetRoutine): boolean {
+  return !item.enabled && item.schedule.kind === 'once' && item.nextRunAt === null && item.lastRunAt !== null
+}
 
 /** A bot's routines: each change is saved at once, apart from the settings that wait for the save button. */
 export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: FleetController; id: string }) {
@@ -67,13 +77,22 @@ export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: F
   const [historyOpen, setHistoryOpen] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const routineRadios = useRef<Array<HTMLButtonElement | null>>([])
+  const supportsV2 = fleet.state.connection.features.includes(FLEET_ROUTINE_SCHEDULES_V2_FEATURE)
   const latestBotActivitySeq = fleet.state.activity.findLast((entry) => entry.botId === bot.id)?.seq ?? 0
   const latestRoutineActivity = fleet.state.activity.findLast(
     (entry) => entry.botId === bot.id && ROUTINE_ACTIVITY_KINDS.includes(entry.kind)
   )
   const lastRoutineActivitySeq = useRef(fleet.state.activity.at(-1)?.seq ?? 0)
   const dayLabels = [1, 2, 3, 4, 5, 6, 7].map((day) => t(`routine.day.${day}`))
+  const monthLabels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((month) => t(`routine.month.${month}`))
+  const ordinals = {
+    '1': t('routine.ordinal.1'),
+    '2': t('routine.ordinal.2'),
+    '3': t('routine.ordinal.3'),
+    '4': t('routine.ordinal.4'),
+    '-1': t('routine.ordinal.-1'),
+  }
+  const lastDay = t('routine.schedule.lastDay')
 
   useEffect(() => {
     let alive = true
@@ -107,13 +126,6 @@ export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: F
     }
   }, [bot.id, latestRoutineActivity?.seq])
 
-  function onRoutineModeKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const next = nextRadioIndex(index, event.key, 2)
-    if (next === null || !routine) return
-    event.preventDefault()
-    setRoutine({ ...routine, mode: next === 0 ? 'weekly' : 'interval' })
-    routineRadios.current[next]?.focus()
-  }
   async function saveRoutine() {
     if (!routine || validateRoutine(routine) || busy) return
     setBusy(true)
@@ -138,6 +150,19 @@ export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: F
   }
   async function actionRoutine(action: 'toggle' | 'run', item: FleetRoutine) {
     setError('')
+    if (action === 'toggle' && !item.enabled && item.schedule.kind === 'once') {
+      try {
+        if (nextRun(item.schedule, new Date()) === null) {
+          setEditingId(item.id)
+          setRoutine({ ...routineFormFrom(item), enabled: true })
+          return
+        }
+      } catch {
+        setEditingId(item.id)
+        setRoutine({ ...routineFormFrom(item), enabled: true })
+        return
+      }
+    }
     try {
       if (action === 'toggle')
         await window.api.fleetUpdateRoutine(serverId, bot.id, item.id, { enabled: !item.enabled })
@@ -186,7 +211,11 @@ export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: F
       {routines.length ? (
         <ul className="divide-y divide-border rounded-xl border border-border bg-foreground/[0.025]">
           {routines.map((item) => {
-            const summary = routineScheduleSummary(item.schedule, dayLabels, t('routine.schedule.everyDay'))
+            const summary = routineScheduleSummary(item.schedule, dayLabels, t('routine.schedule.everyDay'), {
+              months: monthLabels,
+              ordinals,
+              lastDay,
+            })
             return (
               <li key={item.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -203,7 +232,9 @@ export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: F
                       t(summary.key, summary.values),
                       item.enabled
                         ? item.nextRunAt && t('routine.nextRun', { time: when(item.nextRunAt) })
-                        : t('botSettings.routinePaused'),
+                        : isBotRoutineCompleted(item)
+                          ? t('botSettings.routineCompleted')
+                          : t('botSettings.routinePaused'),
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -284,7 +315,7 @@ export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: F
           if (!open) setRoutine(null)
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[540px]">
           <DialogHeader>
             <DialogTitle>{t(editingId ? 'routine.editTitle' : 'routine.addTitle')}</DialogTitle>
             <DialogDescription>{t('routine.description')}</DialogDescription>
@@ -309,108 +340,14 @@ export function BotRoutinesSection({ bot, fleet, id }: { bot: FleetBot; fleet: F
                   onChange={(event) => setRoutine({ ...routine, prompt: event.target.value })}
                 />
               </label>
-              <fieldset>
-                <legend className="mb-2 text-sm font-medium">{t('routine.scheduleMode')}</legend>
-                <div role="radiogroup" aria-label={t('routine.scheduleMode')} className="grid grid-cols-2 gap-2">
-                  {(['weekly', 'interval'] as const).map((mode, index) => (
-                    <button
-                      key={mode}
-                      ref={(node) => {
-                        routineRadios.current[index] = node
-                      }}
-                      type="button"
-                      role="radio"
-                      aria-checked={routine.mode === mode}
-                      tabIndex={routine.mode === mode ? 0 : -1}
-                      onClick={() => setRoutine({ ...routine, mode })}
-                      onKeyDown={(event) => onRoutineModeKey(event, index)}
-                      className={cn(
-                        'flex items-center justify-between rounded-lg border p-3 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                        choiceClass(routine.mode === mode)
-                      )}
-                    >
-                      {t(`routine.mode.${mode}`)}
-                      <ChoiceMark selected={routine.mode === mode} />
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
-              {routine.mode === 'weekly' ? (
-                <>
-                  <label className="block text-sm">
-                    {t('routine.time')}
-                    <Input
-                      className="mt-1"
-                      type="time"
-                      value={routine.time}
-                      onChange={(event) => setRoutine({ ...routine, time: event.target.value })}
-                    />
-                  </label>
-                  <fieldset>
-                    <legend className="text-sm">{t('routine.days')}</legend>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {[1, 2, 3, 4, 5, 6, 7].map((day) => (
-                        <Button
-                          key={day}
-                          size="sm"
-                          variant="outline"
-                          className={choiceClass(routine.days.includes(day))}
-                          aria-pressed={routine.days.includes(day)}
-                          onClick={() =>
-                            setRoutine({
-                              ...routine,
-                              days: routine.days.includes(day)
-                                ? routine.days.filter((value) => value !== day)
-                                : [...routine.days, day],
-                            })
-                          }
-                        >
-                          {t(`routine.day.${day}`)}
-                        </Button>
-                      ))}
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">{t('routine.everyDay')}</p>
-                  </fieldset>
-                  <div>
-                    <label className="mb-1 block text-sm">{t('routine.timezone')}</label>
-                    <SearchSelect
-                      value={routine.timezone}
-                      options={timezones}
-                      onChange={(id) => setRoutine({ ...routine, timezone: id ?? localZone })}
-                      ariaLabel={t('routine.timezone')}
-                    />
-                  </div>
-                </>
-              ) : (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-[1fr_10rem] items-end gap-2">
-                    <label className="block text-sm">
-                      {t('routine.every')}
-                      <Input
-                        className="mt-1"
-                        type="number"
-                        min={1}
-                        step={1}
-                        value={routine.every}
-                        onChange={(event) => setRoutine({ ...routine, every: event.target.value })}
-                      />
-                    </label>
-                    <Select
-                      value={routine.everyUnit}
-                      onValueChange={(value: 'minutes' | 'hours') => setRoutine({ ...routine, everyUnit: value })}
-                    >
-                      <SelectTrigger aria-label={t('routine.unit')}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="minutes">{t('routine.unitMinutes')}</SelectItem>
-                        <SelectItem value="hours">{t('routine.unitHours')}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t('routine.intervalHint')}</p>
-                </div>
-              )}
+              <ScheduleFields
+                value={toScheduleFormState(routine)}
+                onChange={(updater) =>
+                  setRoutine((prev) => (prev ? applyScheduleFormState(prev, updater(toScheduleFormState(prev))) : prev))
+                }
+                timezoneOptions={timezones}
+                allowV2={supportsV2}
+              />
               {validateRoutine(routine) && (
                 <p role="alert" className="text-xs text-destructive">
                   {t(`routine.validation.${validateRoutine(routine)}`)}

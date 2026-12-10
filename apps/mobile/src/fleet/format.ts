@@ -1,4 +1,8 @@
-import type { FleetRoutineSchedule } from '@maestrly/bot-fleet-protocol'
+import {
+  isConstrainedInterval,
+  routineScheduleTimes,
+  type FleetRoutineSchedule,
+} from '@maestrly/bot-fleet-protocol'
 import type { MessageKey, Text } from '../i18n/translate'
 
 /** Token counts as the desktop shows them: 950, 64.0k, 1.2M. */
@@ -69,18 +73,64 @@ export const formatCost = (usd: number): string =>
   usd >= 1 ? `$${usd.toFixed(2)}` : usd >= 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(4)}`
 
 export function formatSchedule(schedule: FleetRoutineSchedule, { t, plural }: Text): string {
-  if (schedule.kind === 'interval') {
-    const minutes = schedule.everyMinutes
-    return minutes % 60 === 0 ? plural('schedule.hours', minutes / 60) : plural('schedule.minutes', minutes)
+  switch (schedule.kind) {
+    case 'interval': {
+      const minutes = schedule.everyMinutes
+      const base = minutes % 60 === 0 ? plural('schedule.hours', minutes / 60) : plural('schedule.minutes', minutes)
+      if (!isConstrainedInterval(schedule)) return base
+      const parts: string[] = []
+      const days = schedule.days ? [...new Set(schedule.days)].sort((a, b) => a - b) : []
+      if (days.length > 0 && days.length < 7) {
+        parts.push(days.map((day) => t(`schedule.dayShort.${day}` as MessageKey)).join(', '))
+      }
+      if (schedule.window) parts.push(`${schedule.window.start}–${schedule.window.end}`)
+      return parts.length > 0 ? t('schedule.intervalConstrained', { base, constraint: parts.join(' · ') }) : base
+    }
+    case 'weekly': {
+      const days = [...new Set(schedule.days)].sort((a, b) => a - b)
+      const time = routineScheduleTimes(schedule).join(', ')
+      if (days.length === 0 || days.length === 7) return t('schedule.daily', { time })
+      if (days.join() === '1,2,3,4,5') return t('schedule.weekdays', { time })
+      if (days.join() === '6,7') return t('schedule.weekends', { time })
+      const names =
+        days.length === 1
+          ? t(`schedule.days.${days[0]}` as MessageKey)
+          : days.map((day) => t(`schedule.dayShort.${day}` as MessageKey)).join(', ')
+      return t('schedule.weekly', { days: names, time })
+    }
+    case 'once':
+      return t('schedule.once', { date: schedule.date, time: schedule.time })
+    case 'every_days': {
+      const time = routineScheduleTimes(schedule).join(', ')
+      return schedule.everyDays === 1
+        ? t('schedule.daily', { time })
+        : t('schedule.everyDays', { count: schedule.everyDays, time })
+    }
+    case 'monthly': {
+      const time = routineScheduleTimes(schedule).join(', ')
+      let when: string
+      if (schedule.weekday) {
+        const ordinal = t(`schedule.ordinal.${schedule.weekday.ordinal}` as MessageKey)
+        const day = t(`schedule.dayShort.${schedule.weekday.day}` as MessageKey)
+        when = `${ordinal} ${day}`
+      } else {
+        const days = schedule.daysOfMonth ?? []
+        if (days.length === 1 && days[0] === -1) {
+          when = t('schedule.lastDayOfMonth')
+        } else {
+          when = days.map((d) => (d === -1 ? t('schedule.lastDay') : String(d))).join(', ')
+        }
+      }
+      if (schedule.months && schedule.months.length > 0 && schedule.months.length < 12) {
+        const months = [...schedule.months]
+          .sort((a, b) => a - b)
+          .map((m) => t(`schedule.monthShort.${m}` as MessageKey))
+          .join(', ')
+        return t('schedule.monthlyMonths', { when, months, time })
+      }
+      return t('schedule.monthly', { when, time })
+    }
+    case 'cron':
+      return t('schedule.cron', { expression: schedule.expression })
   }
-  const days = [...new Set(schedule.days)].sort((a, b) => a - b)
-  const time = schedule.time
-  if (days.length === 0 || days.length === 7) return t('schedule.daily', { time })
-  if (days.join() === '1,2,3,4,5') return t('schedule.weekdays', { time })
-  if (days.join() === '6,7') return t('schedule.weekends', { time })
-  const names =
-    days.length === 1
-      ? t(`schedule.days.${days[0]}` as MessageKey)
-      : days.map((day) => t(`schedule.dayShort.${day}` as MessageKey)).join(', ')
-  return t('schedule.weekly', { days: names, time })
 }
