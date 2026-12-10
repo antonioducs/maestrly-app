@@ -26,6 +26,15 @@ export {
 } from './host.js'
 export * from './ids.js'
 export * from './limits.js'
+export {
+  ARTIFACT_TAG_COLORS,
+  autoTagColor,
+  normalizeFolderName,
+  normalizeTagName,
+  parseFolderPathSegments,
+  type TagColor,
+} from './organization.js'
+export type { OrganizationAdmin } from './organization-admin.js'
 export { type AdminResult, UPLOAD_METHODS, toWire, fromWire, callAdmin, createRemoteAdmin } from './remote-admin.js'
 export {
   ADMIN_METHODS,
@@ -65,7 +74,10 @@ export type {
   BundleFile,
   CreateArtifactInput,
   CreateBoardInput,
+  CreateFolderInput,
+  CreateTagInput,
   ReadBoardOptions,
+  SetArtifactTagsInput,
   AccessRequestView,
   ArtifactEventView,
   DeviceView,
@@ -75,9 +87,18 @@ export type {
   SharingView,
   ThumbnailImage,
   UpdateArtifactInput,
+  UpdateTagInput,
 } from './schemas.js'
 export type { SharingAdmin } from './sharing-admin.js'
 export type { ArtifactKind, OwnerKind, VersionAuthor, Visibility } from './store/artifact-store.js'
+export type {
+  DeleteFolderResult,
+  FolderRecord,
+  OrganizeArtifactsResult,
+  SetArtifactTagsChange,
+  SetArtifactTagsResult,
+  TagRecord,
+} from './store/organization-store.js'
 export {
   ARTIFACT_EVENT_KINDS,
   type ArtifactEventKind,

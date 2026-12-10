@@ -16,12 +16,18 @@ import {
   MAX_EDITS,
   MAX_EVENTS_PER_ARTIFACT,
   MAX_FILES_PER_VERSION,
+  MAX_FOLDER_NAME_CHARS,
   MAX_NAME_CHARS,
+  MAX_ORGANIZE_BATCH,
   MAX_PATH_CHARS,
   MAX_SUMMARY_CHARS,
+  MAX_TAG_NAME_CHARS,
+  MAX_TAGS,
+  MAX_TAGS_PER_ARTIFACT,
   MAX_TITLE_CHARS,
   MIN_ACCESS_CODE_CHARS,
 } from './limits.js'
+import { ARTIFACT_TAG_COLORS } from './organization.js'
 import type { CommentAnchor, CommentAuthorKind, ResponseData, TokenSuggestion } from './shell/contract.js'
 import type { ArtifactKind, ArtifactRecord, VersionAuthor, Visibility } from './store/artifact-store.js'
 import type { ResponseAuthorKind } from './store/response-store.js'
@@ -50,6 +56,49 @@ const conversationTitle = z
   .transform((value) => (value === null ? null : value.slice(0, MAX_CONVERSATION_TITLE_CHARS)))
 const author = z.enum(['agent', 'owner'])
 
+export const tagColorSchema = z.enum(ARTIFACT_TAG_COLORS)
+const tagNameList = z.array(z.string().min(1).max(MAX_TAG_NAME_CHARS * 2)).max(MAX_TAGS_PER_ARTIFACT)
+
+export const createFolderInput = z
+  .object({
+    name: z.string().min(1).max(MAX_FOLDER_NAME_CHARS * 2),
+    parentId: artifactId.nullable().optional(),
+  })
+  .strict()
+
+export const renameFolderName = z.string().min(1).max(MAX_FOLDER_NAME_CHARS * 2)
+
+export const createTagInput = z
+  .object({
+    name: z.string().min(1).max(MAX_TAG_NAME_CHARS * 2),
+    color: tagColorSchema.optional(),
+  })
+  .strict()
+
+export const updateTagInput = z
+  .object({
+    name: z.string().min(1).max(MAX_TAG_NAME_CHARS * 2).optional(),
+    color: tagColorSchema.optional(),
+  })
+  .strict()
+  .refine((patch) => patch.name !== undefined || patch.color !== undefined, 'Provide a new name or color')
+
+export const artifactIdListInput = z.array(artifactId).min(1).max(MAX_ORGANIZE_BATCH)
+
+export const setArtifactTagsInput = z
+  .object({
+    set: z.array(z.string().min(1).max(MAX_TAG_NAME_CHARS * 2)).max(MAX_TAGS).optional(),
+    add: z.array(z.string().min(1).max(MAX_TAG_NAME_CHARS * 2)).max(MAX_TAGS).optional(),
+    remove: z.array(z.string().min(1).max(MAX_TAG_NAME_CHARS * 2)).max(MAX_TAGS).optional(),
+    by: z.enum(['id', 'name']).optional(),
+  })
+  .strict()
+
+export type CreateFolderInput = z.input<typeof createFolderInput>
+export type CreateTagInput = z.input<typeof createTagInput>
+export type UpdateTagInput = z.input<typeof updateTagInput>
+export type SetArtifactTagsInput = z.input<typeof setArtifactTagsInput>
+
 export const createArtifactInput = z.object({
   title: z.string().trim().min(1).max(MAX_TITLE_CHARS),
   description: z.string().trim().max(MAX_DESCRIPTION_CHARS).default(''),
@@ -63,6 +112,8 @@ export const createArtifactInput = z.object({
   summary: z.string().trim().max(MAX_SUMMARY_CHARS).default(''),
   createdBy: author.default('agent'),
   files: z.array(bundleFile).min(1).max(MAX_FILES_PER_VERSION),
+  folderId: artifactId.nullable().optional(),
+  tags: tagNameList.optional(),
 })
 
 export const updateArtifactInput = z.object({
@@ -96,6 +147,8 @@ export const createBoardInput = z.object({
     conversationTitle,
   }),
   ops: opsSchema.optional(),
+  folderId: artifactId.nullable().optional(),
+  tags: tagNameList.optional(),
 })
 
 export const applyBoardInput = z.object({
@@ -146,6 +199,9 @@ export const artifactListFilter = z
     ownerId: ref.optional(),
     workspaceId: ref.optional(),
     conversationId: ref.optional(),
+    folderId: artifactId.nullable().optional(),
+    includeSubfolders: z.boolean().optional(),
+    tagIds: z.array(artifactId).max(MAX_TAGS).optional(),
   })
   .strict()
 

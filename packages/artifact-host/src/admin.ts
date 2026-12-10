@@ -62,17 +62,19 @@ import {
   type UpdateArtifactInput,
   updateArtifactInput,
 } from './schemas.js'
+import { createOrganizationAdmin, type OrganizationAdmin } from './organization-admin.js'
 import { createSharingAdmin, type SharingAdmin } from './sharing-admin.js'
 import type { ArtifactStore, FileRecord, ImportedArtifact } from './store/artifact-store.js'
 import { BlobStore } from './store/blobs.js'
 import { BoardStore } from './store/board-store.js'
 import { type CommentRecord, CommentStore } from './store/comment-store.js'
+import { OrganizationStore } from './store/organization-store.js'
 import { type ResponseRecord, ResponseStore } from './store/response-store.js'
 import { type ArtifactEventKind, SharingStore } from './store/sharing-store.js'
 import type { WhiteboardViewer } from './whiteboard-viewer.js'
 
 /** The owner's interface to a host: used in-process, or across a process boundary through `rpc.ts`. */
-export interface ArtifactAdmin extends SharingAdmin, BoardAdmin {
+export interface ArtifactAdmin extends SharingAdmin, BoardAdmin, OrganizationAdmin {
   status(): Promise<HostStatusInfo>
   create(input: CreateArtifactInput): Promise<ArtifactDetail>
   update(input: UpdateArtifactInput): Promise<ArtifactDetail>
@@ -265,6 +267,7 @@ export function createArtifactAdmin(deps: ArtifactAdminDeps): ArtifactAdmin {
   const { store, blobs, clock } = deps
   const maxVersions = deps.maxVersions ?? MAX_VERSIONS_PER_ARTIFACT
   const sharing = deps.sharing ?? new SharingStore(store.db)
+  const organization = new OrganizationStore(store.db)
   const commentStore = new CommentStore(store.db)
   const comments = createCommentService({
     store,
@@ -574,9 +577,11 @@ export function createArtifactAdmin(deps: ArtifactAdminDeps): ArtifactAdmin {
 
   return {
     ...createSharingAdmin({ store, sharing, clock, onChange: deps.onChange }),
+    ...createOrganizationAdmin({ organization, clock, exclusive, onChange: deps.onChange }),
     ...createBoardAdmin({
       store,
       sharing,
+      organization,
       boards,
       clock,
       viewer: deps.whiteboardViewer ?? null,
@@ -617,6 +622,8 @@ export function createArtifactAdmin(deps: ArtifactAdminDeps): ArtifactAdmin {
     async create(raw) {
       const input = parseInput(createArtifactInput, raw)
       return exclusive(async () => {
+        if (input.folderId != null && !organization.hasFolder(input.folderId))
+          throw new ArtifactHostError('not_found', 'Folder not found')
         const { records, written } = await storeVersion(input.files, input.entry)
         const id = newArtifactId()
         const now = clock()
@@ -631,9 +638,13 @@ export function createArtifactAdmin(deps: ArtifactAdminDeps): ArtifactAdmin {
               workspaceId: input.origin.workspaceId,
               conversationId: input.origin.conversationId,
               conversationTitle: input.origin.conversationTitle,
+              folderId: input.folderId ?? null,
               createdAt: now,
             },
-            { entry: input.entry, summary: input.summary, createdBy: input.createdBy, createdAt: now, files: records }
+            { entry: input.entry, summary: input.summary, createdBy: input.createdBy, createdAt: now, files: records },
+            () => {
+              if (input.tags?.length) organization.attachTagsInTransaction(id, input.tags, now)
+            }
           )
         } catch (error) {
           await discard(written)
