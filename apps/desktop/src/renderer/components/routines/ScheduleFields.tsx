@@ -132,7 +132,7 @@ function FixedTimesPicker({
 export interface ScheduleFieldsProps {
   value: ScheduleFormState
   onChange: (updater: (prev: ScheduleFormState) => ScheduleFormState) => void
-  timezoneOptions: readonly SearchOption[]
+  timezoneOptions: SearchOption[]
   invalidField?: string | null
   allowV2?: boolean
   showPreview?: boolean

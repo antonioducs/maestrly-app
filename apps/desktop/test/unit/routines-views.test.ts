@@ -453,7 +453,7 @@ describe('RoutineDetailView', () => {
         view: null,
         activeConversationId: null,
         backgroundEnabled: true,
-        expandedIds: new Set(),
+        expandedIds: new Set<string>(),
         onToggleExpanded: vi.fn(),
         onOpenAgenda: vi.fn(),
         onOpenRoutine: vi.fn(),
