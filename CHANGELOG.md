@@ -5,6 +5,23 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-10
+
+### Added
+
+- **Artifact nested folders and colored tags**: adds server-backed nested
+  folders (up to 10 levels deep) and an 8-color tag catalog to organize pages
+  and whiteboards across paired desktops, remote workspaces environments, and
+  enabled bots. The Artifacts Center adds Drive-style breadcrumb navigation,
+  subfolder cards, drag-and-drop and batch moves, tag filtering, and tag
+  management; agents gain `artifact_organize`, `artifact_folder_manage`, and
+  `artifact_tag_manage` plus folder/tag support on `artifact_create`,
+  `artifact_list`, `artifact_get`, and `whiteboard_create`. Deleting a folder
+  moves all contained artifacts safely up to its parent folder or root rather
+  than deleting them. The artifact-host store moves to schema 6 (rolling back
+  to an older bot server requires restoring a database backup). See
+  [Artifacts](docs/artifacts.md).
+
 ## [0.46.0] - 2026-12-10
 
 ### Added
