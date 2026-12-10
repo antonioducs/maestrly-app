@@ -6,7 +6,7 @@ import { hostOfKey, isRemoteKey } from '@/lib/hosts/shell-keys'
 import { routineHostDisplay, routineHostStatusLabel } from '@/lib/routines/host-routines'
 import type { RoutinesMainView } from '@/lib/use-main-panels'
 import { formatHHMM, formatRunDay, formatShortIn } from '@/lib/routines/relative-time'
-import { daysSummary, scheduleSummary } from '@/lib/routines/schedule-text'
+import { isRoutineCompleted, scheduleSummary } from '@/lib/routines/schedule-text'
 import { outcomeTone, runTimestamp } from '@/lib/routines/timeline'
 import { cn } from '@/lib/utils'
 import { RoutineDot, RoutineHostBadge } from './RoutineOutcomeBadge'
@@ -136,12 +136,7 @@ export function RoutinesSidebarPanel({
               {routine.title}
             </span>
             <span className="block truncate text-[11.5px] text-[rgba(154,149,140,0.58)]">
-              <span className="font-mono tabular-nums">
-                {routine.schedule.kind === 'weekly'
-                  ? routine.schedule.time
-                  : scheduleSummary(routine.schedule, tr)}
-              </span>
-              {routine.schedule.kind === 'weekly' && ` · ${daysSummary(routine.schedule.days, tr)}`}
+              <span className="font-mono tabular-nums">{scheduleSummary(routine.schedule, tr)}</span>
             </span>
             {hostInfo.isRemote && (
               <span className="mt-0.5 block">
@@ -159,6 +154,8 @@ export function RoutinesSidebarPanel({
               <span className="text-foreground">{t('list.running')}</span>
             ) : nextMs ? (
               <span>{t('list.inShort', { time: formatShortIn(nextMs, nowMs, tr) })}</span>
+            ) : isRoutineCompleted(routine) ? (
+              <span>{t('list.completedAside')}</span>
             ) : (
               <span>{t('list.pausedAside')}</span>
             )}

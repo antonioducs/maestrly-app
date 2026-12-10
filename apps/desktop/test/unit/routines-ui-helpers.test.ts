@@ -4,8 +4,11 @@ import ptBRRoutines from '../../src/shared/i18n/pt-BR/routines'
 import type { LocalRoutine, LocalRoutineRun, RoutineDraft } from '../../src/shared/routines'
 import {
   daysSummary,
+  isRoutineCompleted,
   scheduleBigTime,
+  scheduleKindLabel,
   scheduleSummary,
+  scheduleTimeZone,
   scheduleUnitLabel,
   upcomingRunDates,
 } from '../../src/renderer/lib/routines/schedule-text'
@@ -235,5 +238,106 @@ describe('editor-form helpers', () => {
       message: ptBRRoutines.editor.errors.everyMax,
     })
     expect(validateEditorForm(base, t).ok).toBe(true)
+  })
+
+  it('formats and round-trips all 6 v2 schedule kinds and handles completed once routines in timeline', () => {
+    const multiWeekly = {
+      kind: 'weekly' as const,
+      time: '08:40',
+      times: ['08:40', '14:00', '19:00'],
+      days: [1, 2, 3, 4, 5],
+      timezone: 'America/Sao_Paulo',
+    }
+    expect(scheduleSummary(multiWeekly, t)).toContain('08:40, 14:00, 19:00')
+    expect(scheduleBigTime(multiWeekly)).toBe('08:40')
+    expect(scheduleUnitLabel(multiWeekly, t)).toContain('3×')
+    expect(scheduleTimeZone(multiWeekly)).toBe('America/Sao_Paulo')
+
+    const windowed = {
+      kind: 'interval' as const,
+      everyMinutes: 30,
+      days: [1, 2, 3, 4, 5],
+      window: { start: '09:00', end: '18:00' },
+      timezone: 'America/Sao_Paulo',
+    }
+    expect(scheduleSummary(windowed, t)).toContain('09:00–18:00')
+    expect(scheduleSummary(windowed, t)).toContain('Seg a Sex')
+    expect(scheduleTimeZone(windowed)).toBe('America/Sao_Paulo')
+
+    const once = { kind: 'once' as const, date: '2099-12-10', time: '08:40', timezone: 'America/Sao_Paulo' }
+    expect(scheduleKindLabel(once, t)).toBe('Uma vez')
+    expect(scheduleBigTime(once)).toBe('08:40')
+    expect(scheduleSummary(once, t)).toContain('08:40')
+
+    const every3 = {
+      kind: 'every_days' as const,
+      everyDays: 3,
+      startDate: '2026-12-10',
+      time: '09:00',
+      times: ['09:00', '18:00'],
+      timezone: 'UTC',
+    }
+    expect(scheduleKindLabel(every3, t)).toBe('A cada N dias')
+    expect(scheduleSummary(every3, t)).toContain('3')
+    expect(scheduleSummary(every3, t)).toContain('09:00, 18:00')
+
+    const monthlyLastDay = {
+      kind: 'monthly' as const,
+      daysOfMonth: [-1],
+      time: '09:00',
+      timezone: 'UTC',
+    }
+    expect(scheduleKindLabel(monthlyLastDay, t)).toBe('Mensal')
+    expect(scheduleSummary(monthlyLastDay, t).toLowerCase()).toContain('último')
+
+    const monthlyWeekday = {
+      kind: 'monthly' as const,
+      weekday: { ordinal: -1 as const, day: 5 },
+      months: [3, 6, 9, 12],
+      time: '17:00',
+      timezone: 'UTC',
+    }
+    expect(scheduleSummary(monthlyWeekday, t)).toContain('17:00')
+
+    const cron = { kind: 'cron' as const, expression: '0 9 * * 1-5', timezone: 'UTC' }
+    expect(scheduleKindLabel(cron, t)).toBe('Cron')
+    expect(scheduleSummary(cron, t)).toContain('0 9 * * 1-5')
+    expect(scheduleBigTime(cron)).toBe('cron')
+
+    // Round-trip every v2 schedule through formFromDraft -> validateEditorForm -> draftFromForm
+    for (const schedule of [multiWeekly, windowed, once, every3, monthlyLastDay, monthlyWeekday, cron]) {
+      const draft: RoutineDraft = { ...sampleDraft, schedule }
+      const form = formFromDraft(draft, 'UTC')
+      const res = validateEditorForm(form, t)
+      expect(res.ok, `failed validating ${schedule.kind}`).toBe(true)
+      if (res.ok) expect(res.draft.schedule).toEqual(schedule)
+    }
+
+    // Reject past once and invalid cron
+    const pastOnceForm = formFromDraft(
+      { ...sampleDraft, schedule: { kind: 'once', date: '2020-01-01', time: '08:00', timezone: 'UTC' } },
+      'UTC'
+    )
+    expect(validateEditorForm(pastOnceForm, t).ok).toBe(false)
+
+    const badCronForm = formFromDraft(
+      { ...sampleDraft, schedule: { kind: 'cron', expression: '*/5 * * * *', timezone: 'UTC' } },
+      'UTC'
+    )
+    expect(validateEditorForm(badCronForm, t).ok).toBe(false)
+
+    // Completed once routine in timeline: isRoutineCompleted === true and pausedFromPct === null
+    const nowMs = Date.UTC(2026, 11, 10, 12, 0)
+    const completedOnce = makeRoutine({
+      id: 'once-done',
+      enabled: false,
+      pausedAt: null,
+      nextRunAt: null,
+      schedule: { kind: 'once', date: '2026-12-10', time: '08:40', timezone: 'UTC' },
+    })
+    expect(isRoutineCompleted(completedOnce)).toBe(true)
+    const tl = buildTimelineData([completedOnce], { 'once-done': [] }, nowMs, t)
+    expect(tl.rows[0].pausedFromPct).toBeNull()
+    expect(tl.rows[0].futureTicks).toEqual([])
   })
 })

@@ -1,3 +1,4 @@
+import { nextRun } from '@maestrly/bot-fleet-protocol'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -27,7 +28,13 @@ import {
 import { hostOfKey } from '@/lib/hosts/shell-keys'
 import { routineHostDisplay } from '@/lib/routines/host-routines'
 import { formatDuration, formatHHMM, formatRelative, formatRunDay, formatWhen } from '@/lib/routines/relative-time'
-import { daysSummary, scheduleBigTime, scheduleSummary } from '@/lib/routines/schedule-text'
+import {
+  isRoutineCompleted,
+  scheduleBigTime,
+  scheduleKindLabel,
+  scheduleSummary,
+  scheduleTimeZone,
+} from '@/lib/routines/schedule-text'
 import { runTimestamp } from '@/lib/routines/timeline'
 import { cn } from '@/lib/utils'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -115,22 +122,31 @@ export function RoutineDetailView({
   const nextMs = routine.enabled ? routine.nextRunAt : null
   const remainingRuns = Math.max(0, totalRuns - runs.length)
 
-  const scheduleLine =
-    routine.schedule.kind === 'weekly'
-      ? t('detail.fixedSchedule', {
-          days: daysSummary(routine.schedule.days, tr),
-          tz: routine.schedule.timezone,
-        })
-      : t('detail.intervalSchedule', { summary: scheduleSummary(routine.schedule, tr) })
+  const completed = isRoutineCompleted(routine)
+  const kindLabel = scheduleKindLabel(routine.schedule, tr)
+  const summary = scheduleSummary(routine.schedule, tr)
+  const tz = scheduleTimeZone(routine.schedule)
 
-  const configScheduleLine =
-    routine.schedule.kind === 'weekly'
-      ? t('detail.configScheduleWeekly', {
-          time: routine.schedule.time,
-          days: daysSummary(routine.schedule.days, tr),
-          tz: routine.schedule.timezone,
-        })
-      : t('detail.configScheduleInterval', { summary: scheduleSummary(routine.schedule, tr) })
+  const scheduleLine = tz
+    ? t('detail.scheduleLineWithTz', { kind: kindLabel, summary, tz })
+    : t('detail.scheduleLinePlain', { kind: kindLabel, summary })
+
+  const configScheduleLine = scheduleLine
+
+  const handleToggleSwitch = () => {
+    if (!routine.enabled && routine.schedule.kind === 'once') {
+      try {
+        if (nextRun(routine.schedule, new Date()) === null) {
+          onEdit()
+          return
+        }
+      } catch {
+        onEdit()
+        return
+      }
+    }
+    onToggleEnabled()
+  }
 
   const handleConfirmDelete = async () => {
     setDeleting(true)
@@ -218,6 +234,10 @@ export function RoutineDetailView({
                     <span className="font-mono tabular-nums text-foreground">{formatWhen(nextMs, nowMs, tr)}</span> ·{' '}
                     {formatRelative(nextMs, nowMs, tr)}
                   </>
+                ) : completed ? (
+                  <span className="routine-pill routine-tone-ok">
+                    <span>{t('detail.completed')}</span>
+                  </span>
                 ) : (
                   <span className="routine-pill is-paused">
                     <Square aria-hidden="true" className="size-[11px]" />
@@ -233,14 +253,20 @@ export function RoutineDetailView({
 
             <div className="routine-hero-actions ml-auto flex items-center gap-1.5 pb-0.5">
               <span className="mr-1.5 inline-flex items-center gap-2 text-[12px] text-muted-foreground">
-                <span>{routine.enabled ? t('detail.activeLabel') : t('detail.pausedLabel')}</span>
+                <span>
+                  {routine.enabled
+                    ? t('detail.activeLabel')
+                    : completed
+                      ? t('detail.completedLabel')
+                      : t('detail.pausedLabel')}
+                </span>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={routine.enabled}
                   aria-label={t('detail.toggleAria')}
                   disabled={hostOffline}
-                  onClick={onToggleEnabled}
+                  onClick={handleToggleSwitch}
                   className="routine-switch disabled:opacity-40"
                 />
               </span>

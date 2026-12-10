@@ -1,7 +1,7 @@
 import { nextRun } from '@maestrly/bot-fleet-protocol'
 import { isRoutineRunSkipped, type LocalRoutine, type LocalRoutineRun, type RoutineRunStatus } from '../../../shared/routines'
 import { addLocalDays, formatHHMM, formatWhen, startOfLocalDay, weekdaysList } from './relative-time'
-import type { RoutineTranslator } from './schedule-text'
+import { isRoutineCompleted, type RoutineTranslator } from './schedule-text'
 
 export type RoutineTone = 'notable' | 'quiet' | 'ok' | 'error' | 'warn' | 'run' | 'skip'
 
@@ -151,7 +151,9 @@ export function buildTimelineData(
           cursor = new Date(at)
         }
         for (let i = 0; i < 800; i++) {
-          const next = new Date(nextRun(routine.schedule, cursor)).getTime()
+          const nextIso = nextRun(routine.schedule, cursor)
+          if (!nextIso) break
+          const next = new Date(nextIso).getTime()
           if (next > end || next <= cursor.getTime()) break
           futureTicks.push({
             at: next,
@@ -166,7 +168,8 @@ export function buildTimelineData(
       }
     }
 
-    const pausedFromPct = !routine.enabled ? pct(Math.max(routine.pausedAt ?? nowMs, start)) : null
+    const pausedFromPct =
+      !routine.enabled && !isRoutineCompleted(routine) ? pct(Math.max(routine.pausedAt ?? nowMs, start)) : null
     return { routine, useBars, pastTicks, futureTicks, pausedFromPct }
   })
 

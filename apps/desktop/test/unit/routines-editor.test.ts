@@ -172,4 +172,37 @@ describe('RoutineEditorDialog', () => {
     expect(reasoningSource).toContain("e.key !== 'Escape'")
     expect(reasoningSource).toContain('stopPropagation()')
   })
+
+  it('renders all 6 schedule modes in RoutineEditorFormBody without native selects', () => {
+    const schedules: RoutineDraft['schedule'][] = [
+      { kind: 'weekly', time: '08:00', times: ['08:00', '14:00'], days: [1, 3, 5], timezone: 'America/Sao_Paulo' },
+      {
+        kind: 'interval',
+        everyMinutes: 30,
+        days: [1, 2, 3, 4, 5],
+        window: { start: '09:00', end: '18:00' },
+        timezone: 'America/Sao_Paulo',
+      },
+      { kind: 'once', date: '2099-12-10', time: '08:40', timezone: 'America/Sao_Paulo' },
+      { kind: 'every_days', everyDays: 3, startDate: '2026-12-10', time: '09:00', timezone: 'America/Sao_Paulo' },
+      { kind: 'monthly', weekday: { ordinal: -1, day: 5 }, months: [3, 6, 9, 12], time: '17:00', timezone: 'America/Sao_Paulo' },
+      { kind: 'cron', expression: '0 9 * * 1-5', timezone: 'America/Sao_Paulo' },
+    ]
+    for (const schedule of schedules) {
+      const html = renderToStaticMarkup(
+        createElement(RoutineEditorFormBody, {
+          target: { kind: 'proposal', draft: { ...sampleDraft, schedule }, onConfirmDraft: noop },
+          savedPermissions: [],
+          onClose: noop,
+          onSaveNew: async () => {},
+          onSaveEdit: async () => {},
+          onRemoveSavedPermission: noop,
+        })
+      )
+      expect(html, `native select in mode ${schedule.kind}`).not.toMatch(/<select(?![^>]*aria-hidden="true")/)
+      expect(html, `missing mode labels for ${schedule.kind}`).toContain('Uma vez')
+      expect(html).toContain('Mensal')
+      expect(html).toContain('Cron')
+    }
+  })
 })
