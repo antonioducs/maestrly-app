@@ -5,6 +5,22 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-10
+
+### Added
+
+- **Expanded routine schedule granularity**: local and remote bot routines now
+  support six schedule modes across the desktop editor, chat proposals, agent
+  tools, and mobile status views: multi-time `weekly` schedules (up to 24 times
+  per day), weekday- and time-window-constrained `interval` schedules
+  (including overnight windows), one-time `once` reminders (automatically marked
+  completed and disabled after firing or expiry), `every_days` cadences (`1–365`
+  days), `monthly` schedules (month days, last day `-1`, or nth weekday with
+  optional month filters for quarterly/annual cadences), and 5-field `cron`
+  expressions (with a 15-minute minimum spacing guard). Existing v1 schedules
+  and older bot servers without `routine-schedules-v2` remain fully compatible.
+  See [Routines](docs/routines.md).
+
 ## [0.45.0] - 2026-12-10
 
 ### Added
