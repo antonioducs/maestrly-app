@@ -203,6 +203,9 @@ describe('RoutineEditorDialog', () => {
       expect(html, `missing mode labels for ${schedule.kind}`).toContain('Uma vez')
       expect(html).toContain('Mensal')
       expect(html).toContain('Cron')
+      expect(html, `missing ChoiceMark svg for selected mode ${schedule.kind}`).toMatch(
+        /role="radio" aria-checked="true"[^>]*>[\s\S]*?<svg/
+      )
     }
   })
 })

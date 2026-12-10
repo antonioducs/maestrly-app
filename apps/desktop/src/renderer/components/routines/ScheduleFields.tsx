@@ -1,7 +1,8 @@
-import { useId, useMemo } from 'react'
+import { useId, useMemo, useRef, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
 import { FLEET_ROUTINE_LIMITS } from '@maestrly/bot-fleet-protocol'
+import { ChoiceMark } from '@/components/fleet/ChoiceMark'
 import { SearchSelect, type SearchOption } from '@/components/ui/search-select'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { formatHHMM, formatUpcomingDay } from '@/lib/routines/relative-time'
@@ -160,6 +161,23 @@ export function ScheduleFields({
   const cronInputId = useId()
 
   const modes = allowV2 ? ALL_MODES : V1_MODES
+  const modeRadios = useRef<Array<HTMLButtonElement | null>>([])
+
+  const onModeKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const delta =
+      event.key === 'ArrowRight' || event.key === 'ArrowDown'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+          ? -1
+          : 0
+    if (!delta) return
+    event.preventDefault()
+    const nextIndex = (index + delta + modes.length) % modes.length
+    const nextMode = modes[nextIndex]
+    if (!nextMode) return
+    onChange((prev) => ({ ...prev, mode: nextMode }))
+    modeRadios.current[nextIndex]?.focus()
+  }
 
   const previewDates = useMemo(() => {
     if (!showPreview) return []
@@ -222,17 +240,22 @@ export function ScheduleFields({
           role="radiogroup"
           aria-label={t('editor.scheduleLegend')}
         >
-          {modes.map((mode) => (
+          {modes.map((mode, index) => (
             <button
               key={mode}
+              ref={(el) => {
+                modeRadios.current[index] = el
+              }}
               type="button"
               role="radio"
               aria-checked={value.mode === mode}
+              tabIndex={value.mode === mode ? 0 : -1}
               onClick={() => onChange((prev) => ({ ...prev, mode }))}
+              onKeyDown={(event) => onModeKeyDown(event, index)}
               className="routine-choice"
             >
               <span>{t(MODE_LABEL_KEY[mode] as never)}</span>
-              <span className="routine-mark" />
+              <ChoiceMark selected={value.mode === mode} />
             </button>
           ))}
         </div>
@@ -516,7 +539,7 @@ export function ScheduleFields({
                   className="routine-choice"
                 >
                   <span>{t(by === 'day' ? 'editor.monthlyByDay' : 'editor.monthlyByWeekday')}</span>
-                  <span className="routine-mark" />
+                  <ChoiceMark selected={value.monthlyBy === by} />
                 </button>
               ))}
             </div>
