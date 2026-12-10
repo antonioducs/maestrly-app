@@ -167,6 +167,9 @@ const EXPECTED_TOOL_NAMES = [
   'artifact_get',
   'artifact_list',
   'artifact_open',
+  'artifact_organize',
+  'artifact_folder_manage',
+  'artifact_tag_manage',
   'artifact_comments',
   'artifact_comment_reply',
   'artifact_comment_resolve',
@@ -264,20 +267,23 @@ const EXPECTED_SHAPES: ToolShape[] = [
   shape('debug_inspect', ['frameId']),
   shape('debug_variables', ['ref'], ['ref']),
   shape('debug_evaluate', ['expression', 'frameId'], ['expression']),
-  shape('artifact_create', ['description', 'directory', 'entry', 'files', 'title'], ['title']),
+  shape('artifact_create', ['description', 'directory', 'entry', 'files', 'folderId', 'folderPath', 'tags', 'title'], ['title']),
   shape(
     'artifact_update',
     ['baseVersion', 'delete', 'directory', 'edits', 'entry', 'files', 'id', 'summary'],
     ['baseVersion', 'id']
   ),
   shape('artifact_get', ['id', 'path', 'version'], ['id']),
-  shape('artifact_list', ['scope']),
+  shape('artifact_list', ['folderId', 'folderPath', 'recursive', 'scope', 'tags', 'unfiled']),
   shape('artifact_open', ['id', 'version'], ['id']),
+  shape('artifact_organize', ['addTags', 'folderId', 'folderPath', 'id', 'ids', 'removeTags', 'setTags']),
+  shape('artifact_folder_manage', ['action', 'id', 'name', 'parentId', 'parentPath', 'path'], ['action']),
+  shape('artifact_tag_manage', ['action', 'color', 'id', 'name', 'newName'], ['action']),
   shape('artifact_comments', ['cursor', 'id', 'status', 'version'], ['id']),
   shape('artifact_comment_reply', ['body', 'commentId', 'id'], ['body', 'commentId', 'id']),
   shape('artifact_comment_resolve', ['commentId', 'id'], ['commentId', 'id']),
   shape('artifact_responses', ['cursor', 'id', 'limit'], ['id']),
-  shape('whiteboard_create', ['description', 'ops', 'title'], ['title']),
+  shape('whiteboard_create', ['description', 'folderId', 'folderPath', 'ops', 'tags', 'title'], ['title']),
   shape('whiteboard_read', ['id', 'section', 'since'], ['id']),
   shape('whiteboard_edit', ['baseRevision', 'id', 'ops'], ['baseRevision', 'id', 'ops']),
   shape('whiteboard_snapshot', ['id'], ['id']),
@@ -353,7 +359,7 @@ describe('MCP app tools inventory', () => {
     closeDb()
   })
 
-  it.each([true, false])('gates the eight bot artifact tools by runtime authorization: %s', async (enabled) => {
+  it.each([true, false])('gates the eleven bot artifact tools by runtime authorization: %s', async (enabled) => {
     vi.stubEnv('MAESTRLY_BOT_MODE', '1')
     botState.enabled = enabled
     botState.conversationId = convId
@@ -367,6 +373,9 @@ describe('MCP app tools inventory', () => {
             'artifact_update',
             'artifact_get',
             'artifact_list',
+            'artifact_organize',
+            'artifact_folder_manage',
+            'artifact_tag_manage',
             'artifact_comments',
             'artifact_comment_reply',
             'artifact_comment_resolve',
@@ -481,7 +490,7 @@ describe('MCP app tools inventory', () => {
   it('classifies every registered app-tool exactly once with no orphan policy entries', async () => {
     const registered = (await listToolInventory(convId)).map((tool) => tool.name).sort()
     const classified = Object.keys(APP_TOOL_POLICY).sort()
-    expect(registered).toHaveLength(92)
+    expect(registered).toHaveLength(95)
     expect(classified).toEqual([...registered, ...LINKED_BOARD_TOOL_NAMES, ...BOT_INSTANCE_TOOL_NAMES].sort())
   })
 

@@ -22,28 +22,49 @@ const detail = {
 
 function fakeService() {
   return {
-    create: vi.fn(async () => ({ detail: { ...detail, currentVersion: 1 }, skipped: ['app.js.map'] })),
+    create: vi.fn(async () => ({ detail: { ...detail, currentVersion: 1 }, skipped: ['app.js.map'], folder: null, tags: [] })),
     update: vi.fn(async () => ({ detail, skipped: [] })),
     getForConversation: vi.fn(async () => detail),
+    getEnrichedForConversation: vi.fn(async () => ({ detail, folder: null, tags: [], organizationSupported: false })),
     listFilesForConversation: vi.fn(async () => [
       { path: 'index.html', bytes: 3, contentType: 'text/html; charset=utf-8', text: true },
     ]),
     readTextForConversation: vi.fn(async () => ({ text: '<p>x</p>', truncated: false })),
-    listForConversation: vi.fn(async () => [
-      { ...detail, workspaceId: 'ws-1', conversationId: 'c1', updatedAt: 5, versionCount: 2, ownerKind: 'device' },
-      {
-        ...detail,
-        id: 'B'.repeat(22),
-        kind: 'whiteboard' as const,
-        title: 'Board',
-        currentVersion: 1,
-        workspaceId: null,
-        conversationId: 'c2',
-        updatedAt: 3,
-        versionCount: 1,
-        ownerKind: 'bot',
-      },
-    ]),
+    listEnrichedForConversation: vi.fn(async () => ({
+      artifacts: [
+        {
+          ...detail,
+          workspaceId: 'ws-1',
+          conversationId: 'c1',
+          updatedAt: 5,
+          versionCount: 2,
+          ownerKind: 'device',
+          folderId: null,
+          folderPath: null,
+          tagIds: [],
+          tagNames: [],
+        },
+        {
+          ...detail,
+          id: 'B'.repeat(22),
+          kind: 'whiteboard' as const,
+          title: 'Board',
+          currentVersion: 1,
+          workspaceId: null,
+          conversationId: 'c2',
+          updatedAt: 3,
+          versionCount: 1,
+          ownerKind: 'bot',
+          folderId: null,
+          folderPath: null,
+          tagIds: [],
+          tagNames: [],
+        },
+      ],
+      folders: [],
+      tags: [],
+      organizationSupported: false,
+    })),
     openInConversation: vi.fn(async () => detail),
   }
 }
@@ -210,7 +231,7 @@ describe('artifact tools', () => {
 
   it('lists all artifacts by default, or narrows to project or conversation', async () => {
     const all = JSON.parse((await call('artifact_list', {})).text)
-    expect(service.listForConversation).toHaveBeenCalledWith('c1', 'all')
+    expect(service.listEnrichedForConversation).toHaveBeenCalledWith('c1', { scope: 'all' })
     expect(all).toEqual({
       artifacts: [
         {
@@ -234,9 +255,9 @@ describe('artifact tools', () => {
       ],
     })
     await call('artifact_list', { scope: 'project' })
-    expect(service.listForConversation).toHaveBeenLastCalledWith('c1', 'project')
+    expect(service.listEnrichedForConversation).toHaveBeenLastCalledWith('c1', { scope: 'project' })
     await call('artifact_list', { scope: 'conversation' })
-    expect(service.listForConversation).toHaveBeenLastCalledWith('c1', 'conversation')
+    expect(service.listEnrichedForConversation).toHaveBeenLastCalledWith('c1', { scope: 'conversation' })
   })
 
   it('opens in the drawer, without taking focus from a delegated worker', async () => {

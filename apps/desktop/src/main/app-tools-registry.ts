@@ -11,6 +11,7 @@ import { registerBotModeTools } from './mcp/tools/bot-instance'
 import { registerServerModeTools } from './mcp/tools/server-computer'
 import { registerArtifactTools } from './mcp/tools/artifacts'
 import { registerArtifactCommentTools } from './mcp/tools/artifact-comments'
+import { registerArtifactOrganizationTools } from './mcp/tools/artifact-organization'
 import { registerArtifactResponseTools } from './mcp/tools/artifact-responses'
 import { registerWhiteboardTools } from './mcp/tools/whiteboard'
 import { botRuntimeForConversation } from './fleet/instance'
@@ -49,11 +50,13 @@ export function buildAppToolsServer(conversationId: string): McpServer {
   registerDebugTools(ctx)
   if (!isBotMode()) {
     registerArtifactTools(ctx)
+    registerArtifactOrganizationTools(ctx)
     registerArtifactCommentTools(ctx)
     registerArtifactResponseTools(ctx)
     registerWhiteboardTools(ctx)
   } else if (botRuntimeForConversation(conversationId)?.artifactsEnabled) {
     registerArtifactTools(ctx, undefined, { open: false })
+    registerArtifactOrganizationTools(ctx)
     registerArtifactCommentTools(ctx)
     registerArtifactResponseTools(ctx)
     // A bot cannot open the viewer: the host refuses connections from inside the fleet.

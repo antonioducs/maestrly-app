@@ -88,11 +88,22 @@ export function registerArtifactTools(
 
   const failure = artifactToolFailure(t)
 
-  const published = (result: { detail: { id: string; title: string; currentVersion: number }; skipped: string[] }) =>
+  const published = (result: {
+    detail: { id: string; title: string; currentVersion: number }
+    skipped: string[]
+    folder?: { id: string; path: string } | null
+    tags?: string[]
+  }) =>
     ok(
       JSON.stringify({
         ok: true,
-        artifact: { id: result.detail.id, title: result.detail.title, version: result.detail.currentVersion },
+        artifact: {
+          id: result.detail.id,
+          title: result.detail.title,
+          version: result.detail.currentVersion,
+          ...(result.folder ? { folder: result.folder } : {}),
+          ...(result.tags && result.tags.length ? { tags: result.tags } : {}),
+        },
         skipped: result.skipped,
         note: t('returns.artifacts.note'),
       })
@@ -109,17 +120,27 @@ export function registerArtifactTools(
         files: z.array(inlineFile).optional().describe(t('tools.artifact_create.params.files')),
         directory: z.string().optional().describe(t('tools.artifact_create.params.directory')),
         entry: z.string().optional().describe(t('tools.artifact_create.params.entry')),
+        folderId: z.string().optional().describe(t('tools.artifact_create.params.folderId')),
+        folderPath: z.string().optional().describe(t('tools.artifact_create.params.folderPath')),
+        tags: z.array(z.string()).optional().describe(t('tools.artifact_create.params.tags')),
       },
     },
-    async ({ title, description, files, directory, entry }) => {
+    async ({ title, description, files, directory, entry, folderId, folderPath, tags }) => {
       if ((files === undefined) === (directory === undefined)) return err(t('errors.artifacts.inputConflict'))
+      const org = {
+        ...(folderId !== undefined ? { folderId } : {}),
+        ...(folderPath !== undefined ? { folderPath } : {}),
+        ...(tags !== undefined ? { tags } : {}),
+      }
       try {
         if (files) {
           const decoded = decode(files)
           if ('error' in decoded) return err(decoded.error)
-          return published(await resolveService().create(convId, { title, description, entry, files: decoded.files }))
+          return published(
+            await resolveService().create(convId, { title, description, entry, files: decoded.files, ...org })
+          )
         }
-        return published(await resolveService().create(convId, { title, description, entry, directory }))
+        return published(await resolveService().create(convId, { title, description, entry, directory, ...org }))
       } catch (error) {
         return failure(error)
       }
@@ -184,7 +205,8 @@ export function registerArtifactTools(
     async ({ id, version, path }) => {
       try {
         const service = resolveService()
-        const detail = await service.getForConversation(convId, id)
+        const enriched = await service.getEnrichedForConversation(convId, id)
+        const { detail } = enriched
         const number = version ?? detail.currentVersion
         if (path !== undefined) {
           const file = await service.readTextForConversation(convId, id, number, path)
@@ -199,6 +221,7 @@ export function registerArtifactTools(
               description: detail.description,
               currentVersion: detail.currentVersion,
               version: number,
+              ...(enriched.organizationSupported ? { folder: enriched.folder, tags: enriched.tags } : {}),
               versions: detail.versions.map((v) => ({ number: v.number, summary: v.summary, createdAt: v.createdAt })),
               files: files.map((file) => ({ path: file.path, bytes: file.bytes, text: file.text })),
             },
@@ -219,19 +242,55 @@ export function registerArtifactTools(
       description: t('tools.artifact_list.description'),
       inputSchema: {
         scope: z.enum(['all', 'project', 'conversation']).optional().describe(t('tools.artifact_list.params.scope')),
+        folderId: z.string().optional().describe(t('tools.artifact_list.params.folderId')),
+        folderPath: z.string().optional().describe(t('tools.artifact_list.params.folderPath')),
+        unfiled: z.boolean().optional().describe(t('tools.artifact_list.params.unfiled')),
+        recursive: z.boolean().optional().describe(t('tools.artifact_list.params.recursive')),
+        tags: z.array(z.string()).optional().describe(t('tools.artifact_list.params.tags')),
       },
     },
-    async ({ scope }) => {
+    async ({ scope, folderId, folderPath, unfiled, recursive, tags }) => {
       try {
-        const artifacts = await resolveService().listForConversation(convId, scope ?? 'all')
+        const result = await resolveService().listEnrichedForConversation(convId, {
+          scope: scope ?? 'all',
+          ...(folderId !== undefined ? { folderId } : {}),
+          ...(folderPath !== undefined ? { folderPath } : {}),
+          ...(unfiled !== undefined ? { unfiled } : {}),
+          ...(recursive !== undefined ? { recursive } : {}),
+          ...(tags !== undefined ? { tags } : {}),
+        })
         return ok(
           JSON.stringify(
             {
-              artifacts: artifacts.map((artifact) => ({
+              ...(result.organizationSupported
+                ? {
+                    folders: result.folders.map((folder) => ({
+                      id: folder.id,
+                      name: folder.name,
+                      parentId: folder.parentId,
+                      path: folder.path,
+                      artifactCount: folder.totalArtifactCount,
+                    })),
+                    tags: result.tags.map((tag) => ({
+                      id: tag.id,
+                      name: tag.name,
+                      color: tag.color,
+                      artifactCount: tag.artifactCount,
+                    })),
+                  }
+                : {}),
+              artifacts: result.artifacts.map((artifact) => ({
                 id: artifact.id,
                 kind: artifact.kind ?? 'page',
                 title: artifact.title,
                 currentVersion: artifact.currentVersion,
+                ...(result.organizationSupported
+                  ? {
+                      folderId: artifact.folderId ?? null,
+                      folderPath: artifact.folderPath,
+                      tags: artifact.tagNames,
+                    }
+                  : {}),
                 workspaceId: artifact.workspaceId,
                 conversationId: artifact.conversationId,
                 updatedAt: artifact.updatedAt,

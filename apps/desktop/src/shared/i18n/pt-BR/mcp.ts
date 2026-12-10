@@ -35,6 +35,10 @@ export default {
         directory:
           'pasta a publicar, relativa aos arquivos desta conversa (por exemplo dist); arquivos ocultos e node_modules são ignorados',
         entry: 'arquivo HTML aberto primeiro (padrão index.html)',
+        folderId: 'id de uma pasta existente no servidor onde colocar este artefato (mutuamente exclusivo com folderPath)',
+        folderPath:
+          'caminho de pasta separado por barra, como "Clientes/Acme"; reutiliza pastas existentes e cria os segmentos faltantes',
+        tags: 'nomes de tags a aplicar neste artefato; tags existentes são reutilizadas sem diferenciar maiúsculas e as novas são criadas automaticamente',
       },
     },
     artifact_update: {
@@ -65,13 +69,60 @@ export default {
     artifact_list: {
       title: 'Listar artefatos',
       description:
-        'Lista os artefatos do servidor (páginas e quadros), ou filtra por este projeto com scope=project ou por esta conversa com scope=conversation.',
-      params: { scope: 'all (padrão), project ou conversation' },
+        'Lista os artefatos do servidor (páginas e quadros) junto com as pastas e tags coloridas existentes. Filtra por escopo (all, project, conversation), pasta (folderId, folderPath ou unfiled) e tags (combinação E/AND).',
+      params: {
+        scope: 'all (padrão), project ou conversation',
+        folderId: 'retorna artefatos dentro deste id de pasta (mutuamente exclusivo com folderPath e unfiled)',
+        folderPath: 'retorna artefatos dentro deste caminho de pasta separado por barra, como "Clientes/Acme"',
+        unfiled: 'quando true, retorna apenas artefatos na raiz sem pasta',
+        recursive: 'ao filtrar por folderId ou folderPath, inclui subpastas aninhadas (padrão true)',
+        tags: 'retorna apenas artefatos que tenham todos estes nomes de tags (combinação AND sem diferenciar maiúsculas)',
+      },
     },
     artifact_open: {
       title: 'Abrir artefato',
       description: 'Abre um artefato para o usuário no navegador do drawer desta conversa.',
       params: { id: 'id do artefato', version: 'versão a mostrar (padrão: a atual)' },
+    },
+    artifact_organize: {
+      title: 'Organizar artefatos',
+      description:
+        'Move um ou mais artefatos (páginas ou quadros) para uma pasta (ou de volta à raiz) e/ou define, adiciona ou remove tags sem criar nova versão.',
+      params: {
+        id: 'id de um artefato a organizar (use id ou ids)',
+        ids: 'lista de ids de artefatos a organizar em uma chamada (até 100)',
+        folderId: 'id da pasta de destino, ou string vazia "" para mover para a raiz (mutuamente exclusivo com folderPath)',
+        folderPath:
+          'caminho de pasta de destino como "Clientes/Acme" (cria pastas faltantes), ou string vazia "" para mover para a raiz',
+        setTags: 'substitui todas as tags do(s) artefato(s) por esta lista de nomes (mutuamente exclusivo com addTags/removeTags)',
+        addTags: 'nomes de tags a adicionar (reutiliza existentes sem diferenciar maiúsculas e cria as faltantes)',
+        removeTags: 'nomes de tags a remover do(s) artefato(s)',
+      },
+    },
+    artifact_folder_manage: {
+      title: 'Gerenciar pastas de artefatos',
+      description:
+        'Cria, renomeia, move ou exclui pastas aninhadas de artefatos. Excluir uma pasta remove a pasta e suas subpastas movendo todos os artefatos internos com segurança para a pasta pai (ou raiz) — artefatos nunca são apagados.',
+      params: {
+        action: 'operação a realizar: create, rename, move ou delete',
+        id: 'id da pasta alvo (para rename, move ou delete)',
+        name: 'nome da pasta sem "/" (para create ou rename)',
+        path: 'caminho de pasta separado por barra como "Clientes/Acme": cria segmentos faltantes em create, ou identifica a pasta alvo em rename/move/delete',
+        parentId: 'id da pasta pai (para create ou move), ou string vazia "" para a raiz',
+        parentPath: 'caminho da pasta pai como "Clientes" (para create ou move), ou string vazia "" para a raiz',
+      },
+    },
+    artifact_tag_manage: {
+      title: 'Gerenciar tags de artefatos',
+      description:
+        'Cria, renomeia/troca a cor ou exclui tags de artefatos globalmente no servidor. Cores da paleta: slate, blue, emerald, amber, rose, violet, cyan, orange.',
+      params: {
+        action: 'operação a realizar: create, update ou delete',
+        id: 'id da tag alvo (para update ou delete; ou identifique por name)',
+        name: 'nome da tag (para create, ou para localizar uma tag existente em update/delete)',
+        newName: 'novo nome da tag (para update)',
+        color: 'cor da paleta: slate, blue, emerald, amber, rose, violet, cyan ou orange',
+      },
     },
     artifact_comments: {
       title: 'Ler comentários do artefato',
@@ -118,6 +169,10 @@ export default {
         title: 'título do quadro',
         description: 'descrição curta',
         ops: 'Ops, aplicadas em ordem: card {id, text, shape?: rectangle|ellipse|diamond, color?, at?, in?, width?, suggested?}; text {id, text, size?: s|m|l|xl, at?, in?}; section {id, title, at?, width?, height?}; connect {from, to, id?, label?, dashed?, head?, suggested?}; update {id, text?, title?, color?, shape?, suggested?}; move {id, to?, in?: id da seção ou null}; delete {id, keepContents?}; layout {as: grid|row|column|flow, in?, ids?, gap?}. `at` é {x, y} ou {near: id, side?: right|below|left|above, gap?}; sem ele, o quadro posiciona o elemento. Cores: none, yellow, green, blue, red, violet, orange, gray. Você escolhe os ids (letras, dígitos, - e _) e os usa nas ops seguintes.',
+        folderId: 'id de uma pasta existente no servidor onde colocar este quadro (mutuamente exclusivo com folderPath)',
+        folderPath:
+          'caminho de pasta separado por barra, como "Clientes/Acme"; reutiliza pastas existentes e cria os segmentos faltantes',
+        tags: 'nomes de tags a aplicar neste quadro; tags existentes são reutilizadas sem diferenciar maiúsculas e as novas são criadas automaticamente',
       },
     },
     whiteboard_read: {
@@ -805,7 +860,7 @@ export default {
       quota_exceeded:
         'O limite de armazenamento de artefatos foi atingido. O usuário pode aumentá-lo em Configurações → Artefatos ou excluir artefatos.',
       port_in_use: 'O host de artefatos não conseguiu iniciar: a porta {{port}} está em uso.',
-      already_exists: 'Já existe um artefato com este ID.',
+      already_exists: '{{message}}',
       storage: 'O armazenamento de artefatos falhou: {{message}}',
       host_unavailable: 'O host de artefatos está indisponível. Verifique Configurações → Artefatos.',
       limit_reached: '{{message}}.',
