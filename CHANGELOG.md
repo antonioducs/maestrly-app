@@ -5,6 +5,24 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-10
+
+### Added
+
+- **Artifact multi-select deletion**: adds multi-selection and batch deletion
+  to the Artifacts Center via card checkboxes, a toolbar **Select** toggle,
+  `Cmd/Ctrl+click` toggle, `Shift+click` range selection, keyboard shortcuts
+  (`Cmd/Ctrl+A`, `Delete`/`Backspace`, `Escape`), and a floating bottom action
+  bar showing selected count, storage size, **Select all / Select shown**, and
+  **Delete** (with shared-artifact warnings and retry selection for partial
+  failures).
+
+### Fixed
+
+- **Artifacts Center scroll position on deletion**: preserves the grid scroll
+  position when deleting artifacts while scrolled down and moves focus cleanly
+  to the closest surviving neighbor card without scrolling back to the top.
+
 ## [0.44.3] - 2026-12-08
 
 ### Fixed
