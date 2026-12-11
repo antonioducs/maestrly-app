@@ -48,6 +48,7 @@ import {
 import {
   clipPersistedToolOutput,
   droppedImageText,
+  droppedMediaText,
   nativeSeedContextText,
   renderNativeSeedTranscript,
 } from '../message'
@@ -355,6 +356,10 @@ export function currentMessageInput(
     }
     if (part.kind === 'pdf') {
       prompt.push(pdfFallbackText(part))
+      continue
+    }
+    if (part.kind === 'audio' || part.kind === 'video') {
+      prompt.push(droppedMediaText(part))
       continue
     }
     const label = part.hidden ? `Content referenced by ${part.name}` : `Attached file ${part.name}`

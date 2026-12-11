@@ -5,27 +5,49 @@ import path from 'node:path'
 import { app } from 'electron'
 import type { ChatAttachmentInput, MessagePart } from '../../shared/chat'
 import {
+  MAX_ATTACHMENT_AUDIO_BYTES,
+  MAX_ATTACHMENT_AUDIO_PER_MESSAGE,
+  MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES,
   MAX_ATTACHMENT_IMAGES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_PDF_BYTES,
   MAX_ATTACHMENT_TEXT_BYTES,
+  MAX_ATTACHMENT_VIDEO_BYTES,
+  MAX_ATTACHMENT_VIDEO_PER_MESSAGE,
 } from '../../shared/memory-policy'
 import { IMAGE_FORMATS_BY_MAGIC, sniffImageFormat } from './image-magic'
+import {
+  AUDIO_ARTIFACT_EXTS,
+  sniffAudioFormat,
+  sniffVideoFormat,
+  VIDEO_ARTIFACT_EXTS,
+  type MediaSniffHint,
+} from './media-magic'
 
 export {
+  MAX_ATTACHMENT_AUDIO_BYTES,
+  MAX_ATTACHMENT_AUDIO_PER_MESSAGE,
+  MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES,
   MAX_ATTACHMENT_IMAGES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_PDF_BYTES,
   MAX_ATTACHMENT_TEXT_BYTES,
+  MAX_ATTACHMENT_VIDEO_BYTES,
+  MAX_ATTACHMENT_VIDEO_PER_MESSAGE,
 }
 
-// PDFs share the per-conversation directory but have their own signature check: `sniffImageFormat` stays image-only,
-// so the image readers (and the preview IPC built on them) can never serve a PDF artifact.
+// PDFs, audio and video share the per-conversation directory with separate signature checks: `sniffImageFormat`
+// stays image-only, so the image readers (and the preview IPC built on them) can never serve non-image artifacts.
 const PDF_EXT = 'pdf'
 const PDF_MEDIA_TYPE = 'application/pdf'
-const ARTIFACT_EXTS = [...IMAGE_FORMATS_BY_MAGIC.map((candidate) => candidate.ext), PDF_EXT]
+const ARTIFACT_EXTS = [
+  ...IMAGE_FORMATS_BY_MAGIC.map((candidate) => candidate.ext),
+  PDF_EXT,
+  ...AUDIO_ARTIFACT_EXTS,
+  ...VIDEO_ARTIFACT_EXTS,
+]
 
 function isPdf(buffer: Buffer): boolean {
   return buffer.length >= 5 && buffer.subarray(0, 5).toString('latin1') === '%PDF-'
@@ -135,6 +157,56 @@ export async function savePdfAttachment(args: {
   const artifactId = await writeArtifactAtomically(args.conversationId, PDF_EXT, buffer)
   const label = (args.label ?? '').replace(/\.pdf$/i, '')
   return { artifactId, mediaType: PDF_MEDIA_TYPE, name: attachmentName(label, PDF_EXT), byteSize: buffer.length }
+}
+
+export function decodeAttachmentAudio(
+  input: Uint8Array,
+  hint?: MediaSniffHint
+): { buffer: Buffer; mime: string; ext: string } {
+  const buffer = Buffer.from(input)
+  if (buffer.length === 0 || buffer.length > MAX_ATTACHMENT_AUDIO_BYTES) {
+    throw new AttachmentArtifactError(`The audio attachment exceeds ${MAX_ATTACHMENT_AUDIO_BYTES} bytes.`)
+  }
+  const format = sniffAudioFormat(buffer, hint)
+  if (!format) throw new AttachmentArtifactError('The attachment is not a supported audio format.')
+  return { buffer, mime: format.mime, ext: format.ext }
+}
+
+export async function saveAudioAttachment(args: {
+  conversationId: string
+  bytes: Uint8Array
+  label?: string
+  mediaType?: string
+}): Promise<{ artifactId: string; mediaType: string; name: string; byteSize: number }> {
+  const { buffer, mime, ext } = decodeAttachmentAudio(args.bytes, { name: args.label, mediaType: args.mediaType })
+  const artifactId = await writeArtifactAtomically(args.conversationId, ext, buffer)
+  const label = (args.label ?? '').replace(/\.[^./\\]+$/, '')
+  return { artifactId, mediaType: mime, name: attachmentName(label, ext), byteSize: buffer.length }
+}
+
+export function decodeAttachmentVideo(
+  input: Uint8Array,
+  hint?: MediaSniffHint
+): { buffer: Buffer; mime: string; ext: string } {
+  const buffer = Buffer.from(input)
+  if (buffer.length === 0 || buffer.length > MAX_ATTACHMENT_VIDEO_BYTES) {
+    throw new AttachmentArtifactError(`The video attachment exceeds ${MAX_ATTACHMENT_VIDEO_BYTES} bytes.`)
+  }
+  const format = sniffVideoFormat(buffer, hint)
+  if (!format) throw new AttachmentArtifactError('The attachment is not a supported video format.')
+  return { buffer, mime: format.mime, ext: format.ext }
+}
+
+export async function saveVideoAttachment(args: {
+  conversationId: string
+  bytes: Uint8Array
+  label?: string
+  mediaType?: string
+}): Promise<{ artifactId: string; mediaType: string; name: string; byteSize: number }> {
+  const { buffer, mime, ext } = decodeAttachmentVideo(args.bytes, { name: args.label, mediaType: args.mediaType })
+  const artifactId = await writeArtifactAtomically(args.conversationId, ext, buffer)
+  const label = (args.label ?? '').replace(/\.[^./\\]+$/, '')
+  return { artifactId, mediaType: mime, name: attachmentName(label, ext), byteSize: buffer.length }
 }
 
 /**
@@ -255,14 +327,17 @@ function previewDir(conversationId: string, artifactId?: string): string {
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i
 
 /** The attachment's own name (shown as the viewer's title), reduced to a safe single path segment. */
-function previewFileName(name: string): string {
-  const base = (name.split(/[\\/]/).pop() ?? '').replace(/[\p{Cc}<>:"|?*]+/gu, '-').replace(/\.pdf$/i, '')
+function previewFileName(name: string, ext = PDF_EXT, fallbackStem = 'document'): string {
+  const escapedExt = ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const base = (name.split(/[\\/]/).pop() ?? '')
+    .replace(/[\p{Cc}<>:"|?*]+/gu, '-')
+    .replace(new RegExp(`\\.${escapedExt}$`, 'i'), '')
   const stem = Array.from(base)
     .slice(0, 120)
     .join('')
     .replace(/^[\s.-]+|[\s.]+$/g, '')
-  const safe = stem || 'document'
-  return `${WINDOWS_RESERVED_NAME.test(safe) ? `_${safe}` : safe}.pdf`
+  const safe = stem || fallbackStem
+  return `${WINDOWS_RESERVED_NAME.test(safe) ? `_${safe}` : safe}.${ext}`
 }
 
 async function isSameRegularFile(file: string, bytes: Uint8Array): Promise<boolean> {
@@ -275,23 +350,22 @@ async function isSameRegularFile(file: string, bytes: Uint8Array): Promise<boole
   }
 }
 
-export async function materializePdfPreview(
+async function writeReadOnlyPreview(
   conversationId: string,
-  part: { artifactId?: string; byteSize?: number; name: string }
-): Promise<{ ok: true; path: string } | { ok: false; error: 'not-found' | 'unreadable' | 'invalid' }> {
-  if (!part.artifactId) return { ok: false, error: 'not-found' }
-  const stored = await readAttachmentPdf(conversationId, part.artifactId, part.byteSize)
-  if (!stored.ok) return stored
-  const dir = previewDir(conversationId, part.artifactId)
-  const target = path.join(dir, previewFileName(part.name))
+  artifactId: string,
+  fileName: string,
+  bytes: Uint8Array
+): Promise<{ ok: true; path: string } | { ok: false; error: 'unreadable' }> {
+  const dir = previewDir(conversationId, artifactId)
+  const target = path.join(dir, fileName)
   const tmp = path.join(dir, `.${randomBytes(8).toString('hex')}.tmp`)
   try {
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
-    await fsp.writeFile(tmp, stored.bytes, { mode: 0o400, flag: 'wx' })
+    await fsp.writeFile(tmp, bytes, { mode: 0o400, flag: 'wx' })
     // rename replaces whatever sits at the target (a planted symlink included) without following it.
     await fsp.rename(tmp, target).catch(async (error: unknown) => {
       // Windows refuses to replace a read-only copy or one a viewer holds open; an identical copy is reusable.
-      if (!(await isSameRegularFile(target, stored.bytes))) throw error
+      if (!(await isSameRegularFile(target, bytes))) throw error
     })
   } catch {
     return { ok: false, error: 'unreadable' }
@@ -299,6 +373,31 @@ export async function materializePdfPreview(
     await fsp.rm(tmp, { force: true }).catch(() => {})
   }
   return { ok: true, path: target }
+}
+
+export async function materializePdfPreview(
+  conversationId: string,
+  part: { artifactId?: string; byteSize?: number; name: string }
+): Promise<{ ok: true; path: string } | { ok: false; error: 'not-found' | 'unreadable' | 'invalid' }> {
+  if (!part.artifactId) return { ok: false, error: 'not-found' }
+  const stored = await readAttachmentPdf(conversationId, part.artifactId, part.byteSize)
+  if (!stored.ok) return stored
+  return writeReadOnlyPreview(conversationId, part.artifactId, previewFileName(part.name, PDF_EXT, 'document'), stored.bytes)
+}
+
+export async function materializeMediaPreview(
+  conversationId: string,
+  part: { kind: 'audio' | 'video'; artifactId?: string; byteSize?: number; name: string }
+): Promise<{ ok: true; path: string } | { ok: false; error: 'not-found' | 'unreadable' | 'invalid' }> {
+  if (!part.artifactId) return { ok: false, error: 'not-found' }
+  const stored =
+    part.kind === 'audio'
+      ? await readAttachmentAudio(conversationId, part.artifactId, part.byteSize)
+      : await readAttachmentVideo(conversationId, part.artifactId, part.byteSize)
+  if (!stored.ok) return stored
+  const file = artifactPath(conversationId, part.artifactId)
+  const ext = file ? path.extname(file).slice(1) : part.kind === 'audio' ? 'mp3' : 'mp4'
+  return writeReadOnlyPreview(conversationId, part.artifactId, previewFileName(part.name, ext, part.kind), stored.bytes)
 }
 
 export async function clearAttachmentPreviews(): Promise<void> {
@@ -393,6 +492,110 @@ export function resolveFilePdfBytesSync(
   }
 }
 
+async function readAttachmentMedia(
+  kind: 'audio' | 'video',
+  conversationId: string,
+  artifactId: string,
+  expectedByteSize?: number
+): Promise<
+  | { ok: true; bytes: Uint8Array; mediaType: string; byteSize: number }
+  | { ok: false; error: 'not-found' | 'unreadable' | 'invalid' }
+> {
+  let file: string | null
+  try {
+    file = artifactPath(conversationId, artifactId)
+  } catch {
+    return { ok: false, error: 'invalid' }
+  }
+  if (!file) return { ok: false, error: 'not-found' }
+  const maxBytes = kind === 'audio' ? MAX_ATTACHMENT_AUDIO_BYTES : MAX_ATTACHMENT_VIDEO_BYTES
+  const expected = expectedOf(expectedByteSize)
+  try {
+    const stat = await fsp.lstat(file)
+    if (!validArtifactStat(stat, expected, maxBytes)) return { ok: false, error: 'invalid' }
+  } catch {
+    return { ok: false, error: 'unreadable' }
+  }
+  let buffer: Buffer
+  try {
+    buffer = await fsp.readFile(file)
+  } catch {
+    return { ok: false, error: 'unreadable' }
+  }
+  if (buffer.length === 0 || buffer.length > maxBytes) return { ok: false, error: 'invalid' }
+  if (expected !== null && buffer.length !== expected) return { ok: false, error: 'invalid' }
+  const ext = path.extname(file).slice(1).toLowerCase()
+  const allowedExts: readonly string[] = kind === 'audio' ? AUDIO_ARTIFACT_EXTS : VIDEO_ARTIFACT_EXTS
+  if (!allowedExts.includes(ext)) return { ok: false, error: 'invalid' }
+  const hint: MediaSniffHint = { name: path.basename(file) }
+  const format = kind === 'audio' ? sniffAudioFormat(buffer, hint) : sniffVideoFormat(buffer, hint)
+  if (!format) return { ok: false, error: 'invalid' }
+  return { ok: true, bytes: buffer, mediaType: format.mime, byteSize: buffer.length }
+}
+
+export function readAttachmentAudio(
+  conversationId: string,
+  artifactId: string,
+  expectedByteSize?: number
+): Promise<
+  | { ok: true; bytes: Uint8Array; mediaType: string; byteSize: number }
+  | { ok: false; error: 'not-found' | 'unreadable' | 'invalid' }
+> {
+  return readAttachmentMedia('audio', conversationId, artifactId, expectedByteSize)
+}
+
+export function readAttachmentVideo(
+  conversationId: string,
+  artifactId: string,
+  expectedByteSize?: number
+): Promise<
+  | { ok: true; bytes: Uint8Array; mediaType: string; byteSize: number }
+  | { ok: false; error: 'not-found' | 'unreadable' | 'invalid' }
+> {
+  return readAttachmentMedia('video', conversationId, artifactId, expectedByteSize)
+}
+
+function resolveFileMediaBytesSync(
+  kind: 'audio' | 'video',
+  conversationId: string,
+  part: { artifactId?: string; byteSize?: number; mediaType?: string; name?: string }
+): { bytes: Uint8Array; mediaType: string } | null {
+  if (!part.artifactId) return null
+  try {
+    const file = artifactPath(conversationId, part.artifactId)
+    if (!file) return null
+    const maxBytes = kind === 'audio' ? MAX_ATTACHMENT_AUDIO_BYTES : MAX_ATTACHMENT_VIDEO_BYTES
+    const expected = expectedOf(part.byteSize)
+    if (!validArtifactStat(fs.lstatSync(file), expected, maxBytes)) return null
+    const buffer = fs.readFileSync(file)
+    if (buffer.length === 0 || buffer.length > maxBytes) return null
+    if (expected !== null && buffer.length !== expected) return null
+    const ext = path.extname(file).slice(1).toLowerCase()
+    const allowedExts: readonly string[] = kind === 'audio' ? AUDIO_ARTIFACT_EXTS : VIDEO_ARTIFACT_EXTS
+    if (!allowedExts.includes(ext)) return null
+    const hint: MediaSniffHint = { name: path.basename(file), mediaType: part.mediaType }
+    const format = kind === 'audio' ? sniffAudioFormat(buffer, hint) : sniffVideoFormat(buffer, hint)
+    if (!format) return null
+    return { bytes: buffer, mediaType: format.mime }
+  } catch {
+    return null
+  }
+}
+
+export function resolveFileAudioBytesSync(
+  conversationId: string,
+  part: { artifactId?: string; byteSize?: number; mediaType?: string; name?: string }
+): { bytes: Uint8Array; mediaType: string } | null {
+  return resolveFileMediaBytesSync('audio', conversationId, part)
+}
+
+export function resolveFileVideoBytesSync(
+  conversationId: string,
+  part: { artifactId?: string; byteSize?: number; mediaType?: string; name?: string }
+): { bytes: Uint8Array; mediaType: string } | null {
+  return resolveFileMediaBytesSync('video', conversationId, part)
+}
+
 export async function reconcileOrphanAttachmentTmp(conversationId?: string): Promise<void> {
   const dirs = conversationId ? [conversationDir(conversationId)] : [root()]
   for (const dir of dirs) {
@@ -437,6 +640,24 @@ export async function preserveResendAttachments(
       // Extracted text is recomputed on admission; only the original document bytes need to survive truncation.
       const stored = p.artifactId ? await readAttachmentPdf(conversationId, p.artifactId, p.byteSize) : null
       if (stored?.ok) out.push({ name: p.name, mediaType: PDF_MEDIA_TYPE, kind: 'pdf', bytes: stored.bytes })
+      continue
+    }
+    if (p.kind === 'audio' || p.kind === 'video') {
+      const stored = p.artifactId
+        ? p.kind === 'audio'
+          ? await readAttachmentAudio(conversationId, p.artifactId, p.byteSize)
+          : await readAttachmentVideo(conversationId, p.artifactId, p.byteSize)
+        : null
+      if (stored?.ok) {
+        out.push({
+          name: p.name,
+          mediaType: stored.mediaType,
+          kind: p.kind,
+          bytes: stored.bytes,
+          ...(p.description ? { description: p.description } : {}),
+          ...(p.descriptionModel ? { descriptionModel: p.descriptionModel } : {}),
+        })
+      }
       continue
     }
     if (p.artifactId) {

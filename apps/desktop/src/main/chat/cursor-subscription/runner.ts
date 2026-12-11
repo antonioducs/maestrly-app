@@ -24,7 +24,7 @@ import { buildAppTools, buildMcpTools } from '../mcp'
 import { deleteChatMessage, runnerContextHistory, upsertChatMessage } from '../chat-store'
 import { createDeltaCoalescer } from '../delta-coalescer'
 import { createBackgroundCompactionPrefixNotifier } from '../background-compaction/runner'
-import { droppedImageText, nativeSeedContextText } from '../message'
+import { droppedImageText, droppedMediaText, nativeSeedContextText } from '../message'
 import { harnessEnvironmentContext } from '../harness/host-contracts'
 import { describeEphemeralToolImage } from '../image-interpreter'
 import { resolveFileImageBytesSync } from '../attachment-artifacts'
@@ -205,6 +205,10 @@ export function currentUserInput(
     }
     if (part.kind === 'pdf') {
       textParts.push(pdfFallbackText(part))
+      continue
+    }
+    if (part.kind === 'audio' || part.kind === 'video') {
+      textParts.push(droppedMediaText(part))
       continue
     }
     const label = part.hidden ? `Content referenced by ${part.name}` : `Attached file ${part.name}`

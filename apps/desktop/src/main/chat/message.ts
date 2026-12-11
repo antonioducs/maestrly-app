@@ -14,6 +14,7 @@ import type { ModelMessage } from "ai";
 import {
   chatTodosFromInput,
   toolOutputImages,
+  toolOutputMedia,
   toolOutputText,
   type ChatMessage,
   type MessagePart,
@@ -131,6 +132,16 @@ const zSubagentRunMeta = z
   })
   .passthrough();
 
+const zToolMediaEntry = z.object({
+  id: z.string(),
+  kind: z.enum(["audio", "video"]),
+  mediaType: z.string(),
+  name: z.string().optional(),
+  byteSize: z.number().optional(),
+  description: z.string().optional(),
+  descriptionModel: z.string().optional(),
+});
+
 const zToolState = z.discriminatedUnion("status", [
   z.object({ status: z.literal("pending") }),
   z.object({
@@ -156,6 +167,7 @@ const zToolState = z.discriminatedUnion("status", [
               }),
             )
             .optional(),
+          media: z.array(zToolMediaEntry).optional(),
           structuredContent: z.unknown().optional(),
           isError: z.boolean().optional(),
         }),
@@ -181,6 +193,7 @@ const zToolState = z.discriminatedUnion("status", [
             }),
           )
           .optional(),
+        media: z.array(zToolMediaEntry).optional(),
         structuredContent: z.unknown().optional(),
         isError: z.boolean().optional(),
       }),
@@ -218,7 +231,7 @@ const zPart = z.discriminatedUnion("type", [
     id: z.string(),
     name: z.string(),
     mediaType: z.string(),
-    kind: z.enum(["image", "text", "pdf"]),
+    kind: z.enum(["image", "text", "pdf", "audio", "video"]),
     data: z.string().optional(),
     artifactId: z.string().optional(),
     byteSize: z.number().optional(),
@@ -322,6 +335,33 @@ export function transcriptImageText(
   part: Extract<MessagePart, { type: "file" }>,
 ): string {
   const note = `[image "${part.name}" attached earlier; its pixels are not part of this text transcript]`;
+  const description = part.description?.trim();
+  if (!description) return note;
+  const by = part.descriptionModel ? ` by ${part.descriptionModel}` : "";
+  return `${note}\nDescription${by}:\n${description}`;
+}
+
+/**
+ * Text replacing audio or video attachments on runtimes/models that do not process them natively:
+ * uses the cached interpreter description when present, otherwise an explicit omission note.
+ */
+export function droppedMediaText(
+  part: Extract<MessagePart, { type: "file" }>,
+): string {
+  const label = part.kind === "video" ? "video" : "audio";
+  const description = part.description?.trim();
+  if (!description)
+    return `[${label} "${part.name}" omitted: the selected model cannot process ${label} directly]`;
+  const by = part.descriptionModel ? ` by ${part.descriptionModel}` : "";
+  return `[${label} "${part.name}" — the selected model cannot process ${label} directly, so here is a description${by}]\n${description}`;
+}
+
+/** Text for an audio or video attachment inside a rebuilt text-only transcript. */
+export function transcriptMediaText(
+  part: Extract<MessagePart, { type: "file" }>,
+): string {
+  const label = part.kind === "video" ? "video" : "audio";
+  const note = `[${label} "${part.name}" attached earlier; its raw media is not part of this text transcript]`;
   const description = part.description?.trim();
   if (!description) return note;
   const by = part.descriptionModel ? ` by ${part.descriptionModel}` : "";
@@ -714,6 +754,8 @@ export function toModelMessages(
               filename: f.name,
             });
           else content.push({ type: "text", text: pdfFallbackText(f) });
+        } else if (f.kind === "audio" || f.kind === "video") {
+          content.push({ type: "text", text: droppedMediaText(f) });
         }
         // hidden = injected inline @ mention (f.name already starts with @); otherwise an actual attachment.
         else if (f.hidden)
@@ -966,9 +1008,11 @@ export function renderTranscript(
         if (p.checkpoint === "openai-native") continue;
         if (p.text.trim()) parts.push(p.text.trim());
       } else if (p.type === "file") {
-        // Interpreter description accompanies images in transcripts: the transcript itself is TEXT only
-        // (portable compaction, native thread/session seed); a vision runtime may re-send pixels alongside it.
+        // Interpreter description accompanies images/media in transcripts: the transcript itself is TEXT only
+        // (portable compaction, native thread/session seed); a vision runtime may re-send raw media alongside it.
         if (p.kind === "image") parts.push(imageText(p));
+        else if (p.kind === "audio" || p.kind === "video")
+          parts.push(transcriptMediaText(p));
         else if (p.kind === "pdf") parts.push(pdfFallbackText(p));
         else if (p.data?.trim()) {
           parts.push(
@@ -1001,8 +1045,17 @@ export function renderTranscript(
             ? p.state.output
             : undefined,
         );
+        const media = toolOutputMedia(
+          !p.contextStub &&
+            (p.state.status === "completed" || p.state.status === "running")
+            ? p.state.output
+            : undefined,
+        );
         const imageRefs = images.length
           ? `\nimages: ${images.map((image) => image.name ?? image.mediaType).join(", ")}`
+          : "";
+        const mediaRefs = media.length
+          ? `\nmedia: ${media.map((item) => item.name ?? item.mediaType).join(", ")}`
           : "";
         const clipped = output
           ? clipMiddle(
@@ -1012,7 +1065,7 @@ export function renderTranscript(
             )
           : "";
         parts.push(
-          `[tool ${p.toolName} → ${p.state.status}]${input ? `\ninput: ${input}` : ""}${clipped ? `\noutput:\n${clipped}` : ""}${imageRefs}`,
+          `[tool ${p.toolName} → ${p.state.status}]${input ? `\ninput: ${input}` : ""}${clipped ? `\noutput:\n${clipped}` : ""}${imageRefs}${mediaRefs}`,
         );
       }
     }

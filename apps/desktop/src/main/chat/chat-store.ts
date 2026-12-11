@@ -2570,7 +2570,7 @@ function findAttachmentPart(
   conversationId: string,
   messageId: string,
   partId: string,
-  kind: "image" | "pdf",
+  kind: "image" | "pdf" | "audio" | "video",
 ): Extract<MessagePart, { type: "file" }> | null {
   const row = getDb()
     .prepare(
@@ -2600,6 +2600,32 @@ export function findAttachmentPdfPart(
   partId: string,
 ): Extract<MessagePart, { type: "file" }> | null {
   return findAttachmentPart(conversationId, messageId, partId, "pdf");
+}
+
+/** Ownership check for persisted audio or video attachments (for read-only OS viewer previews). */
+export function findAttachmentMediaPart(
+  conversationId: string,
+  messageId: string,
+  partId: string,
+): (Extract<MessagePart, { type: "file" }> & { kind: "audio" | "video" }) | null {
+  const row = getDb()
+    .prepare(
+      "SELECT parts_json FROM chat_messages WHERE id = ? AND conversation_id = ?",
+    )
+    .get(messageId, conversationId) as { parts_json?: string } | undefined;
+  if (!row) return null;
+  for (const part of parseParts(row.parts_json ?? "[]")) {
+    if (
+      part.type === "file" &&
+      (part.kind === "audio" || part.kind === "video") &&
+      part.id === partId
+    ) {
+      return part as Extract<MessagePart, { type: "file" }> & {
+        kind: "audio" | "video";
+      };
+    }
+  }
+  return null;
 }
 
 export function findGeneratedImagePart(
