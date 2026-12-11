@@ -1,6 +1,7 @@
 import { tool, type ToolSet } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { subagentEnvironment } from '../../src/main/chat/tools/command-shell'
+import { mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
 import { z } from 'zod'
 import { closeAntigravityHostMcpServer } from '../../src/main/chat/antigravity-subscription/host-mcp'
 import type { AntigravitySubscriptionManager } from '../../src/main/chat/antigravity-subscription/manager'
@@ -213,5 +214,63 @@ describe('Antigravity subagent runner', () => {
     })
     expect(result.error).toMatch(/missing/)
     expect(fake.requests('session/prompt')).toHaveLength(0)
+  })
+
+  it('delivers small tool images inline and oversized screenshots via mid-turn steering to the child', async () => {
+    const smallPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+    const largePng = Buffer.concat([Buffer.from(smallPng, 'base64'), Buffer.alloc(12_000, 0x43)]).toString('base64')
+    const largeBytes = Buffer.byteLength(largePng, 'base64')
+    const imageTools: ToolSet = {
+      small_shot: tool({
+        description: 'Small screenshot.',
+        inputSchema: z.object({}),
+        execute: async () =>
+          mcpResultToChatToolOutput({
+            content: [
+              { type: 'text', text: 'child-small' },
+              { type: 'image', data: smallPng, mimeType: 'image/png' },
+            ],
+          }),
+      }),
+      large_shot: tool({
+        description: 'Large screenshot.',
+        inputSchema: z.object({}),
+        execute: async () =>
+          mcpResultToChatToolOutput({
+            content: [
+              { type: 'text', text: 'child-large' },
+              { type: 'image', data: largePng, mimeType: 'image/png' },
+            ],
+          }),
+      }),
+    }
+    const base = args('TOOL small_shot {}', {
+      tools: imageTools,
+      definition: {
+        name: 'worker',
+        description: 'Worker',
+        prompt: 'Inspect screenshots.',
+        source: 'test',
+        tools: ['small_shot', 'large_shot'],
+      } as RunAntigravitySubagentArgs['definition'],
+    })
+
+    const inline = await runAntigravitySubagent(base)
+    expect(inline.error).toBeUndefined()
+    expect(inline.text).toBe('tool-result:child-small[image]')
+    expect(inline.text).not.toContain('[image omitted')
+
+    const steered = await runAntigravitySubagent({ ...base, task: 'TOOLUSAGE large_shot {}' })
+    expect(steered.error).toBeUndefined()
+    expect(steered.text).toContain('tool-result:child-large[Full-resolution image from large_shot')
+    expect(steered.text).toContain(`|steered:image/png:${largeBytes}`)
+    expect(steered.text).not.toContain('[image omitted')
+    expect(steered.usage).toEqual({
+      input: 3000,
+      output: 250,
+      cacheRead: 600,
+      cacheCreate: 0,
+      totalInput: 3600,
+    })
   })
 })

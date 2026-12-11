@@ -2,11 +2,12 @@ import type { ToolSet } from 'ai'
 import { getConversation } from '../../store'
 import type { ChatModelRef } from '../../../shared/chat'
 import type { SubagentExecutionSnapshotV1 } from '../../../shared/subagent-profiles'
-import type { AcpPromptResult, AcpPromptUsage } from '../acp/protocol'
+import type { AcpPromptUsage } from '../acp/protocol'
 import { isAcpMessageChunk } from '../acp/protocol'
 import type { ChatAgent } from '../agents'
 import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
 import type { ResolvedHarness } from '../harness/types'
+import { describeEphemeralToolImage } from '../image-interpreter'
 import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
 import type { NormalizedAiUsage } from '../subagent-runner'
 import { createSubagentTextEmitter, type SubagentTextUpdateHandler } from '../subagent-text-stream'
@@ -32,6 +33,7 @@ import { resolveAntigravityModelValue } from './models'
 import { assertAntigravityPromptFits } from './prompt-limit'
 import { buildAntigravitySystemPrompt } from './session'
 import { releasesApiFailure } from './stream-map'
+import { createAntigravityTurnPrompt } from './turn-prompt'
 
 const FORBIDDEN_CHILD_TOOLS = new Set<string>([
   'task',
@@ -58,6 +60,8 @@ export interface RunAntigravitySubagentArgs {
   /** MCP and app tools, which the catalog lists without schemas when it outgrows its budget. */
   deferrableToolNames?: ReadonlySet<string>
   allowSkillLoader?: boolean
+  /** Override for mid-turn image steering ack timeout (primarily for tests). */
+  steerAckTimeoutMs?: number
   progress?: (line: string) => void
   onTextUpdate?: SubagentTextUpdateHandler
 }
@@ -189,9 +193,25 @@ async function runAntigravitySubagentOnce(
       text += content.text
       emitText(text)
     })
+    const turnPrompt = createAntigravityTurnPrompt({
+      client,
+      sessionId: id,
+      signal: args.signal,
+      cancelGraceMs: 0,
+      ...(args.steerAckTimeoutMs !== undefined ? { steerAckTimeoutMs: args.steerAckTimeoutMs } : {}),
+    })
     childToolset.setActiveTurn({
       tools,
       signal: toolSignal,
+      supportsImages: true,
+      deliverToolImages: turnPrompt.deliverToolImages,
+      describeImage: (image) =>
+        describeEphemeralToolImage({
+          image,
+          conversationId: args.conversationId,
+          cwd: args.cwd,
+          signal: toolSignal,
+        }),
       onToolStart: ({ toolName }) => {
         toolsStarted++
         args.progress?.(`${toolName} started`)
@@ -199,19 +219,12 @@ async function runAntigravitySubagentOnce(
       onToolResult: () => undefined,
     })
     args.progress?.(`Starting subagent ${args.agentName}`)
-    const cancel = () => client.notify('session/cancel', { sessionId: id })
-    args.signal.addEventListener('abort', cancel, { once: true })
-    let result: AcpPromptResult
-    try {
-      result = await client.request<AcpPromptResult>(
-        'session/prompt',
-        { sessionId: id, prompt: [{ type: 'text', text: prompt }] },
-        { signal: args.signal }
-      )
-    } finally {
-      args.signal.removeEventListener('abort', cancel)
+    const { result } = await turnPrompt.run([{ type: 'text', text: prompt }])
+    if (args.signal.aborted) {
+      args.signal.throwIfAborted()
+      throw abortedError(model)
     }
-    if (args.signal.aborted || result.stopReason === 'cancelled') throw abortedError(model)
+    if (!result || result.stopReason === 'cancelled') throw abortedError(model)
     args.manager.assertAccountIdentity(args.accountIdentity)
     failure ??= apiFailure.settle()
     if (failure) throw failure

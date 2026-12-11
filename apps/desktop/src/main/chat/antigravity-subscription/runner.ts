@@ -33,7 +33,6 @@ import { deferredLoadingToolNames } from '../tool-policy'
 import { AcpRpcError } from '../acp/client'
 import {
   ACP_RESOURCE_NOT_FOUND_CODE,
-  type AcpPromptResult,
   type AcpPromptUsage,
   type AcpSessionUpdate,
   isAcpMessageChunk,
@@ -119,6 +118,7 @@ import {
   releasesApiFailure,
 } from './stream-map'
 import { createAntigravityTaskRuntime } from './task-runtime'
+import { createAntigravityTurnPrompt } from './turn-prompt'
 import { SubagentCoordinator } from '../subagent-coordinator'
 import { createExplicitSubagentTurnState } from '../subagent-selection-guard'
 import { detectExplicitSubagentsForTurn } from '../subagent-turn-request'
@@ -178,6 +178,8 @@ export interface RunAntigravitySubscriptionChatArgs {
   /** Host-managed subagent executor; built per turn when absent (see task-runtime.ts). */
   runTask?: AntigravityManagedTaskRunner
   ephemeralSession?: boolean
+  /** Override for mid-turn image steering ack timeout (primarily for tests). */
+  steerAckTimeoutMs?: number
   messageMeta?: {
     source?: ChatMessageSource
     internal?: boolean
@@ -298,10 +300,6 @@ function buildAntigravityTurnUsage(
         }
       : {}),
   }
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms).unref?.())
 }
 
 export async function runAntigravitySubscriptionChat(
@@ -625,10 +623,11 @@ export async function runAntigravitySubscriptionChat(
     const deferredNames = [...deferredLoadingToolNames({ ...mcp.tools, ...app.tools })].filter(
       (name) => !ownedLater(name)
     )
-    // Antigravity never shows MCP tool images to the model, so tool images are always described instead.
+    // Vision-capable models inspect tool images directly (inline <= 10 KiB in MCP, or via mid-turn ACP steering for
+    // larger images); the Image Interpreter only runs for non-vision turns or as a fallback if steering fails.
     const tools = adaptToolSetForModel({
       tools: wrapToolSetWithHooks(rawTools, runnerHookContext(args)),
-      supportsImages: false,
+      supportsImages: !dropImages,
       describeImage,
     })
     if (!runTask && agents.length) {
@@ -942,9 +941,27 @@ export async function runAntigravitySubscriptionChat(
 
     // The turn itself.
     const mapper = createAntigravityStreamMapper(assistantId)
+    const turnPrompt = createAntigravityTurnPrompt({
+      client,
+      sessionId: session.sessionId,
+      signal: args.signal,
+      cancelGraceMs: CANCEL_GRACE_MS,
+      ...(args.steerAckTimeoutMs !== undefined ? { steerAckTimeoutMs: args.steerAckTimeoutMs } : {}),
+      onSteerFallback: (reason, detail) => {
+        chatDiag({
+          kind: 'antigravity-tool-image-steer-fallback',
+          conv: args.conversationId,
+          reason,
+          ...(detail ? { detail: redactAntigravityCredentials(detail).slice(0, 200) } : {}),
+        })
+      },
+    })
     activeToolset.setActiveTurn({
       tools,
       signal: toolSignal,
+      supportsImages: !dropImages,
+      ...(!dropImages ? { deliverToolImages: turnPrompt.deliverToolImages } : {}),
+      describeImage,
       onToolStart: ({ toolCallId, toolName, input }) => {
         mapper.breakTextPart()
         backgroundPrefix.closeAll()
@@ -1015,25 +1032,7 @@ export async function runAntigravitySubscriptionChat(
       }
       for (const event of mapper.push(update)) apply(event)
     })
-    const pending = client.request<AcpPromptResult>('session/prompt', { sessionId: session.sessionId, prompt })
-    let cancelSent = false
-    const cancel = () => {
-      if (cancelSent) return
-      cancelSent = true
-      client.notify('session/cancel', { sessionId: session.sessionId })
-    }
-    args.signal.addEventListener('abort', cancel, { once: true })
-    if (args.signal.aborted) cancel()
-    const outcome = await Promise.race([
-      pending.then((result) => ({ result })),
-      new Promise<{ result: null }>((resolve) => {
-        const giveUp = () => void delay(CANCEL_GRACE_MS).then(() => resolve({ result: null }))
-        if (args.signal.aborted) giveUp()
-        else args.signal.addEventListener('abort', giveUp, { once: true })
-      }),
-    ])
-    args.signal.removeEventListener('abort', cancel)
-    pending.catch(() => undefined)
+    const outcome = await turnPrompt.run(prompt)
     const aborted = args.signal.aborted || outcome.result?.stopReason === 'cancelled'
     const usage = buildAntigravityTurnUsage(outcome.result?.usage, subagentUsage, lastContextUsed, lastContextWindow)
     executionError ??= apiFailure.settle()
@@ -1119,8 +1118,10 @@ export async function runAntigravitySubscriptionChat(
     // turn resumes it; a fresh session would have to replay the whole conversation, which a long one only fits by
     // compacting. Without the acknowledgement the session may still be running and is discarded.
     const reusable =
-      terminal.kind === 'finish' ||
-      (terminal.kind === 'aborted' && outcome.result !== null && activeToolset.wasInitialized())
+      !outcome.tainted &&
+      (terminal.kind === 'finish' ||
+        (terminal.kind === 'aborted' && outcome.result !== null && activeToolset.wasInitialized()))
+    if (outcome.tainted && !ephemeral) retireAntigravitySessionBinding(args.conversationId, session.sessionId)
     if (reusable && !ephemeral && identityCurrent && canPersistSession()) {
       putAntigravitySessionBinding({
         conversationId: args.conversationId,

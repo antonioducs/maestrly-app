@@ -90,6 +90,15 @@ Maestrly's permission prompts, plan and ask modes, and conversation controls. Th
 server only receives automatic approval for calls to that endpoint; other
 permission requests are rejected, except for the image tool described below.
 
+Vision-capable Antigravity turns and subagents receive tool images (such as
+`browser_screenshot`, `computer_screenshot`, `preview_interface`, and external
+MCP image results) directly rather than through the Image Interpreter. Images up
+to 10 KiB travel inline in the MCP tool result; larger images — which the
+Antigravity server would otherwise offload to disk paths the model cannot open —
+are queued into the active turn via a concurrent ACP `session/prompt` before the
+tool call finishes. The Image Interpreter only runs when images are disabled for
+the turn or as a fallback if mid-turn delivery fails.
+
 ## Image generation
 
 With **Image generation** on (**Settings › Maestrly Chat › Tools**), a Google AI

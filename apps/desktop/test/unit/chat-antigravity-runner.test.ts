@@ -6,8 +6,19 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { z } from 'zod'
 import type { ChatStreamEvent } from '../../src/shared/chat'
 
-const h = vi.hoisted(() => ({ mcpTools: {} as Record<string, unknown>, diag: [] as Array<Record<string, unknown>> }))
+const h = vi.hoisted(() => ({
+  mcpTools: {} as Record<string, unknown>,
+  diag: [] as Array<Record<string, unknown>>,
+  describeEphemeralToolImage: vi.fn(async () => null as { text: string; model?: string } | null),
+}))
 vi.mock('../../src/main/chat/diag-log', () => ({ chatDiag: (entry: Record<string, unknown>) => h.diag.push(entry) }))
+vi.mock('../../src/main/chat/image-interpreter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/chat/image-interpreter')>()
+  return {
+    ...actual,
+    describeEphemeralToolImage: h.describeEphemeralToolImage,
+  }
+})
 vi.mock('../../src/main/chat/mcp', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/chat/mcp')>()
   return {
@@ -33,6 +44,7 @@ import {
 } from '../../src/main/chat/antigravity-subscription/session'
 import { getAntigravitySessionBinding } from '../../src/main/chat/antigravity-subscription/session-store'
 import { memorySpaceForConversation } from '../../src/main/memory/spaces'
+import { mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
 import { saveConversationMemoryState } from '../../src/main/store/conversation-memory-state'
 import { PRELOAD_APP_TOOLS_TIMEOUT_MS, preloadAppToolsRegistry } from '../helpers/app-tools'
 import { createFakeAntigravity, type FakeAntigravity, listedToolNames } from '../helpers/antigravity-fake'
@@ -59,6 +71,8 @@ beforeEach(async () => {
   conversationId = makeConversation(makeWorkspace().id, { cwd }).id
   h.mcpTools = { echo }
   h.diag = []
+  h.describeEphemeralToolImage.mockReset()
+  h.describeEphemeralToolImage.mockResolvedValue(null)
   fake = createFakeAntigravity()
   manager = fake.manager()
   await manager.login()
@@ -783,4 +797,152 @@ describe('Antigravity chat runner', () => {
     expect(sessionsWithTools()).toHaveLength(2)
     expect(promptText(fake.requests('session/prompt').at(-1))).toContain('earlier-answer')
   }, 20_000)
+
+  describe('direct tool image delivery', () => {
+    const SMALL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+    const LARGE_PNG_A = Buffer.concat([Buffer.from(SMALL_PNG, 'base64'), Buffer.alloc(12_000, 0x41)]).toString('base64')
+    const LARGE_PNG_B = Buffer.concat([Buffer.from(SMALL_PNG, 'base64'), Buffer.alloc(13_000, 0x42)]).toString('base64')
+    const LARGE_BYTES_A = Buffer.byteLength(LARGE_PNG_A, 'base64')
+    const LARGE_BYTES_B = Buffer.byteLength(LARGE_PNG_B, 'base64')
+
+    const makeShotTool = (base64: string, label: string) =>
+      tool({
+        description: `Capture ${label}.`,
+        inputSchema: z.object({}),
+        execute: async () =>
+          mcpResultToChatToolOutput({
+            content: [
+              { type: 'text', text: label },
+              { type: 'image', data: base64, mimeType: 'image/png' },
+            ],
+          }),
+      })
+
+    it('delivers small tool images inline and oversized screenshots via mid-turn ACP steering without calling the interpreter', async () => {
+      h.mcpTools = {
+        small_shot: makeShotTool(SMALL_PNG, 'small-shot'),
+        large_shot: makeShotTool(LARGE_PNG_A, 'large-shot'),
+      }
+
+      const inline = await turn('TOOL small_shot {}')
+      expect(textOf(inline.events)).toBe('tool-result:small-shot[image]')
+      expect(fake.requests('session/prompt')).toHaveLength(1)
+      expect(h.describeEphemeralToolImage).not.toHaveBeenCalled()
+
+      const steered = await turn('TOOL large_shot {}')
+      expect(textOf(steered.events)).toContain('tool-result:large-shot[Full-resolution image from large_shot')
+      expect(textOf(steered.events)).toContain(`|steered:image/png:${LARGE_BYTES_A}`)
+      expect(h.describeEphemeralToolImage).not.toHaveBeenCalled()
+      // Turn 1 (1 prompt) + Turn 2 (1 initial prompt + 1 mid-turn steer prompt) on the same reused session.
+      const prompts = fake.requests('session/prompt')
+      expect(prompts).toHaveLength(3)
+      const steerPrompt = prompts[2].params as { prompt: Array<Record<string, unknown>> }
+      expect(steerPrompt.prompt[0]).toMatchObject({
+        type: 'text',
+        text: expect.stringContaining('<maestrly_tool_images tool="large_shot"'),
+      })
+      expect(steerPrompt.prompt[1]).toMatchObject({
+        type: 'image',
+        mimeType: 'image/png',
+        dataLength: LARGE_PNG_A.length,
+      })
+      expect(manager.liveSessionCount()).toBe(1)
+    })
+
+    it('sums token usage across superseded prompts and the final steered prompt', async () => {
+      h.mcpTools = { large_shot: makeShotTool(LARGE_PNG_A, 'usage-shot') }
+      const { events } = await turn('TOOLUSAGE large_shot {}')
+      expect(textOf(events)).toContain(`|steered:image/png:${LARGE_BYTES_A}`)
+      expect(events.at(-1)).toMatchObject({
+        kind: 'finish',
+        usage: {
+          usageVersion: 2,
+          input: 3000,
+          output: 250,
+          cachedInput: 600,
+        },
+      })
+    })
+
+    it('serializes concurrent oversized screenshot calls without races', async () => {
+      h.mcpTools = {
+        shot_a: makeShotTool(LARGE_PNG_A, 'shot-a'),
+        shot_b: makeShotTool(LARGE_PNG_B, 'shot-b'),
+      }
+      const { events } = await turn('TOOLS2 shot_a shot_b')
+      const answer = textOf(events)
+      expect(answer).toContain(`image/png:${LARGE_BYTES_A}`)
+      expect(answer).toContain(`image/png:${LARGE_BYTES_B}`)
+      expect(h.describeEphemeralToolImage).not.toHaveBeenCalled()
+      // 1 initial prompt + 2 serialized steer prompts.
+      expect(fake.requests('session/prompt')).toHaveLength(3)
+    })
+
+    it('uses the Image Interpreter when dropImages is true', async () => {
+      h.mcpTools = { large_shot: makeShotTool(LARGE_PNG_A, 'text-only-shot') }
+      h.describeEphemeralToolImage.mockResolvedValue({
+        text: 'Summary from fallback interpreter',
+        model: 'test-interpreter',
+      })
+      const { events } = await turn('TOOL large_shot {}', { dropImages: true })
+      expect(h.describeEphemeralToolImage).toHaveBeenCalledTimes(1)
+      expect(fake.requests('session/prompt')).toHaveLength(1)
+      expect(textOf(events)).toContain('Summary from fallback interpreter')
+      expect(textOf(events)).not.toContain('|steered:')
+    })
+
+    it('falls back to the Image Interpreter when mid-turn steering is rejected', async () => {
+      fake.env.FAKE_ACP_SCENARIO = 'steer-reject'
+      h.mcpTools = { large_shot: makeShotTool(LARGE_PNG_A, 'rejected-shot') }
+      h.describeEphemeralToolImage.mockResolvedValue({
+        text: 'Described after steer rejection',
+        model: 'fallback-model',
+      })
+      const { events } = await turn('TOOL large_shot {}')
+      expect(events.at(-1)?.kind).toBe('finish')
+      expect(h.describeEphemeralToolImage).toHaveBeenCalledTimes(1)
+      expect(textOf(events)).toContain('Described after steer rejection')
+      expect(h.diag).toContainEqual(
+        expect.objectContaining({ kind: 'antigravity-tool-image-steer-fallback', reason: 'error' })
+      )
+      // A clean RPC rejection leaves the original prompt and session intact.
+      expect(manager.liveSessionCount()).toBe(1)
+    })
+
+    it('falls back on steer timeout and discards the tainted session', async () => {
+      fake.env.FAKE_ACP_SCENARIO = 'steer-hang'
+      h.mcpTools = { large_shot: makeShotTool(LARGE_PNG_A, 'hung-shot') }
+      // Establish a bound live session first so we verify timeout retires both live and persisted state.
+      await turn('ECHO warm-up')
+      expect(manager.liveSessionCount()).toBe(1)
+      expect(getAntigravitySessionBinding(conversationId)).toBeDefined()
+
+      h.describeEphemeralToolImage.mockResolvedValue({
+        text: 'Described after steer timeout',
+        model: 'fallback-model',
+      })
+      const { events } = await turn('TOOL large_shot {}', { steerAckTimeoutMs: 60 })
+      expect(events.at(-1)?.kind).toBe('finish')
+      expect(h.describeEphemeralToolImage).toHaveBeenCalledTimes(1)
+      expect(textOf(events)).toContain('Described after steer timeout')
+      expect(h.diag).toContainEqual(
+        expect.objectContaining({ kind: 'antigravity-tool-image-steer-fallback', reason: 'timeout' })
+      )
+      // Tainted session must not be reused on the next turn.
+      expect(manager.liveSessionCount()).toBe(0)
+      expect(getAntigravitySessionBinding(conversationId)).toBeUndefined()
+    })
+
+    it('unblocks without deadlock when aborted during a hung steer', async () => {
+      fake.env.FAKE_ACP_SCENARIO = 'steer-hang'
+      h.mcpTools = { large_shot: makeShotTool(LARGE_PNG_A, 'abort-shot') }
+      const controller = new AbortController()
+      const pending = turn('TOOL large_shot {}', { signal: controller.signal, steerAckTimeoutMs: 10_000 })
+      await vi.waitFor(() => expect(fake.requests('session/prompt')).toHaveLength(2))
+      controller.abort()
+      const { events } = await pending
+      expect(events.at(-1)?.kind).toBe('aborted')
+      expect(h.describeEphemeralToolImage).not.toHaveBeenCalled()
+    })
+  })
 })

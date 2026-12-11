@@ -154,6 +154,7 @@ const openSession = (id, params) => {
     model: 'gemini-3.8-flash-high',
     cancelled: false,
     mcp: null,
+    activeTurn: null,
   }
   sessions.set(id, session)
   mkdirSync(conversationsDir, { recursive: true })
@@ -199,7 +200,57 @@ function lastCommand(prompt) {
 
 let harnessLost = false
 
-async function runPrompt(session, prompt) {
+function steerSummary(steeredPrompts) {
+  if (!steeredPrompts.length) return ''
+  const images = steeredPrompts.flatMap((blocks) =>
+    (blocks ?? [])
+      .filter((block) => block.type === 'image' && typeof block.data === 'string')
+      .map((block) => `${block.mimeType}:${Buffer.byteLength(block.data, 'base64')}`)
+  )
+  return images.length ? `|steered:${images.join(',')}` : ''
+}
+
+async function runMcpTool(session, name, args) {
+  const toolCallId = randomUUID().replaceAll('-', '')
+  // Runtime 1.5.20 rejects a call to a tool its MCP server did not declare before the server sees it.
+  if (!session.mcp?.tools.some((tool) => tool.name === name)) {
+    const message = `unknown tool: "mcp_maestrly_${name}" — check spelling`
+    notifyUpdate(session.id, {
+      sessionUpdate: 'tool_call',
+      toolCallId,
+      title: `Run mcp_maestrly_${name}`,
+      kind: 'other',
+      status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: message } }],
+    })
+    return { errorText: `tool-error:${message}` }
+  }
+  const meta = { mcp: { tool: name, server: 'maestrly' }, is_mcp_tool_call: true }
+  notifyUpdate(session.id, {
+    sessionUpdate: 'tool_call',
+    toolCallId,
+    title: `maestrly_${name}`,
+    kind: 'other',
+    status: 'pending',
+    rawInput: { arguments: args, ...args },
+    _meta: meta,
+  })
+  const decision = await requestClient('session/request_permission', {
+    sessionId: session.id,
+    toolCall: { toolCallId, title: `maestrly_${name}`, kind: 'other', rawInput: { arguments: args }, _meta: meta },
+    options: PERMISSION_OPTIONS,
+  })
+  const selected = decision?.outcome?.outcome === 'selected' ? decision.outcome.optionId : 'cancelled'
+  if (selected !== 'allow' && selected !== 'allow_always') {
+    return { errorText: `permission:${selected}` }
+  }
+  const result = await mcpCall(session, 'tools/call', { name, arguments: args })
+  notifyUpdate(session.id, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', _meta: meta })
+  const text = (result?.content ?? []).map((item) => (item.type === 'text' ? item.text : `[${item.type}]`)).join('')
+  return { result, text }
+}
+
+async function runPrompt(session, prompt, turn) {
   session.cancelled = false
   const command = lastCommand(prompt)
   const [verb, ...rest] = command.split(' ')
@@ -238,53 +289,51 @@ async function runPrompt(session, prompt) {
     chunk(' is what the API answers.')
     return { stopReason: 'end_turn' }
   }
-  if (verb === 'TOOL') {
+  if (verb === 'TOOL' || verb === 'TOOLUSAGE') {
     const [name, ...json] = rest
     const args = json.length ? JSON.parse(json.join(' ')) : {}
-    const toolCallId = randomUUID().replaceAll('-', '')
-    // Runtime 1.5.20 rejects a call to a tool its MCP server did not declare before the server sees it.
-    if (!session.mcp?.tools.some((tool) => tool.name === name)) {
-      const message = `unknown tool: "mcp_maestrly_${name}" — check spelling`
-      notifyUpdate(session.id, {
-        sessionUpdate: 'tool_call',
-        toolCallId,
-        title: `Run mcp_maestrly_${name}`,
-        kind: 'other',
-        status: 'failed',
-        content: [{ type: 'content', content: { type: 'text', text: message } }],
-      })
-      chunk(`tool-error:${message}`)
+    if (verb === 'TOOLUSAGE') {
+      turn.steerUsage = {
+        inputTokens: 1000,
+        outputTokens: 100,
+        cachedReadTokens: 200,
+        cachedWriteTokens: 0,
+        thoughtTokens: 10,
+        totalTokens: 1100,
+      }
+    }
+    turn.steerable = true
+    const called = await runMcpTool(session, name, args)
+    turn.steerable = false
+    if (called.errorText) {
+      chunk(called.errorText)
       return { stopReason: 'end_turn' }
     }
-    const meta = { mcp: { tool: name, server: 'maestrly' }, is_mcp_tool_call: true }
-    notifyUpdate(session.id, {
-      sessionUpdate: 'tool_call',
-      toolCallId,
-      title: `maestrly_${name}`,
-      kind: 'other',
-      status: 'pending',
-      rawInput: { arguments: args, ...args },
-      _meta: meta,
-    })
-    const decision = await requestClient('session/request_permission', {
-      sessionId: session.id,
-      toolCall: { toolCallId, title: `maestrly_${name}`, kind: 'other', rawInput: { arguments: args }, _meta: meta },
-      options: [
-        { optionId: 'allow_always', name: 'Allow Always', kind: 'allow_always' },
-        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
-      ],
-    })
-    const selected = decision?.outcome?.outcome === 'selected' ? decision.outcome.optionId : 'cancelled'
-    if (selected !== 'allow' && selected !== 'allow_always') {
-      chunk(`permission:${selected}`)
-      return { stopReason: 'end_turn' }
+    chunk(
+      `${called.result?.isError ? 'tool-error:' : 'tool-result:'}${called.text}${steerSummary(turn.steeredPrompts)}`
+    )
+    if (verb === 'TOOLUSAGE') {
+      return {
+        stopReason: 'end_turn',
+        usage: {
+          inputTokens: 2000,
+          outputTokens: 150,
+          cachedReadTokens: 400,
+          cachedWriteTokens: 0,
+          thoughtTokens: 25,
+          totalTokens: 2150,
+        },
+      }
     }
-    const result = await mcpCall(session, 'tools/call', { name, arguments: args })
-    notifyUpdate(session.id, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', _meta: meta })
-    const text = (result?.content ?? []).map((item) => (item.type === 'text' ? item.text : `[${item.type}]`)).join('')
-    chunk(`${result?.isError ? 'tool-error:' : 'tool-result:'}${text}`)
-    return { stopReason: 'end_turn' }
+    return { stopReason: session.cancelled ? 'cancelled' : 'end_turn' }
+  }
+  if (verb === 'TOOLS2') {
+    const [first, second] = rest
+    turn.steerable = true
+    const [a, b] = await Promise.all([runMcpTool(session, first, {}), runMcpTool(session, second, {})])
+    turn.steerable = false
+    chunk(`tools2:${a.text ?? a.errorText}+${b.text ?? b.errorText}${steerSummary(turn.steeredPrompts)}`)
+    return { stopReason: session.cancelled ? 'cancelled' : 'end_turn' }
   }
   if (verb === 'NATIVE') {
     const decision = await requestClient('session/request_permission', {
@@ -561,10 +610,31 @@ async function handle(message) {
         }
         return reply(id, { stopReason: 'end_turn' })
       }
+      if (session.activeTurn?.steerable && !session.cancelled) {
+        if (scenario === 'steer-reject') {
+          return fail(id, -32603, 'Mid-turn steering is not supported')
+        }
+        if (scenario === 'steer-hang') {
+          return undefined
+        }
+        const prevId = session.activeTurn.id
+        const steerUsage = session.activeTurn.steerUsage
+        session.activeTurn.steerUsage = undefined
+        session.activeTurn.steeredPrompts.push(params.prompt)
+        session.activeTurn.id = id
+        return reply(prevId, { stopReason: 'end_turn', ...(steerUsage ? { usage: steerUsage } : {}) })
+      }
+      const turn = { id, steeredPrompts: [], steerUsage: undefined, steerable: false }
+      session.activeTurn = turn
       try {
-        return reply(id, await runPrompt(session, params.prompt))
+        const result = await runPrompt(session, params.prompt, turn)
+        const activeId = turn.id
+        if (session.activeTurn === turn) session.activeTurn = null
+        return reply(activeId, result)
       } catch (error) {
-        return fail(id, -32603, error instanceof Error ? error.message : String(error))
+        const activeId = turn.id
+        if (session.activeTurn === turn) session.activeTurn = null
+        return fail(activeId, -32603, error instanceof Error ? error.message : String(error))
       }
     }
     default:

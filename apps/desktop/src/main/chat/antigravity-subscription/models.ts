@@ -102,6 +102,6 @@ export function antigravityModelEfforts(entry: AntigravityModelEntry): Antigravi
 
 export function antigravityModelMeta(entry: AntigravityModelEntry): ChatModelMeta {
   const efforts = antigravityModelEfforts(entry)
-  // Image prompt blocks are native; tool images are described by Maestrly's interpreter instead.
+  // User attachments and tool images are delivered directly (inline <= 10 KiB in MCP, mid-turn ACP steering above).
   return { chatCapable: true, vision: true, reasoning: efforts.length > 0, reasoningEfforts: efforts }
 }
