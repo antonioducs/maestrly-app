@@ -13,12 +13,16 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import { asSchema } from '@ai-sdk/provider-utils'
 import type { Tool, ToolSet } from 'ai'
-import type { ToolOutput } from '../../../shared/chat'
+import { toolOutputImages, type ToolOutput } from '../../../shared/chat'
 import { listenOnFreePort } from '../../net-port'
 import type { AcpMcpServerHttp } from '../acp/protocol'
 import {
+  type DescribeToolImage,
+  describeToolOutputImages,
   modelOutputToChatToolOutput,
+  resolveEphemeralToolImage,
   stripToolOutputMetadata,
+  toolImageTextForModel,
   toolOutputIsError,
   toolOutputToMcpCallResult,
 } from '../tool-output'
@@ -33,10 +37,24 @@ import {
   planAntigravityToolCatalog,
   resolveAntigravityToolName,
 } from './tool-catalog'
+import type { AntigravityToolImagePayload } from './turn-prompt'
+
+/**
+ * Maximum raw image bytes Antigravity CLI 1.5.20+ forwards inline in `ToolResult.Media`
+ * (`McpToolConfig.MaxOutputBytes = 10240`). Larger MCP images are offloaded to unreadable disk paths unless
+ * delivered via mid-turn ACP steering.
+ */
+export const ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES = 10_240
 
 export interface AntigravityActiveTurn {
   tools: ToolSet
   signal: AbortSignal
+  /** Whether the conversation model can inspect images directly (inline <= 10 KiB or via `deliverToolImages`). */
+  supportsImages?: boolean
+  /** Delivers oversized (> 10 KiB) tool images mid-turn via ACP steering before the MCP call returns. */
+  deliverToolImages?: (payload: AntigravityToolImagePayload) => Promise<boolean>
+  /** Fallback image interpreter used only if `deliverToolImages` fails or is unavailable. */
+  describeImage?: DescribeToolImage
   onToolStart(event: { toolCallId: string; toolName: string; input: unknown }): void
   onToolResult(event: { toolCallId: string; toolName: string; output: ToolOutput; isError: boolean }): void
 }
@@ -120,10 +138,97 @@ function errorResult(text: string): McpCallResult {
   return { content: [{ type: 'text', text }], isError: true }
 }
 
-/** Antigravity offloads MCP images to files the model cannot open; images are described before reaching here. */
+/** Safety net for non-vision turns or failed steering fallback: strips raw image blocks from the MCP response. */
 function withoutImages(result: McpCallResult): McpCallResult {
   const content = result.content.map((item) => (item.type === 'image' ? { type: 'text', text: IMAGE_OMITTED } : item))
   return { ...result, content: content.length ? content : [{ type: 'text', text: '(no output)' }] }
+}
+
+function steeredImageNote(toolName: string, toolCallId: string, count: number): string {
+  return count === 1
+    ? `[Full-resolution image from ${toolName} (${toolCallId}) is attached in the following message for direct visual inspection.]`
+    : `[${count} full-resolution images from ${toolName} (${toolCallId}) are attached in order in the following message for direct visual inspection.]`
+}
+
+async function finalizeToolCallResult(args: {
+  turn: AntigravityActiveTurn
+  toolCallId: string
+  toolName: string
+  modelOutput: unknown
+  isError: boolean
+}): Promise<McpCallResult> {
+  const normalized = modelOutputToChatToolOutput(stripToolOutputMetadata(args.modelOutput))
+  const baseResult = toolOutputToMcpCallResult(normalized, { isError: args.isError }) as McpCallResult
+  const hasImageBlock = baseResult.content.some((item) => item.type === 'image')
+  if (!hasImageBlock) {
+    return {
+      ...baseResult,
+      content: baseResult.content.length ? baseResult.content : [{ type: 'text', text: '(no output)' }],
+    }
+  }
+  if (args.turn.supportsImages !== true) {
+    return withoutImages(baseResult)
+  }
+
+  const resolvedImages: Array<{ data: string; mimeType: string; name?: string; bytes: number }> = []
+  for (const image of toolOutputImages(normalized)) {
+    const resolved = resolveEphemeralToolImage(image)
+    if (!resolved) continue
+    resolvedImages.push({
+      data: resolved.data,
+      mimeType: resolved.mediaType,
+      ...(image.name ? { name: image.name } : {}),
+      bytes: Buffer.byteLength(resolved.data, 'base64'),
+    })
+  }
+  if (resolvedImages.length === 0) {
+    return withoutImages(baseResult)
+  }
+  if (resolvedImages.every((image) => image.bytes <= ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES)) {
+    return baseResult
+  }
+
+  // Send every image of this call together in order when any exceeds Antigravity's 10 KiB inline MCP cap.
+  const delivered =
+    !args.turn.signal.aborted && args.turn.deliverToolImages
+      ? await args.turn
+          .deliverToolImages({
+            toolCallId: args.toolCallId,
+            toolName: args.toolName,
+            images: resolvedImages.map(({ data, mimeType, name }) => ({
+              data,
+              mimeType,
+              ...(name ? { name } : {}),
+            })),
+          })
+          .catch(() => false)
+      : false
+
+  const nonImageContent = baseResult.content.filter((item) => item.type !== 'image')
+  if (delivered) {
+    return {
+      ...baseResult,
+      content: [
+        ...nonImageContent,
+        { type: 'text', text: steeredImageNote(args.toolName, args.toolCallId, resolvedImages.length) },
+      ],
+    }
+  }
+
+  if (!args.turn.signal.aborted && args.turn.describeImage) {
+    const described = await describeToolOutputImages(normalized, args.turn.describeImage).catch(() => normalized)
+    const fallbackBlocks = toolOutputImages(described).map((image) => ({
+      type: 'text',
+      text: image.description?.trim() ? toolImageTextForModel(image) : IMAGE_OMITTED,
+    }))
+    if (fallbackBlocks.length) {
+      return {
+        ...baseResult,
+        content: [...nonImageContent, ...fallbackBlocks],
+      }
+    }
+  }
+  return withoutImages(baseResult)
 }
 
 /** The arguments `call_tool` passes on; a model may send them as a JSON string. */
@@ -204,7 +309,7 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
         })
       : output
     turn.onToolResult({ toolCallId, toolName: name, output: canonical, isError })
-    return withoutImages(toolOutputToMcpCallResult(stripToolOutputMetadata(modelOutput), { isError }) as McpCallResult)
+    return await finalizeToolCallResult({ turn, toolCallId, toolName: name, modelOutput, isError })
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error))
   }

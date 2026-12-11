@@ -3,6 +3,7 @@ import { tool, type ToolSet } from 'ai'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
+  ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES,
   type AntigravityActiveTurn,
   type AntigravityHostToolset,
   closeAntigravityHostMcpServer,
@@ -11,6 +12,7 @@ import {
 import { mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+const LARGE_PNG = Buffer.concat([Buffer.from(PNG, 'base64'), Buffer.alloc(12_000, 0x42)]).toString('base64')
 
 const execute = vi.fn(async ({ text }: { text: string }) => `echo:${text}`)
 const tools: ToolSet = {
@@ -267,5 +269,152 @@ describe('Antigravity host MCP server', () => {
     const toolset = await registerAntigravityHostToolset(tools)
     toolset.dispose()
     expect((await post(toolset, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(404)
+  })
+
+  it('returns tool images up to 10 KiB inline when the turn supports images', async () => {
+    expect(Buffer.byteLength(PNG, 'base64')).toBeLessThanOrEqual(ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES)
+    const deliverToolImages = vi.fn(async () => true)
+    const describeImage = vi.fn(async () => ({ text: 'should not run', model: 'interp' }))
+    const toolset = await registerAntigravityHostToolset(tools)
+    const turn = { ...activeTurn(), supportsImages: true, deliverToolImages, describeImage }
+    toolset.setActiveTurn(turn)
+    const result = (await rpc(toolset, 'tools/call', { name: 'shot', arguments: {} })) as {
+      content: Array<Record<string, unknown>>
+    }
+    expect(result.content).toEqual([
+      { type: 'text', text: 'captured' },
+      { type: 'image', data: PNG, mimeType: 'image/png' },
+    ])
+    expect(deliverToolImages).not.toHaveBeenCalled()
+    expect(describeImage).not.toHaveBeenCalled()
+    toolset.dispose()
+  })
+
+  it('delivers oversized (> 10 KiB) tool images via deliverToolImages and omits raw image blocks from MCP JSON', async () => {
+    expect(Buffer.byteLength(LARGE_PNG, 'base64')).toBeGreaterThan(ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES)
+    const bigShotTools: ToolSet = {
+      big_shot: tool({
+        description: 'Large screenshot',
+        inputSchema: z.object({}),
+        execute: async () =>
+          mcpResultToChatToolOutput({
+            content: [
+              { type: 'text', text: 'captured large' },
+              { type: 'image', data: LARGE_PNG, mimeType: 'image/png' },
+            ],
+          }),
+      }),
+    }
+    const deliverToolImages = vi.fn(async () => true)
+    const describeImage = vi.fn(async () => ({ text: 'should not run', model: 'interp' }))
+    const toolset = await registerAntigravityHostToolset(bigShotTools)
+    const turn = { ...activeTurn(), tools: bigShotTools, supportsImages: true, deliverToolImages, describeImage }
+    toolset.setActiveTurn(turn)
+
+    const result = (await rpc(toolset, 'tools/call', { name: 'big_shot', arguments: {} })) as {
+      content: Array<Record<string, unknown>>
+    }
+    expect(deliverToolImages).toHaveBeenCalledTimes(1)
+    expect(deliverToolImages).toHaveBeenCalledWith({
+      toolCallId: turn.starts[0].toolCallId,
+      toolName: 'big_shot',
+      images: [{ data: LARGE_PNG, mimeType: 'image/png' }],
+    })
+    expect(describeImage).not.toHaveBeenCalled()
+    expect(result.content.some((item) => item.type === 'image')).toBe(false)
+    expect(result.content[0]).toEqual({ type: 'text', text: 'captured large' })
+    expect(result.content[1]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining(`big_shot (${turn.starts[0].toolCallId})`),
+    })
+    expect(turn.results[0].output).toMatchObject({ images: [expect.objectContaining({ mediaType: 'image/png' })] })
+    toolset.dispose()
+  })
+
+  it('delivers mixed small and oversized images from one call together in original order', async () => {
+    const mixedTools: ToolSet = {
+      mixed: tool({
+        description: 'Two images',
+        inputSchema: z.object({}),
+        execute: async () =>
+          mcpResultToChatToolOutput({
+            content: [
+              { type: 'text', text: 'two frames' },
+              { type: 'image', data: PNG, mimeType: 'image/png' },
+              { type: 'image', data: LARGE_PNG, mimeType: 'image/png' },
+            ],
+          }),
+      }),
+    }
+    const deliverToolImages = vi.fn(async () => true)
+    const toolset = await registerAntigravityHostToolset(mixedTools)
+    const turn = { ...activeTurn(), tools: mixedTools, supportsImages: true, deliverToolImages }
+    toolset.setActiveTurn(turn)
+
+    const result = (await rpc(toolset, 'tools/call', { name: 'mixed', arguments: {} })) as {
+      content: Array<Record<string, unknown>>
+    }
+    expect(deliverToolImages).toHaveBeenCalledWith({
+      toolCallId: turn.starts[0].toolCallId,
+      toolName: 'mixed',
+      images: [
+        { data: PNG, mimeType: 'image/png' },
+        { data: LARGE_PNG, mimeType: 'image/png' },
+      ],
+    })
+    expect(result.content.some((item) => item.type === 'image')).toBe(false)
+    expect(result.content[1]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('2 full-resolution images'),
+    })
+    toolset.dispose()
+  })
+
+  it('falls back to describeImage or omission notice when deliverToolImages fails', async () => {
+    const bigShotTools: ToolSet = {
+      big_shot: tool({
+        description: 'Large screenshot',
+        inputSchema: z.object({}),
+        execute: async () =>
+          mcpResultToChatToolOutput({
+            content: [
+              { type: 'text', text: 'captured' },
+              { type: 'image', data: LARGE_PNG, mimeType: 'image/png' },
+            ],
+          }),
+      }),
+    }
+    const toolset = await registerAntigravityHostToolset(bigShotTools)
+
+    const describeImage = vi.fn(async () => ({ text: 'A dashboard with red banner', model: 'fallback-vision' }))
+    toolset.setActiveTurn({
+      ...activeTurn(),
+      tools: bigShotTools,
+      supportsImages: true,
+      deliverToolImages: vi.fn(async () => false),
+      describeImage,
+    })
+    const withInterpreter = (await rpc(toolset, 'tools/call', { name: 'big_shot', arguments: {} })) as {
+      content: Array<{ type: string; text?: string }>
+    }
+    expect(describeImage).toHaveBeenCalledTimes(1)
+    expect(withInterpreter.content.some((item) => item.type === 'image')).toBe(false)
+    expect(withInterpreter.content.map((item) => item.text).join('\n')).toContain('A dashboard with red banner')
+
+    toolset.setActiveTurn({
+      ...activeTurn(),
+      tools: bigShotTools,
+      supportsImages: true,
+      deliverToolImages: vi.fn(async () => false),
+      describeImage: vi.fn(async () => null),
+    })
+    const withoutInterpreter = (await rpc(toolset, 'tools/call', { name: 'big_shot', arguments: {} })) as {
+      content: Array<{ type: string; text?: string }>
+    }
+    expect(withoutInterpreter.content).toContainEqual({
+      type: 'text',
+      text: '[image omitted: not visible to this model]',
+    })
+    toolset.dispose()
   })
 })
