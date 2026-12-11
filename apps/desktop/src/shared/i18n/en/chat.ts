@@ -843,6 +843,10 @@ export default {
     pdfPages_other: '{{count}} pages',
     openPdf: 'Open {{name}}',
     pdfOpenFailed: "Couldn't open the PDF. Click to try again.",
+    audioBadge: 'AUDIO',
+    videoBadge: 'VIDEO',
+    openMedia: 'Open {{name}}',
+    mediaOpenFailed: "Couldn't open the media file. Click to try again.",
     editResend: 'Edit and resend',
     emptyState:
       'Chat with a model using an AI subscription you already have, or a direct API. File and shell tools ask for approval before acting.',
@@ -1773,7 +1777,7 @@ export default {
     toggleOn: 'On',
     toggleOff: 'Off',
     imageInterpreterDescription:
-      "When the conversation's model can't read images, this model describes the attachment and the conversation's model receives the text. The description is generated once per image and cached. Off: the image is dropped from the context, as before.",
+      "When the conversation's model can't read images, audio, or video natively, this model describes the attachment and the conversation's model receives the text. The description is generated once per attachment and cached. Off: unsupported media is omitted from the context.",
     imageInterpreterNoVisionWarning:
       "This model's catalog says it does not accept images — pick one with vision, or the description will fail and the attachment will be dropped.",
     noKeyParen: '(no key)',

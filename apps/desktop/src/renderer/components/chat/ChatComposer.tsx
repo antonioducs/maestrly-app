@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUp, Square, X, FileText, Paperclip } from 'lucide-react'
+import { ArrowUp, Square, X, FileAudio, FileText, FileVideo, Paperclip } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { hasDraggedFiles } from '@/lib/attachment-kind'
 import type { StructuredAgentMentionDraft } from '../../../shared/chat-agent-mentions'
@@ -337,9 +337,25 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                   key={a.id}
                   className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[12px] text-foreground"
                 >
-                  <FileText className="h-3.5 w-3.5 text-muted-foreground" />
+                  {a.kind === 'audio' ? (
+                    <FileAudio className="h-3.5 w-3.5 text-muted-foreground" />
+                  ) : a.kind === 'video' ? (
+                    <FileVideo className="h-3.5 w-3.5 text-muted-foreground" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 text-muted-foreground" />
+                  )}
                   {a.kind === 'pdf' && (
                     <span className="text-[10px] font-medium uppercase text-muted-foreground">PDF</span>
+                  )}
+                  {a.kind === 'audio' && (
+                    <span className="text-[10px] font-medium uppercase text-muted-foreground">
+                      {t('messages.audioBadge')}
+                    </span>
+                  )}
+                  {a.kind === 'video' && (
+                    <span className="text-[10px] font-medium uppercase text-muted-foreground">
+                      {t('messages.videoBadge')}
+                    </span>
                   )}
                   <span className="max-w-[180px] truncate">{a.name}</span>
                   <button

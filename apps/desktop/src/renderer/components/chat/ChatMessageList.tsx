@@ -47,6 +47,7 @@ import { GeneratedImageCard } from './GeneratedImageCard'
 import { ChatImageLightbox } from './ChatImageLightbox'
 import { AttachmentImage } from './AttachmentImage'
 import { PdfAttachmentChip } from './PdfAttachmentChip'
+import { MediaAttachmentChip } from './MediaAttachmentChip'
 import { ReviewReceiptCard, type ReviewReceiptActions } from './review/ReviewReceiptCard'
 import type { ReviewJobInfo } from '../../../shared/review'
 import { CUT_FINISH_REASONS, toolOutputText } from '../../../shared/chat'
@@ -490,6 +491,8 @@ function FileParts({
           </span>
         ) : f.kind === 'pdf' ? (
           <PdfAttachmentChip key={f.id} part={f} conversationId={conversationId} messageId={messageId} />
+        ) : f.kind === 'audio' || f.kind === 'video' ? (
+          <MediaAttachmentChip key={f.id} part={f} conversationId={conversationId} messageId={messageId} />
         ) : (
           <span
             key={f.id}

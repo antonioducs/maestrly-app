@@ -850,6 +850,10 @@ export default {
     pdfPages_other: '{{count}} páginas',
     openPdf: 'Abrir {{name}}',
     pdfOpenFailed: 'Não foi possível abrir o PDF. Clique para tentar de novo.',
+    audioBadge: 'ÁUDIO',
+    videoBadge: 'VÍDEO',
+    openMedia: 'Abrir {{name}}',
+    mediaOpenFailed: 'Não foi possível abrir o arquivo de mídia. Clique para tentar de novo.',
     editResend: 'Editar e reenviar',
     emptyState:
       'Converse com um modelo usando uma assinatura de IA que você já tem, ou uma API direta. As ferramentas de arquivo e shell pedem aprovação antes de agir.',
@@ -1791,7 +1795,7 @@ export default {
     toggleOn: 'Ligado',
     toggleOff: 'Desligado',
     imageInterpreterDescription:
-      'Quando o modelo da conversa não lê imagens, este modelo descreve o anexo e o modelo da conversa recebe o texto. A descrição é gerada uma vez por imagem e fica em cache. Desligado: a imagem sai do contexto, como antes.',
+      'Quando o modelo da conversa não lê imagens, áudio ou vídeo nativamente, este modelo descreve o anexo e o modelo da conversa recebe o texto. A descrição é gerada uma vez por anexo e fica em cache. Desligado: mídias não suportadas saem do contexto.',
     imageInterpreterNoVisionWarning:
       'O catálogo deste modelo diz que ele não aceita imagens — escolha um com visão, senão a descrição falha e o anexo é descartado.',
     noKeyParen: '(sem chave)',
