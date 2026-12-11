@@ -305,6 +305,7 @@ import {
   clearChatMessages,
   deleteChatMessagesFrom,
   findAttachmentImagePart,
+  findAttachmentMediaPart,
   findAttachmentPdfPart,
   findGeneratedImagePart,
   getChatMessage,
@@ -330,10 +331,19 @@ import { readGeneratedImage } from './generated-images'
 import {
   decodeLegacyAttachmentData,
   deleteAttachmentImages,
+  MAX_ATTACHMENT_AUDIO_BYTES,
+  MAX_ATTACHMENT_AUDIO_PER_MESSAGE,
+  MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE,
+  MAX_ATTACHMENT_VIDEO_BYTES,
+  MAX_ATTACHMENT_VIDEO_PER_MESSAGE,
+  materializeMediaPreview,
   materializePdfPreview,
   readAttachmentImage,
   preserveResendAttachments,
+  saveAudioAttachment,
+  saveVideoAttachment,
 } from './attachment-artifacts'
+import { sniffMediaFormat } from './media-magic'
 import { AttachmentAdmissionError, admitChatAttachments } from './attachment-admission'
 import { clearEphemeralToolImages, getEphemeralToolImage, getEphemeralToolImageCacheSnapshot } from './tool-output'
 import { onSubagentSessionChanged } from './subagent-session'
@@ -493,6 +503,7 @@ import {
   type StandardToMaestroResult,
 } from '../../shared/conversation-experience'
 import type {
+  ChatAttachmentMediaFileResult,
   ChatAttachmentPdfFileResult,
   ChatMode,
   ChatOpenAttachmentResult,
@@ -2976,8 +2987,35 @@ async function listDir(absDir: string, cwd: string, limit = 400): Promise<string
   return out
 }
 
-/** Resolves a mention → HIDDEN file part (file contents or directory listing). Prevents escaping cwd. */
-async function readMentionPart(cwd: string, m: Mention): Promise<MessagePart | null> {
+export interface MentionMediaBudget {
+  conversationId: string
+  onArtifactCreated: (artifactId: string) => void
+  remainingAudioCount: number
+  remainingVideoCount: number
+  remainingBinaryBytes: number
+}
+
+function formatMiB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+async function readFileHeader(abs: string, maxBytes = 64): Promise<Buffer> {
+  const handle = await fsp.open(abs, 'r')
+  try {
+    const buf = Buffer.alloc(maxBytes)
+    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0)
+    return buf.subarray(0, bytesRead)
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Resolves a mention → HIDDEN file part (file contents, media artifact, or directory listing). Prevents escaping cwd. */
+export async function readMentionPart(
+  cwd: string,
+  m: Mention,
+  mediaBudget?: MentionMediaBudget
+): Promise<MessagePart | null> {
   const clean = m.path.replace(/\/+$/, '')
   if (!clean) return null
   const abs = path.resolve(cwd, clean)
@@ -2996,6 +3034,58 @@ async function readMentionPart(cwd: string, m: Mention): Promise<MessagePart | n
         kind: 'text',
         data: `Contents of folder ${clean}/ (${files.length} file(s)):\n${body}`,
         hidden: true,
+      }
+    }
+    if (!m.startLine && st.isFile() && st.size > 0) {
+      const head = await readFileHeader(abs, 64)
+      const media = sniffMediaFormat(head, { name: clean })
+      if (media) {
+        const perFileLimit = media.kind === 'audio' ? MAX_ATTACHMENT_AUDIO_BYTES : MAX_ATTACHMENT_VIDEO_BYTES
+        const countRemaining =
+          media.kind === 'audio'
+            ? (mediaBudget?.remainingAudioCount ?? 0)
+            : (mediaBudget?.remainingVideoCount ?? 0)
+        const binaryRemaining = mediaBudget?.remainingBinaryBytes ?? 0
+        if (!mediaBudget || st.size > perFileLimit || countRemaining <= 0 || st.size > binaryRemaining) {
+          return {
+            type: 'file',
+            id: randomUUID(),
+            name: `@${clean}`,
+            mediaType: 'text/plain',
+            kind: 'text',
+            data: `[Referenced ${media.kind} @${clean} (${formatMiB(st.size)}) exceeds Maestrly's inline media limit and could not be attached directly.]`,
+            hidden: true,
+          }
+        }
+        const bytes = await fsp.readFile(abs)
+        const stored =
+          media.kind === 'audio'
+            ? await saveAudioAttachment({
+                conversationId: mediaBudget.conversationId,
+                bytes,
+                label: clean,
+                mediaType: media.mime,
+              })
+            : await saveVideoAttachment({
+                conversationId: mediaBudget.conversationId,
+                bytes,
+                label: clean,
+                mediaType: media.mime,
+              })
+        mediaBudget.onArtifactCreated(stored.artifactId)
+        if (media.kind === 'audio') mediaBudget.remainingAudioCount -= 1
+        else mediaBudget.remainingVideoCount -= 1
+        mediaBudget.remainingBinaryBytes -= stored.byteSize
+        return {
+          type: 'file',
+          id: randomUUID(),
+          name: `@${clean}`,
+          mediaType: stored.mediaType,
+          kind: media.kind,
+          artifactId: stored.artifactId,
+          byteSize: stored.byteSize,
+          hidden: true,
+        }
       }
     }
     let content = await fsp.readFile(abs, 'utf8')
@@ -4598,8 +4688,25 @@ async function startSendAttempt(
     }
     // Mentions and extra internal parts enter the projection before any persistence (mentions in skill ARGS
     // also count: the original text is the source).
+    const existingAudioCount = parts.filter((part) => part.type === 'file' && part.kind === 'audio').length
+    const existingVideoCount = parts.filter((part) => part.type === 'file' && part.kind === 'video').length
+    const existingBinaryBytes = parts.reduce(
+      (sum, part) =>
+        part.type === 'file' &&
+        (part.kind === 'image' || part.kind === 'pdf' || part.kind === 'audio' || part.kind === 'video')
+          ? sum + (part.byteSize ?? 0)
+          : sum,
+      0
+    )
+    const mentionMediaBudget: MentionMediaBudget = {
+      conversationId,
+      onArtifactCreated: (artifactId) => createdArtifactIds.push(artifactId),
+      remainingAudioCount: Math.max(0, MAX_ATTACHMENT_AUDIO_PER_MESSAGE - existingAudioCount),
+      remainingVideoCount: Math.max(0, MAX_ATTACHMENT_VIDEO_PER_MESSAGE - existingVideoCount),
+      remainingBinaryBytes: Math.max(0, MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE - existingBinaryBytes),
+    }
     for (const m of uniqueMentions(text)) {
-      const p = await readMentionPart(conv.cwd, m)
+      const p = await readMentionPart(conv.cwd, m, mentionMediaBudget)
       if (p) parts.push(p)
     }
     for (const part of hiddenParts) parts.push(part)
@@ -10742,6 +10849,36 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
       _e,
       payload?: { conversationId?: string; messageId?: string; partId?: string }
     ): Promise<ChatAttachmentPdfFileResult> => attachmentPdfCopy(payload)
+  )
+  /** A read-only copy of a message's audio or video attachment, checked to belong to the conversation. */
+  const attachmentMediaCopy = async (payload?: { conversationId?: string; messageId?: string; partId?: string }) => {
+    const conversationId = typeof payload?.conversationId === 'string' ? payload.conversationId : ''
+    const messageId = typeof payload?.messageId === 'string' ? payload.messageId : ''
+    const partId = typeof payload?.partId === 'string' ? payload.partId : ''
+    if (!conversationId || !messageId || !partId) return { ok: false as const, error: 'not-found' as const }
+    const part = findAttachmentMediaPart(conversationId, messageId, partId)
+    if (!part) return { ok: false as const, error: 'not-found' as const }
+    return materializeMediaPreview(conversationId, part)
+  }
+  deps.mhandle(
+    'chat:open-attachment-media',
+    async (
+      _e,
+      payload?: { conversationId?: string; messageId?: string; partId?: string }
+    ): Promise<ChatOpenAttachmentResult> => {
+      const preview = await attachmentMediaCopy(payload)
+      if (!preview.ok) return preview
+      const error = await shell.openPath(preview.path)
+      if (error) console.warn('[chat] Could not open media attachment:', error)
+      return error ? { ok: false, error: 'open-failed' } : { ok: true }
+    }
+  )
+  deps.mhandle(
+    'chat:attachment-media-file',
+    (
+      _e,
+      payload?: { conversationId?: string; messageId?: string; partId?: string }
+    ): Promise<ChatAttachmentMediaFileResult> => attachmentMediaCopy(payload)
   )
   deps.mhandle(
     'chat:send',
