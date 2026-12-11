@@ -42,6 +42,7 @@ import {
   chatToolOutputToAiSdkOutput,
   codexContentItemsToChatToolOutput,
   describeToolOutputImages,
+  describeToolOutputMedia,
   mcpResultToChatToolOutput,
   modelOutputToChatToolOutput,
   stripToolOutputMetadata,
@@ -1158,6 +1159,9 @@ interface RequestRoute {
     describeImage: (
       image: import('../../../shared/chat').ChatToolImage
     ) => Promise<{ text: string; model?: string } | null>
+    describeMedia?: (
+      media: import('../../../shared/chat').ChatToolMedia
+    ) => Promise<{ text: string; model?: string } | null>
   }
 }
 
@@ -1427,14 +1431,20 @@ async function runRoutedTool(args: {
     const dropImages = route.imageProjection?.dropImages() === true
     const supportsAudio = route.imageProjection?.supportsAudio?.() === true
     const hasToolMedia = Boolean(result.toolOutput && toolOutputMedia(result.toolOutput).length > 0)
+    let projectedToolOutput = result.toolOutput
+    if (projectedToolOutput && dropImages) {
+      projectedToolOutput = await describeToolOutputImages(projectedToolOutput, route.imageProjection?.describeImage)
+    }
+    if (projectedToolOutput && hasToolMedia) {
+      projectedToolOutput = await describeToolOutputMedia(
+        projectedToolOutput,
+        route.imageProjection?.describeMedia,
+        (item) => item.kind === 'video' || !supportsAudio || !CODEX_AUDIO_MEDIA_TYPES.has(item.mediaType)
+      )
+    }
     const modelOutput =
-      result.toolOutput && (dropImages || hasToolMedia)
-        ? toolOutputToCodexContentItems(
-            dropImages
-              ? await describeToolOutputImages(result.toolOutput, route.imageProjection?.describeImage)
-              : result.toolOutput,
-            { dropImages, supportsAudio }
-          )
+      projectedToolOutput && (dropImages || hasToolMedia)
+        ? toolOutputToCodexContentItems(projectedToolOutput, { dropImages, supportsAudio })
         : (result.contentItems ?? [{ type: 'inputText' as const, text: result.error || result.output }])
     return {
       contentItems: clipCodexContentItems(modelOutput),
@@ -2959,6 +2969,8 @@ export async function runCodexSubscriptionChat(
       supportsAudio: () => currentSupportsAudio,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     },
   }
   let routeRegistration = registerRequestRoute(currentClient, canResume ? existing.threadId : '', route)

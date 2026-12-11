@@ -345,7 +345,13 @@ import {
 } from './attachment-artifacts'
 import { sniffMediaFormat } from './media-magic'
 import { AttachmentAdmissionError, admitChatAttachments } from './attachment-admission'
-import { clearEphemeralToolImages, getEphemeralToolImage, getEphemeralToolImageCacheSnapshot } from './tool-output'
+import {
+  clearEphemeralToolImages,
+  clearEphemeralToolMedia,
+  getEphemeralToolImage,
+  getEphemeralToolImageCacheSnapshot,
+  getEphemeralToolMediaCacheSnapshot,
+} from './tool-output'
 import { onSubagentSessionChanged } from './subagent-session'
 import {
   findSubagentSession,
@@ -9975,6 +9981,12 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
     oldestAgeMs: null,
     ...getEphemeralToolImageCacheSnapshot(),
   }))
+  registerPerformanceCache('tool-media', () => ({
+    id: 'tool-media',
+    kind: 'binary-media-lru',
+    oldestAgeMs: null,
+    ...getEphemeralToolMediaCacheSnapshot(),
+  }))
   getBroker() // Ensure broker + wiring.
   registerSubagentProfileIpc(deps)
   registerMaestroIpc(deps, { getGlobalOrchestratorProfile: getGlobalMaestroOrchestratorProfile })
@@ -11812,6 +11824,7 @@ export function disposeChat(): Promise<void> {
       disposeMcpRuntime(),
     ])
     clearEphemeralToolImages()
+    clearEphemeralToolMedia()
     for (const providerId of grokProviderIds) invalidateProvider(providerId)
   })()
   return chatDisposePromise
