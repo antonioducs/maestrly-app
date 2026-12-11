@@ -74,6 +74,8 @@ import type {
   FleetUiOpenRequest,
   FleetAddApiKeyAccountRequest,
   FleetImageMediaType,
+  FleetAudioMediaType,
+  FleetVideoMediaType,
   FleetConversationOp,
 } from '@maestrly/bot-fleet-protocol'
 import type {
@@ -139,11 +141,11 @@ export type FleetCreateBotInput = Omit<FleetCreateBotRequest, 'idempotencyKey' |
 /** An owner memory entry is global (`environmentId` null or absent) or seen only by the bots of one environment. */
 export type FleetOwnerMemoryCreateInput = { content: string; replacesId?: string; environmentId?: string | null }
 export type FleetScreenData = { channelId: string; data: ArrayBuffer }
-/** An image the owner attaches from the Mac; main base64-encodes it for the gateway. */
+/** An attachment the owner sends from the Mac; main base64-encodes it for the gateway. */
 export type FleetOutgoingAttachment = {
-  kind?: 'image' | 'pdf' | 'text'
+  kind?: 'image' | 'pdf' | 'text' | 'audio' | 'video'
   name: string
-  mediaType: FleetImageMediaType | 'application/pdf' | 'text/plain'
+  mediaType: FleetImageMediaType | FleetAudioMediaType | FleetVideoMediaType | 'application/pdf' | 'text/plain'
   data: Uint8Array
 }
 /** Bytes of a bot image (a FleetImageRef from the transcript). */

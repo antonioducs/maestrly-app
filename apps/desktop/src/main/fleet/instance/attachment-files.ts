@@ -1,6 +1,6 @@
 import { fleetFileRefSchema, type FleetFileRef } from '@maestrly/bot-fleet-protocol'
 import type { ChatMessage } from '../../../shared/chat'
-import { readAttachmentPdf } from '../../chat/attachment-artifacts'
+import { readAttachmentAudio, readAttachmentPdf, readAttachmentVideo } from '../../chat/attachment-artifacts'
 import { imageId } from './images'
 
 /** Only a persisted file part of this conversation can resolve an attachment download. */
@@ -16,18 +16,33 @@ export async function readConversationFile(
       if (part.type !== 'file' || part.hidden || part.kind === 'image' || imageId('a', message.id, part.id) !== fileId)
         continue
       let bytes: Uint8Array
+      let mediaType: string
       if (part.kind === 'pdf') {
         if (!part.artifactId) return null
         const stored = await readAttachmentPdf(conversationId, part.artifactId, part.byteSize)
         if (!stored.ok) return null
         bytes = stored.bytes
+        mediaType = 'application/pdf'
+      } else if (part.kind === 'audio') {
+        if (!part.artifactId) return null
+        const stored = await readAttachmentAudio(conversationId, part.artifactId, part.byteSize)
+        if (!stored.ok) return null
+        bytes = stored.bytes
+        mediaType = stored.mediaType
+      } else if (part.kind === 'video') {
+        if (!part.artifactId) return null
+        const stored = await readAttachmentVideo(conversationId, part.artifactId, part.byteSize)
+        if (!stored.ok) return null
+        bytes = stored.bytes
+        mediaType = stored.mediaType
       } else if (part.kind === 'text') {
         bytes = Buffer.from(part.data ?? '', 'utf8')
+        mediaType = 'text/plain'
       } else continue
       const ref = fleetFileRefSchema.safeParse({
         id: fileId,
         name: part.name.slice(0, 200) || 'attachment',
-        mediaType: part.kind === 'pdf' ? 'application/pdf' : 'text/plain',
+        mediaType,
         byteSize: bytes.byteLength,
       })
       return ref.success ? { ref: ref.data, bytes } : null

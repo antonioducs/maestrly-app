@@ -9,7 +9,12 @@ import {
   type FleetRoutineRunMedia,
 } from '@maestrly/bot-fleet-protocol'
 import type { ChatMessage, MessagePart } from '../../../shared/chat'
-import { readAttachmentImage, readAttachmentPdf } from '../../chat/attachment-artifacts'
+import {
+  readAttachmentAudio,
+  readAttachmentImage,
+  readAttachmentPdf,
+  readAttachmentVideo,
+} from '../../chat/attachment-artifacts'
 import { listChatMessagesAfter } from '../../chat/chat-store'
 import { readGeneratedImage } from '../../chat/generated-images'
 import type { FleetImageStore } from './images'
@@ -44,6 +49,17 @@ const EXTENSIONS: Record<string, string> = {
   'image/gif': '.gif',
   'application/pdf': '.pdf',
   'text/plain': '.txt',
+  'audio/wav': '.wav',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'audio/webm': '.weba',
+  'audio/flac': '.flac',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/x-matroska': '.mkv',
+  'video/x-msvideo': '.avi',
 }
 
 /** A file name of the owner's or the bot's, made safe to write in one folder: no path, no control characters. */
@@ -146,6 +162,24 @@ export async function keepConversationFiles(options: {
             mediaType: 'application/pdf',
             read: async () => {
               const result = await readAttachmentPdf(conversationId, artifactId, part.byteSize)
+              return result.ok ? result.bytes : null
+            },
+          })
+        else if (part.kind === 'audio' && artifactId)
+          copies.push({
+            name: safeName(part.name, `attachment-${next()}`, part.mediaType),
+            mediaType: part.mediaType,
+            read: async () => {
+              const result = await readAttachmentAudio(conversationId, artifactId, part.byteSize)
+              return result.ok ? result.bytes : null
+            },
+          })
+        else if (part.kind === 'video' && artifactId)
+          copies.push({
+            name: safeName(part.name, `attachment-${next()}`, part.mediaType),
+            mediaType: part.mediaType,
+            read: async () => {
+              const result = await readAttachmentVideo(conversationId, artifactId, part.byteSize)
               return result.ok ? result.bytes : null
             },
           })

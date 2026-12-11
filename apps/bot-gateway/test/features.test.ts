@@ -11,6 +11,7 @@ import {
   FLEET_ARTIFACTS_FEATURE,
   FLEET_ARTIFACTS_GATEWAY_VIEWER_FEATURE,
   FLEET_ARTIFACTS_TRANSFER_FEATURE,
+  FLEET_MEDIA_ATTACHMENTS_FEATURE,
   FLEET_META_FEATURES_LEGACY_MAX,
   FLEET_PROTOCOL_HEADER,
   FLEET_ROUTINE_SCHEDULES_V2_FEATURE,
@@ -973,7 +974,9 @@ describe('artifact viewer', () => {
     const meta = await (await h.request('GET', '/v1/meta')).json()
     expect(meta.features).toContain(FLEET_ARTIFACTS_GATEWAY_VIEWER_FEATURE)
     expect(meta.features.length).toBeLessThanOrEqual(FLEET_META_FEATURES_LEGACY_MAX)
+    expect(meta.features).not.toContain(FLEET_MEDIA_ATTACHMENTS_FEATURE)
     expect(meta.moreFeatures).toContain(FLEET_ARTIFACTS_DESIGN_FEATURE)
     expect(meta.moreFeatures).toContain(FLEET_ROUTINE_SCHEDULES_V2_FEATURE)
+    expect(meta.moreFeatures).toContain(FLEET_MEDIA_ATTACHMENTS_FEATURE)
   })
 })

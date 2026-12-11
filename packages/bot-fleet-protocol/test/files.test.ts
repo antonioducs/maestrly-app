@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  FLEET_AUDIO_MEDIA_TYPES,
   FLEET_FILE_LIMITS,
   FLEET_GATEWAY_ROUTES,
   FLEET_INSTANCE_ROUTES,
+  FLEET_MEDIA_ATTACHMENTS_FEATURE,
+  FLEET_MEDIA_LIMITS,
+  FLEET_MESSAGE_BODY_MAX,
+  FLEET_VIDEO_MEDIA_TYPES,
   fleetAttachmentInputSchema,
   fleetBotSchema,
   fleetFileOriginSchema,
@@ -86,6 +91,74 @@ describe('fleet file contracts', () => {
         text: 'Continue',
         attachments: [pdf],
       }).success
+    ).toBe(false)
+  })
+
+  it('accepts audio and video attachments within per-kind and aggregate limits', () => {
+    expect(FLEET_MEDIA_ATTACHMENTS_FEATURE).toBe('media-attachments')
+    expect(FLEET_MESSAGE_BODY_MAX).toBe(46 * 1024 * 1024)
+    for (const mediaType of FLEET_AUDIO_MEDIA_TYPES) {
+      const parsed = fleetAttachmentInputSchema.parse({
+        kind: 'audio',
+        name: 'clip.audio',
+        mediaType,
+        dataBase64: Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt ').toString('base64'),
+      })
+      expect(parsed.kind).toBe('audio')
+    }
+    for (const mediaType of FLEET_VIDEO_MEDIA_TYPES) {
+      const parsed = fleetAttachmentInputSchema.parse({
+        kind: 'video',
+        name: 'clip.video',
+        mediaType,
+        dataBase64: Buffer.from('\x00\x00\x00\x18ftypisom').toString('base64'),
+      })
+      expect(parsed.kind).toBe('video')
+    }
+
+    // Mismatched MIME/kind rejected
+    expect(
+      fleetAttachmentInputSchema.safeParse({
+        kind: 'audio',
+        name: 'bad.mp4',
+        mediaType: 'video/mp4',
+        dataBase64: 'AAAA',
+      }).success
+    ).toBe(false)
+    expect(
+      fleetAttachmentInputSchema.safeParse({
+        kind: 'video',
+        name: 'bad.wav',
+        mediaType: 'audio/wav',
+        dataBase64: 'AAAA',
+      }).success
+    ).toBe(false)
+
+    // Per-kind count caps (4 audio, 2 video)
+    const audio = { kind: 'audio', name: 'a.wav', mediaType: 'audio/wav', dataBase64: 'AAAA' }
+    const video = { kind: 'video', name: 'v.mp4', mediaType: 'video/mp4', dataBase64: 'AAAA' }
+    expect(
+      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: Array(4).fill(audio) }).success
+    ).toBe(true)
+    expect(
+      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: Array(5).fill(audio) }).success
+    ).toBe(false)
+    expect(
+      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: Array(2).fill(video) }).success
+    ).toBe(true)
+    expect(
+      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: Array(3).fill(video) }).success
+    ).toBe(false)
+
+    // 20 MiB video + 12 MiB audio = 32 MiB total -> accepted; 20 MiB + 13 MiB -> rejected
+    const v20 = { ...video, dataBase64: Buffer.alloc(FLEET_MEDIA_LIMITS.videoMaxBytes).toString('base64') }
+    const a12 = { ...audio, dataBase64: Buffer.alloc(12 * 1024 * 1024).toString('base64') }
+    const a13 = { ...audio, dataBase64: Buffer.alloc(13 * 1024 * 1024).toString('base64') }
+    expect(
+      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: [v20, a12] }).success
+    ).toBe(true)
+    expect(
+      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: [v20, a13] }).success
     ).toBe(false)
   })
 

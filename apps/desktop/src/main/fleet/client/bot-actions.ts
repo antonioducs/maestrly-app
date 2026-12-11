@@ -5,11 +5,16 @@
  */
 import { z } from 'zod'
 import {
+  FLEET_AUDIO_MEDIA_TYPES,
   FLEET_FILE_LIMITS,
   FLEET_FILES_FEATURE,
+  FLEET_IMAGE_MEDIA_TYPES,
+  FLEET_MEDIA_ATTACHMENTS_FEATURE,
+  FLEET_MEDIA_LIMITS,
   FLEET_REASONING_QUERY,
   FLEET_ROUTINE_CONVERSATIONS_FEATURE,
   FLEET_ROUTINE_RUN_LIMITS,
+  FLEET_VIDEO_MEDIA_TYPES,
   type FleetInputReceipt,
   type FleetInteractionResolution,
   type FleetRoutineRunPage,
@@ -26,18 +31,34 @@ export const outgoingAttachments = z
   .array(
     z
       .object({
-        kind: z.enum(['image', 'pdf', 'text']).default('image'),
+        kind: z.enum(['image', 'pdf', 'text', 'audio', 'video']).default('image'),
         name: z.string().min(1).max(200),
-        mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf', 'text/plain']),
-        data: z.instanceof(Uint8Array).refine((data) => data.byteLength <= FLEET_FILE_LIMITS.pdfMaxBytes),
+        mediaType: z.enum([
+          ...FLEET_IMAGE_MEDIA_TYPES,
+          ...FLEET_AUDIO_MEDIA_TYPES,
+          ...FLEET_VIDEO_MEDIA_TYPES,
+          'application/pdf',
+          'text/plain',
+        ]),
+        data: z
+          .instanceof(Uint8Array)
+          .refine((data) => data.byteLength <= Math.max(FLEET_MEDIA_LIMITS.audioMaxBytes, FLEET_MEDIA_LIMITS.videoMaxBytes)),
       })
       .strict()
   )
   .max(FLEET_FILE_LIMITS.attachmentsMax)
   .refine(
-    (items) => items.reduce((sum, item) => sum + item.data.byteLength, 0) <= FLEET_FILE_LIMITS.attachmentsTotalMaxBytes
+    (items) =>
+      items
+        .filter((item) => item.kind !== 'audio' && item.kind !== 'video')
+        .reduce((sum, item) => sum + item.data.byteLength, 0) <= FLEET_FILE_LIMITS.attachmentsTotalMaxBytes
+  )
+  .refine(
+    (items) => items.reduce((sum, item) => sum + item.data.byteLength, 0) <= FLEET_MEDIA_LIMITS.attachmentsTotalMaxBytes
   )
   .refine((items) => items.filter((item) => item.kind === 'pdf').length <= FLEET_FILE_LIMITS.pdfsMax)
+  .refine((items) => items.filter((item) => item.kind === 'audio').length <= FLEET_MEDIA_LIMITS.audioMax)
+  .refine((items) => items.filter((item) => item.kind === 'video').length <= FLEET_MEDIA_LIMITS.videoMax)
 
 /** An owner's message, as the composer sends it; with `citation`, it refers to one of the bot's routine runs. */
 export function ownerMessage(fleet: BotFleet, text: unknown, attachments: unknown, citation?: string) {
@@ -61,19 +82,23 @@ export function ownerMessage(fleet: BotFleet, text: unknown, attachments: unknow
 }
 
 /**
- * Checks the bot can take documents, when the message has some. A gateway without them throws at once, as every
- * invalid input does; the bot's answer settles the promise.
+ * Checks the bot can take documents or audio/video files, when the message has some. A gateway without them throws at
+ * once, as every invalid input does; the bot's answer settles the promise.
  */
 export function requireFiles(
   fleet: BotFleet,
   botId: string,
   input: { attachments: Array<{ kind?: string }> }
 ): Promise<void> {
-  if (!input.attachments.some((attachment) => attachment.kind !== 'image')) return Promise.resolve()
-  if (!fleet.hasFeature(FLEET_FILES_FEATURE)) throw new Error('FLEET_FILES_UNSUPPORTED')
+  const needsMedia = input.attachments.some((attachment) => attachment.kind === 'audio' || attachment.kind === 'video')
+  const needsFiles = input.attachments.some((attachment) => attachment.kind === 'pdf' || attachment.kind === 'text')
+  if (!needsMedia && !needsFiles) return Promise.resolve()
+  if (needsMedia && !fleet.hasFeature(FLEET_MEDIA_ATTACHMENTS_FEATURE)) throw new Error('FLEET_MEDIA_UNSUPPORTED')
+  if (needsFiles && !fleet.hasFeature(FLEET_FILES_FEATURE)) throw new Error('FLEET_FILES_UNSUPPORTED')
   return fleet.call('botGet', { params: { id: botId } }).then((bot) => {
-    if (!(bot as { capabilities: string[] }).capabilities.includes(FLEET_FILES_FEATURE))
-      throw new Error('FLEET_FILES_UNSUPPORTED')
+    const capabilities = (bot as { capabilities: string[] }).capabilities
+    if (needsMedia && !capabilities.includes(FLEET_MEDIA_ATTACHMENTS_FEATURE)) throw new Error('FLEET_MEDIA_UNSUPPORTED')
+    if (needsFiles && !capabilities.includes(FLEET_FILES_FEATURE)) throw new Error('FLEET_FILES_UNSUPPORTED')
   })
 }
 

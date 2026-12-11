@@ -6,6 +6,8 @@ import {
   FLEET_IMAGE_LIMITS,
   FLEET_FILE_LIMITS,
   FLEET_IMAGE_MEDIA_TYPES,
+  FLEET_AUDIO_MEDIA_TYPES,
+  FLEET_VIDEO_MEDIA_TYPES,
   FLEET_INSTRUCTIONS_MAX,
   FLEET_MESSAGE_TEXT_MAX,
   FLEET_NAME_MAX,
@@ -134,6 +136,10 @@ export type FleetSelectionOption = z.infer<typeof fleetSelectionOptionSchema>
 
 export const fleetImageMediaTypeSchema = z.enum(FLEET_IMAGE_MEDIA_TYPES)
 export type FleetImageMediaType = z.infer<typeof fleetImageMediaTypeSchema>
+export const fleetAudioMediaTypeSchema = z.enum(FLEET_AUDIO_MEDIA_TYPES)
+export type FleetAudioMediaType = z.infer<typeof fleetAudioMediaTypeSchema>
+export const fleetVideoMediaTypeSchema = z.enum(FLEET_VIDEO_MEDIA_TYPES)
+export type FleetVideoMediaType = z.infer<typeof fleetVideoMediaTypeSchema>
 /** An image the bot's Maestrly can serve by id (tool screenshots, generated images, owner attachments). */
 export const fleetImageRefSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,120}$/),
