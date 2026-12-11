@@ -15,11 +15,7 @@ import {
   type AntigravityConnection,
   type AntigravitySubscriptionManager,
 } from './manager'
-import {
-  antigravitySupportsNativeAudio,
-  antigravitySupportsNativeVideo,
-  resolveAntigravityModelValue,
-} from './models'
+import { antigravitySupportsNativeAudio, antigravitySupportsNativeVideo, resolveAntigravityModelValue } from './models'
 import { assertAntigravityPromptFits } from './prompt-limit'
 import { antigravityMediaResourceUri } from './session'
 

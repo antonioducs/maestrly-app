@@ -42,7 +42,9 @@ export const outgoingAttachments = z
         ]),
         data: z
           .instanceof(Uint8Array)
-          .refine((data) => data.byteLength <= Math.max(FLEET_MEDIA_LIMITS.audioMaxBytes, FLEET_MEDIA_LIMITS.videoMaxBytes)),
+          .refine(
+            (data) => data.byteLength <= Math.max(FLEET_MEDIA_LIMITS.audioMaxBytes, FLEET_MEDIA_LIMITS.videoMaxBytes)
+          ),
       })
       .strict()
   )
@@ -97,7 +99,8 @@ export function requireFiles(
   if (needsFiles && !fleet.hasFeature(FLEET_FILES_FEATURE)) throw new Error('FLEET_FILES_UNSUPPORTED')
   return fleet.call('botGet', { params: { id: botId } }).then((bot) => {
     const capabilities = (bot as { capabilities: string[] }).capabilities
-    if (needsMedia && !capabilities.includes(FLEET_MEDIA_ATTACHMENTS_FEATURE)) throw new Error('FLEET_MEDIA_UNSUPPORTED')
+    if (needsMedia && !capabilities.includes(FLEET_MEDIA_ATTACHMENTS_FEATURE))
+      throw new Error('FLEET_MEDIA_UNSUPPORTED')
     if (needsFiles && !capabilities.includes(FLEET_FILES_FEATURE)) throw new Error('FLEET_FILES_UNSUPPORTED')
   })
 }

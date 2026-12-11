@@ -353,8 +353,7 @@ function Part({
     const toolPart = part
     const toolBase = baseToolName(toolPart.toolName)
     if (toolBase === 'ask_question') return <QuestionCard part={toolPart} />
-    if (toolBase === 'todo_write')
-      return toolPart.toolCallId === latestTodoId ? <TodoCard part={toolPart} /> : null
+    if (toolBase === 'todo_write') return toolPart.toolCallId === latestTodoId ? <TodoCard part={toolPart} /> : null
     if (toolBase === 'start_conversations')
       return <ConversationDispatchCard part={toolPart} conversationId={conversationId} messageId={messageId} />
     if (toolBase === 'create_workspace')
@@ -924,10 +923,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   const [menuRoutines, setMenuRoutines] = useState<LocalRoutine[]>([])
 
   const onlineRoutineHostIds = useMemo(
-    () =>
-      hosts
-        .filter((h) => isRoutineHostCapable(h) && (!h.remote || h.state === 'online'))
-        .map((h) => h.id),
+    () => hosts.filter((h) => isRoutineHostCapable(h) && (!h.remote || h.state === 'online')).map((h) => h.id),
     [hosts]
   )
   const onlineRoutineHostKey = onlineRoutineHostIds.join('|')

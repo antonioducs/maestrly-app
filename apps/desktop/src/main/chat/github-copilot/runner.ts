@@ -687,9 +687,12 @@ async function prepareRuntime(
     const profileUltra = harnessUltraGuidance(harness, args.mode)
     const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
     const skillContext = skillsCatalog(skills, args.projectId !== null)
-    const agentContext = agentsCatalog(agents, args.conversationId, capabilityMode === 'plan' || capabilityMode === 'ask')
-    const maestroSwarmContext =
-      args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : ''
+    const agentContext = agentsCatalog(
+      agents,
+      args.conversationId,
+      capabilityMode === 'plan' || capabilityMode === 'ask'
+    )
+    const maestroSwarmContext = args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : ''
     const platform =
       process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform
     const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)

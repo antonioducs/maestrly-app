@@ -235,9 +235,7 @@ export function codexTextInput(text: string): CodexUserInput {
 }
 
 /** True when a Codex model explicitly advertises native audio input in its catalog `inputModalities`. */
-export function codexModelSupportsAudio(
-  model: { inputModalities?: readonly string[] } | null | undefined
-): boolean {
+export function codexModelSupportsAudio(model: { inputModalities?: readonly string[] } | null | undefined): boolean {
   return Array.isArray(model?.inputModalities) && model.inputModalities.includes('audio')
 }
 

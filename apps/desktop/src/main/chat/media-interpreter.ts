@@ -34,11 +34,7 @@ import { CODEX_AUDIO_MEDIA_TYPES } from './media-magic'
 import { activeChatContext } from './message'
 import { ModelCandidateUnsuitable, runHelperWithModelFallback } from './model-fallback/run-with-fallback'
 import * as portableSummarizer from './portable-summarizer'
-import {
-  summarizeWithCodexRuntime,
-  type IsolatedMediaInput,
-  type IsolatedSummaryResult,
-} from './portable-summarizer'
+import { summarizeWithCodexRuntime, type IsolatedMediaInput, type IsolatedSummaryResult } from './portable-summarizer'
 import { resolveAccountPoolProviderId } from './subscription-failover/account-pool'
 import {
   EPHEMERAL_MEDIA_CACHE_TTL_MS,

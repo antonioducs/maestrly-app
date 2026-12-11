@@ -47,12 +47,10 @@ export function validateAttachmentBytes(
   } else if (attachment.kind === 'audio') {
     const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const sniffed = sniffAudioFormat(view, { mediaType: attachment.mediaType })
-    if (!sniffed || sniffed.mime !== attachment.mediaType)
-      throw new Error('Attachment bytes do not match media type')
+    if (!sniffed || sniffed.mime !== attachment.mediaType) throw new Error('Attachment bytes do not match media type')
   } else if (attachment.kind === 'video') {
     const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const sniffed = sniffVideoFormat(view, { mediaType: attachment.mediaType })
-    if (!sniffed || sniffed.mime !== attachment.mediaType)
-      throw new Error('Attachment bytes do not match media type')
+    if (!sniffed || sniffed.mime !== attachment.mediaType) throw new Error('Attachment bytes do not match media type')
   } else if (imageMediaType(bytes) !== attachment.mediaType) throw new Error('Attachment bytes do not match media type')
 }

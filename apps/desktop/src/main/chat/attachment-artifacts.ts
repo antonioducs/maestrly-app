@@ -382,7 +382,12 @@ export async function materializePdfPreview(
   if (!part.artifactId) return { ok: false, error: 'not-found' }
   const stored = await readAttachmentPdf(conversationId, part.artifactId, part.byteSize)
   if (!stored.ok) return stored
-  return writeReadOnlyPreview(conversationId, part.artifactId, previewFileName(part.name, PDF_EXT, 'document'), stored.bytes)
+  return writeReadOnlyPreview(
+    conversationId,
+    part.artifactId,
+    previewFileName(part.name, PDF_EXT, 'document'),
+    stored.bytes
+  )
 }
 
 export async function materializeMediaPreview(

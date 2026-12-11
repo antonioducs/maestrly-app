@@ -20,7 +20,11 @@ function ftyp(brand: string): Buffer {
 
 function ebml(docType: 'webm' | 'matroska'): Buffer {
   const doc = Buffer.from(docType, 'ascii')
-  return Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, 0x80 + doc.length]), doc, Buffer.alloc(8)])
+  return Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, 0x80 + doc.length]),
+    doc,
+    Buffer.alloc(8),
+  ])
 }
 
 function riff(fourcc: string): Buffer {

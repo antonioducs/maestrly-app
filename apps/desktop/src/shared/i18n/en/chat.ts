@@ -1620,7 +1620,8 @@ export default {
     failoverSwitchStatus: 'Switched from {{from}} to {{to}} due to usage limit',
     accountPoolTitle: '{{provider}} rotation',
     accountPoolActiveName: '{{provider}} — Active account',
-    accountPoolDescription: 'One setting for every {{provider}} account. It applies to every model chosen as {{active}}.',
+    accountPoolDescription:
+      'One setting for every {{provider}} account. It applies to every model chosen as {{active}}.',
     accountPoolToggle: 'Turn on the {{provider}} rotation',
     accountPoolRowSummary: '{{count}} accounts · using {{account}}',
     accountPoolRowOff: 'Off',

@@ -2315,7 +2315,8 @@ export default {
     memoryToken:
       'O armazenamento seguro de tokens não está disponível. Este pareamento será perdido ao fechar o Maestrly.',
     disconnect: 'Desconectar',
-    disconnectConfirm: 'Desconectar este computador do servidor de bots? Os bots e as rotinas do servidor continuarão rodando.',
+    disconnectConfirm:
+      'Desconectar este computador do servidor de bots? Os bots e as rotinas do servidor continuarão rodando.',
   },
   move: {
     action: 'Mover para…',

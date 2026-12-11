@@ -271,9 +271,7 @@ export function ChatPlusMenu({
               <CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--routine)]" />
               <span className="min-w-0">
                 <span className="block text-[13px]">{tr('proposal.plusMenuTitle')}</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
-                  {tr('proposal.plusMenuSub')}
-                </span>
+                <span className="block truncate text-[11px] text-muted-foreground">{tr('proposal.plusMenuSub')}</span>
               </span>
             </button>
           )}

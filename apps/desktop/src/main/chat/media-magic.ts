@@ -158,7 +158,10 @@ export function sniffMediaFormat(buffer: Buffer, hint?: MediaSniffHint): Sniffed
   return sniffEbml(buffer, hint)
 }
 
-export function sniffAudioFormat(buffer: Buffer, hint?: MediaSniffHint): { kind: 'audio'; mime: string; ext: string } | null {
+export function sniffAudioFormat(
+  buffer: Buffer,
+  hint?: MediaSniffHint
+): { kind: 'audio'; mime: string; ext: string } | null {
   const detected = sniffMediaFormat(buffer, {
     ...hint,
     ...(hint?.mediaType ? {} : { mediaType: 'audio/*' }),
@@ -167,7 +170,10 @@ export function sniffAudioFormat(buffer: Buffer, hint?: MediaSniffHint): { kind:
   return null
 }
 
-export function sniffVideoFormat(buffer: Buffer, hint?: MediaSniffHint): { kind: 'video'; mime: string; ext: string } | null {
+export function sniffVideoFormat(
+  buffer: Buffer,
+  hint?: MediaSniffHint
+): { kind: 'video'; mime: string; ext: string } | null {
   const detected = sniffMediaFormat(buffer, hint)
   if (detected?.kind === 'video') return detected
   return null

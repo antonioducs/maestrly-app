@@ -2290,7 +2290,8 @@ export default {
     tailscale: 'For a private connection, use Tailscale between this computer and the server.',
     memoryToken: 'Secure token storage is unavailable. This pairing will be lost when Maestrly closes.',
     disconnect: 'Disconnect',
-    disconnectConfirm: 'Disconnect this computer from the bot server? Bots and routines on the server will keep running.',
+    disconnectConfirm:
+      'Disconnect this computer from the bot server? Bots and routines on the server will keep running.',
   },
   move: {
     action: 'Move to…',

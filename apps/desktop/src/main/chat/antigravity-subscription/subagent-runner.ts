@@ -30,11 +30,7 @@ import {
   type AntigravityConnection,
   type AntigravitySubscriptionManager,
 } from './manager'
-import {
-  antigravitySupportsNativeAudio,
-  antigravitySupportsNativeVideo,
-  resolveAntigravityModelValue,
-} from './models'
+import { antigravitySupportsNativeAudio, antigravitySupportsNativeVideo, resolveAntigravityModelValue } from './models'
 import { assertAntigravityPromptFits } from './prompt-limit'
 import { buildAntigravitySystemPrompt } from './session'
 import { releasesApiFailure } from './stream-map'

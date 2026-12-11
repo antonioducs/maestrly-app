@@ -106,11 +106,7 @@ it('validates, serves, and projects persisted audio and video owner attachments 
     Buffer.from('WAVEfmt ', 'ascii'),
     Buffer.alloc(16),
   ])
-  const mp4 = Buffer.concat([
-    Buffer.from([0x00, 0x00, 0x00, 0x18]),
-    Buffer.from('ftypisom', 'ascii'),
-    Buffer.alloc(16),
-  ])
+  const mp4 = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypisom', 'ascii'), Buffer.alloc(16)])
 
   expect(() => validateAttachmentBytes({ kind: 'audio', mediaType: 'audio/wav' } as never, wav)).not.toThrow()
   expect(() => validateAttachmentBytes({ kind: 'video', mediaType: 'video/mp4' } as never, mp4)).not.toThrow()

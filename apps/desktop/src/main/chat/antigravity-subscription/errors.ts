@@ -41,7 +41,9 @@ export class AntigravityRuntimeStoppedError extends Error {
 
 export class AntigravityMediaUnsupportedError extends Error {
   constructor(readonly kind: 'audio' | 'video') {
-    super(`The installed Google Antigravity CLI does not support native ${kind} inputs. Update the CLI runtime or use an interpreter.`)
+    super(
+      `The installed Google Antigravity CLI does not support native ${kind} inputs. Update the CLI runtime or use an interpreter.`
+    )
     this.name = 'AntigravityMediaUnsupportedError'
   }
 }

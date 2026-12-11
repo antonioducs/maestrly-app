@@ -28,7 +28,8 @@ vi.mock('electron', () => ({
 }))
 
 vi.mock('../../src/main/store', () => ({
-  getAppSetting: (key: string) => (key === 'chat.imageInterpreter' && h.interpreter ? JSON.stringify(h.interpreter) : null),
+  getAppSetting: (key: string) =>
+    key === 'chat.imageInterpreter' && h.interpreter ? JSON.stringify(h.interpreter) : null,
   setAppSetting: (_key: string, val: string) => {
     h.interpreter = val ? JSON.parse(val) : null
   },
@@ -66,21 +67,23 @@ vi.mock('../../src/main/chat/codex-subscription/manager', () => ({
 }))
 
 vi.mock('../../src/main/chat/subscription-failover', () => ({
-  runCodexEphemeralWithFailover: vi.fn(async (args: {
-    modelId: string
-    operation: (target: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
-    signal: AbortSignal
-  }) => {
-    return args.operation(
-      {
-        providerId: 'builtin_codex_subscription',
-        runtimeModelId: args.modelId,
-        client: {},
-        accountId: null,
-      },
-      args.signal
-    )
-  }),
+  runCodexEphemeralWithFailover: vi.fn(
+    async (args: {
+      modelId: string
+      operation: (target: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
+      signal: AbortSignal
+    }) => {
+      return args.operation(
+        {
+          providerId: 'builtin_codex_subscription',
+          runtimeModelId: args.modelId,
+          client: {},
+          accountId: null,
+        },
+        args.signal
+      )
+    }
+  ),
 }))
 
 vi.mock('../../src/main/chat/portable-summarizer', () => ({
@@ -211,9 +214,33 @@ describe('multimodal media-interpreter', () => {
       label: 'clip.mp4',
     })
     const pendingParts: MessagePart[] = [
-      { id: 'p-mp3', type: 'file', kind: 'audio', name: 'voice.mp3', mediaType: mp3.mediaType, artifactId: mp3.artifactId, byteSize: mp3.byteSize },
-      { id: 'p-flac', type: 'file', kind: 'audio', name: 'hi.flac', mediaType: flac.mediaType, artifactId: flac.artifactId, byteSize: flac.byteSize },
-      { id: 'p-mp4', type: 'file', kind: 'video', name: 'clip.mp4', mediaType: mp4.mediaType, artifactId: mp4.artifactId, byteSize: mp4.byteSize },
+      {
+        id: 'p-mp3',
+        type: 'file',
+        kind: 'audio',
+        name: 'voice.mp3',
+        mediaType: mp3.mediaType,
+        artifactId: mp3.artifactId,
+        byteSize: mp3.byteSize,
+      },
+      {
+        id: 'p-flac',
+        type: 'file',
+        kind: 'audio',
+        name: 'hi.flac',
+        mediaType: flac.mediaType,
+        artifactId: flac.artifactId,
+        byteSize: flac.byteSize,
+      },
+      {
+        id: 'p-mp4',
+        type: 'file',
+        kind: 'video',
+        name: 'clip.mp4',
+        mediaType: mp4.mediaType,
+        artifactId: mp4.artifactId,
+        byteSize: mp4.byteSize,
+      },
     ]
 
     const result = await describeConversationMedia({
@@ -240,14 +267,29 @@ describe('multimodal media-interpreter', () => {
     const media = cacheEphemeralToolMedia(MP4_BYTES, 'video', 'video/mp4', { name: 'fail.mp4' })!
 
     expect(
-      await describeEphemeralToolMedia({ media, conversationId: 'conv-1', cwd: '/tmp', signal: new AbortController().signal })
+      await describeEphemeralToolMedia({
+        media,
+        conversationId: 'conv-1',
+        cwd: '/tmp',
+        signal: new AbortController().signal,
+      })
     ).toBeNull()
     expect(
-      await describeEphemeralToolMedia({ media, conversationId: 'conv-1', cwd: '/tmp', signal: new AbortController().signal })
+      await describeEphemeralToolMedia({
+        media,
+        conversationId: 'conv-1',
+        cwd: '/tmp',
+        signal: new AbortController().signal,
+      })
     ).toBeNull()
     // 3rd call hits the negative cache — no extra interpreter invocation
     expect(
-      await describeEphemeralToolMedia({ media, conversationId: 'conv-1', cwd: '/tmp', signal: new AbortController().signal })
+      await describeEphemeralToolMedia({
+        media,
+        conversationId: 'conv-1',
+        cwd: '/tmp',
+        signal: new AbortController().signal,
+      })
     ).toBeNull()
     expect(h.antigravityCalls).toHaveLength(2)
 
@@ -269,8 +311,18 @@ describe('multimodal media-interpreter', () => {
     const media = cacheEphemeralToolMedia(MP4_BYTES, 'video', 'video/mp4', { name: 'shared.mp4' })!
 
     const [a, b] = await Promise.all([
-      describeEphemeralToolMedia({ media, conversationId: 'conv-1', cwd: '/tmp', signal: new AbortController().signal }),
-      describeEphemeralToolMedia({ media, conversationId: 'conv-1', cwd: '/tmp', signal: new AbortController().signal }),
+      describeEphemeralToolMedia({
+        media,
+        conversationId: 'conv-1',
+        cwd: '/tmp',
+        signal: new AbortController().signal,
+      }),
+      describeEphemeralToolMedia({
+        media,
+        conversationId: 'conv-1',
+        cwd: '/tmp',
+        signal: new AbortController().signal,
+      }),
     ])
 
     expect(h.antigravityCalls).toHaveLength(1)

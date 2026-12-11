@@ -35,10 +35,7 @@ function bytesOf(attachment: BudgetedAttachment): number {
 const isImageOrPdf = (attachment: BudgetedAttachment): boolean =>
   attachment.kind === 'image' || attachment.kind === 'pdf'
 const isBinary = (attachment: BudgetedAttachment): boolean =>
-  attachment.kind === 'image' ||
-  attachment.kind === 'pdf' ||
-  attachment.kind === 'audio' ||
-  attachment.kind === 'video'
+  attachment.kind === 'image' || attachment.kind === 'pdf' || attachment.kind === 'audio' || attachment.kind === 'video'
 
 export function boundDraftAttachments<T extends BudgetedAttachment>(
   current: readonly T[],

@@ -118,7 +118,11 @@ describe('readMentionPart: audio and video @file references', () => {
     writeFileSync(outside, MP4)
     writeFileSync(path.join(cwd, 'src', 'index.ts'), 'export const ok = true\n', 'utf8')
     try {
-      const escaped = await readMentionPart(cwd, { raw: '@../outside-secret.mp4', path: '../outside-secret.mp4', index: 0 })
+      const escaped = await readMentionPart(cwd, {
+        raw: '@../outside-secret.mp4',
+        path: '../outside-secret.mp4',
+        index: 0,
+      })
       expect(escaped).toBeNull()
 
       const textPart = await readMentionPart(cwd, { raw: '@src/index.ts', path: 'src/index.ts', index: 0 })

@@ -12,12 +12,7 @@ import {
 } from '../../src/main/chat/tool-output'
 import { readMediaTool } from '../../src/main/chat/tools/read-media'
 import { readTool } from '../../src/main/chat/tools/read'
-import {
-  ALL_TOOL_NAMES,
-  buildTools,
-  builtinToolNamesForMode,
-  READ_ONLY_TOOL_NAMES,
-} from '../../src/main/chat/tools'
+import { ALL_TOOL_NAMES, buildTools, builtinToolNamesForMode, READ_ONLY_TOOL_NAMES } from '../../src/main/chat/tools'
 import type { ToolContext } from '../../src/main/chat/tools/util'
 
 const WAV_BYTES = Buffer.concat([
@@ -26,7 +21,11 @@ const WAV_BYTES = Buffer.concat([
   Buffer.from('WAVEfmt ', 'ascii'),
   Buffer.alloc(16),
 ])
-const MP3_BYTES = Buffer.concat([Buffer.from('ID3', 'ascii'), Buffer.from([0x03, 0x00, 0x00, 0, 0, 0, 0x0a]), Buffer.alloc(16)])
+const MP3_BYTES = Buffer.concat([
+  Buffer.from('ID3', 'ascii'),
+  Buffer.from([0x03, 0x00, 0x00, 0, 0, 0, 0x0a]),
+  Buffer.alloc(16),
+])
 const MP4_BYTES = Buffer.concat([
   Buffer.from([0x00, 0x00, 0x00, 0x18]),
   Buffer.from('ftypisom', 'ascii'),

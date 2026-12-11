@@ -154,12 +154,12 @@ describe('fleet file contracts', () => {
     const v20 = { ...video, dataBase64: Buffer.alloc(FLEET_MEDIA_LIMITS.videoMaxBytes).toString('base64') }
     const a12 = { ...audio, dataBase64: Buffer.alloc(12 * 1024 * 1024).toString('base64') }
     const a13 = { ...audio, dataBase64: Buffer.alloc(13 * 1024 * 1024).toString('base64') }
-    expect(
-      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: [v20, a12] }).success
-    ).toBe(true)
-    expect(
-      fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: [v20, a13] }).success
-    ).toBe(false)
+    expect(fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: [v20, a12] }).success).toBe(
+      true
+    )
+    expect(fleetSendMessageRequestSchema.safeParse({ idempotencyKey, text: '', attachments: [v20, a13] }).success).toBe(
+      false
+    )
   })
 
   it('keeps old transcripts valid and exposes bounded opaque file references', () => {

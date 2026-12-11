@@ -1183,11 +1183,7 @@ export type FleetOnceSchedule = z.infer<typeof fleetOnceScheduleSchema>
 export const fleetEveryDaysScheduleSchema = z
   .object({
     kind: z.literal('every_days'),
-    everyDays: z
-      .number()
-      .int()
-      .min(FLEET_ROUTINE_LIMITS.everyDaysMin)
-      .max(FLEET_ROUTINE_LIMITS.everyDaysMax),
+    everyDays: z.number().int().min(FLEET_ROUTINE_LIMITS.everyDaysMin).max(FLEET_ROUTINE_LIMITS.everyDaysMax),
     startDate: fleetDateSchema,
     time: fleetTimeSchema,
     times: fleetFixedTimesSchema.optional(),
@@ -1210,7 +1206,12 @@ export const fleetMonthlyScheduleSchema = z
   .object({
     kind: z.literal('monthly'),
     daysOfMonth: z
-      .array(z.number().int().refine((d) => (d >= 1 && d <= 31) || d === -1, 'day must be 1..31 or -1'))
+      .array(
+        z
+          .number()
+          .int()
+          .refine((d) => (d >= 1 && d <= 31) || d === -1, 'day must be 1..31 or -1')
+      )
       .min(1)
       .max(31)
       .refine((days) => new Set(days).size === days.length, 'daysOfMonth must be unique')

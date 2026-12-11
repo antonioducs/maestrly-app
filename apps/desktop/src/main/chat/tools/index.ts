@@ -1,5 +1,5 @@
 import { isBotMode } from '../../fleet/instance/config'
-import {autonomousReportTools} from '../autonomous-tools'
+import { autonomousReportTools } from '../autonomous-tools'
 /**
  * Tool registry + Vercel AI SDK adapter. Ported from opencode tool/registry.ts: replaces
  * Layer/Scope/WeakMap/JSON-schema generation with a simple record + `ai` `tool()` (already generates

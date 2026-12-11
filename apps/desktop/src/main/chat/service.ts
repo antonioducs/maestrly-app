@@ -3045,9 +3045,7 @@ export async function readMentionPart(
       if (media) {
         const perFileLimit = media.kind === 'audio' ? MAX_ATTACHMENT_AUDIO_BYTES : MAX_ATTACHMENT_VIDEO_BYTES
         const countRemaining =
-          media.kind === 'audio'
-            ? (mediaBudget?.remainingAudioCount ?? 0)
-            : (mediaBudget?.remainingVideoCount ?? 0)
+          media.kind === 'audio' ? (mediaBudget?.remainingAudioCount ?? 0) : (mediaBudget?.remainingVideoCount ?? 0)
         const binaryRemaining = mediaBudget?.remainingBinaryBytes ?? 0
         if (!mediaBudget || st.size > perFileLimit || countRemaining <= 0 || st.size > binaryRemaining) {
           return {
@@ -6229,26 +6227,26 @@ async function startSendAttempt(
               },
             }
           : planGuardContinuation
+            ? {
+                prompt: planGuardContinuation.prompt,
+                failure: 'plan-guard',
+                opts: {
+                  planGuardContinued: true,
+                  ...(opts?.stopHookContinuations ? { stopHookContinuations: opts.stopHookContinuations } : {}),
+                  ...keptAdmission,
+                },
+              }
+            : stopHookContinuation
               ? {
-                  prompt: planGuardContinuation.prompt,
-                  failure: 'plan-guard',
+                  prompt: stopHookContinuation.prompt,
+                  failure: 'stop-hook',
                   opts: {
-                    planGuardContinued: true,
-                    ...(opts?.stopHookContinuations ? { stopHookContinuations: opts.stopHookContinuations } : {}),
+                    stopHookContinuations: stopHookContinuation.count,
+                    ...(opts?.planGuardContinued ? { planGuardContinued: true } : {}),
                     ...keptAdmission,
                   },
                 }
-              : stopHookContinuation
-                ? {
-                    prompt: stopHookContinuation.prompt,
-                    failure: 'stop-hook',
-                    opts: {
-                      stopHookContinuations: stopHookContinuation.count,
-                      ...(opts?.planGuardContinued ? { planGuardContinued: true } : {}),
-                      ...keptAdmission,
-                    },
-                  }
-                : null
+              : null
         // Every host continuation of this turn stays on the model chain (and the model) it ran on.
         const keptModelFallback = modelFallbackTurn ? { modelFallback: modelFallbackTurn } : {}
         if (guard) {

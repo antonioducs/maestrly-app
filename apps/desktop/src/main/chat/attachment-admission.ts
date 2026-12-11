@@ -66,10 +66,7 @@ export async function admitChatAttachments(args: {
   let imagePdfBytes = 0
   let binaryBytes = 0
   for (const a of args.attachments) {
-    if (
-      !a ||
-      (a.kind !== 'image' && a.kind !== 'text' && a.kind !== 'pdf' && a.kind !== 'audio' && a.kind !== 'video')
-    )
+    if (!a || (a.kind !== 'image' && a.kind !== 'text' && a.kind !== 'pdf' && a.kind !== 'audio' && a.kind !== 'video'))
       continue
     if (a.kind === 'text') {
       const data = typeof a.data === 'string' ? a.data : ''
@@ -95,7 +92,10 @@ export async function admitChatAttachments(args: {
       }
       imagePdfBytes += a.bytes.byteLength
       binaryBytes += a.bytes.byteLength
-      if (imagePdfBytes > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE || binaryBytes > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE) {
+      if (
+        imagePdfBytes > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE ||
+        binaryBytes > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE
+      ) {
         throw new AttachmentAdmissionError('invalid-attachment', 'attachments-too-large')
       }
       try {
@@ -221,7 +221,10 @@ export async function admitChatAttachments(args: {
     }
     imagePdfBytes += stored.byteSize
     binaryBytes += stored.byteSize
-    if (imagePdfBytes > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE || binaryBytes > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE) {
+    if (
+      imagePdfBytes > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE ||
+      binaryBytes > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE
+    ) {
       throw new AttachmentAdmissionError('invalid-attachment', 'attachments-too-large')
     }
     parts.push({

@@ -45,15 +45,8 @@ import {
   buildAntigravityToolMediaSteerPrompt,
   type AntigravityToolMediaPayload,
 } from '../../src/main/chat/antigravity-subscription/turn-prompt'
-import {
-  saveAudioAttachment,
-  savePdfAttachment,
-  saveVideoAttachment,
-} from '../../src/main/chat/attachment-artifacts'
-import {
-  cacheEphemeralToolMedia,
-  clearEphemeralToolMedia,
-} from '../../src/main/chat/tool-output'
+import { saveAudioAttachment, savePdfAttachment, saveVideoAttachment } from '../../src/main/chat/attachment-artifacts'
+import { cacheEphemeralToolMedia, clearEphemeralToolMedia } from '../../src/main/chat/tool-output'
 import { createFakeAntigravity, type FakeAntigravity } from '../helpers/antigravity-fake'
 
 const WAV_BYTES = Buffer.concat([

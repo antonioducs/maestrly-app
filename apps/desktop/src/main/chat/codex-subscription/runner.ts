@@ -1862,8 +1862,7 @@ async function buildDynamicTools(
         })
       : { tools: {}, close: async () => {} }
   const app =
-    (capabilityMode === 'agent' && appToolsEnabled) ||
-    hasPersonalMemoryTools(args.conversationId)
+    (capabilityMode === 'agent' && appToolsEnabled) || hasPersonalMemoryTools(args.conversationId)
       ? await buildAppTools({
           only: appToolsEnabled && capabilityMode === 'agent' ? undefined : PERSONAL_MEMORY_TOOLS,
           disabledGroups: appAccess.disabledGroups,

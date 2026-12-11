@@ -169,12 +169,15 @@ describe('boundDraftAttachments audio and video', () => {
   })
 
   it('rejects audio or video files above 20 MiB', () => {
-    const res = boundDraftAttachments([], [
-      audio('big-a', MAX_ATTACHMENT_AUDIO_BYTES + 1),
-      video('big-v', MAX_ATTACHMENT_VIDEO_BYTES + 1),
-      audio('ok-a', 2 * MiB),
-      video('ok-v', 2 * MiB),
-    ])
+    const res = boundDraftAttachments(
+      [],
+      [
+        audio('big-a', MAX_ATTACHMENT_AUDIO_BYTES + 1),
+        video('big-v', MAX_ATTACHMENT_VIDEO_BYTES + 1),
+        audio('ok-a', 2 * MiB),
+        video('ok-v', 2 * MiB),
+      ]
+    )
     expect(res.rejected.map((x) => x.id)).toEqual(['big-a', 'big-v'])
     expect(res.kept.map((x) => x.id)).toEqual(['ok-a', 'ok-v'])
   })
