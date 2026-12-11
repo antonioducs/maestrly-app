@@ -334,7 +334,7 @@ export function BotComposer({
     try {
       const attachments: FleetOutgoingAttachment[] = await Promise.all(
         imagesRef.current.map(async ({ file, attachment }) => ({
-          kind: attachment.kind,
+          kind: attachment.kind as FleetOutgoingAttachment['kind'],
           name: file.name,
           mediaType: attachment.mediaType as FleetOutgoingAttachment['mediaType'],
           data: new Uint8Array(await file.arrayBuffer()),
