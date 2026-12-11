@@ -3,6 +3,7 @@ import { isAcpMessageChunk } from '../acp/protocol'
 import type { IsolatedSummaryResult } from '../portable-summarizer'
 import type { NormalizedAiUsage } from '../subagent-runner'
 import {
+  AntigravityMediaUnsupportedError,
   AntigravityModelUnavailableError,
   antigravityExecutionErrorChunk,
   createAntigravityApiFailureHold,
@@ -14,8 +15,9 @@ import {
   type AntigravityConnection,
   type AntigravitySubscriptionManager,
 } from './manager'
-import { resolveAntigravityModelValue } from './models'
+import { antigravitySupportsNativeAudio, antigravitySupportsNativeVideo, resolveAntigravityModelValue } from './models'
 import { assertAntigravityPromptFits } from './prompt-limit'
+import { antigravityMediaResourceUri } from './session'
 
 export interface AntigravityIsolatedPromptArgs {
   manager: AntigravitySubscriptionManager
@@ -25,6 +27,8 @@ export interface AntigravityIsolatedPromptArgs {
   system: string
   prompt: string
   images?: readonly { data: string; mimeType: string }[]
+  audios?: readonly { data: string; mimeType: string; name?: string }[]
+  videos?: readonly { data: string; mimeType: string; name?: string }[]
   signal: AbortSignal
 }
 
@@ -54,6 +58,15 @@ export async function runAntigravityIsolatedPrompt(
   const prompt: AcpContentBlock[] = [
     { type: 'text', text: args.prompt },
     ...(args.images ?? []).map((image) => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data })),
+    ...(args.audios ?? []).map((audio) => ({ type: 'audio' as const, mimeType: audio.mimeType, data: audio.data })),
+    ...(args.videos ?? []).map((video) => ({
+      type: 'resource' as const,
+      resource: {
+        uri: antigravityMediaResourceUri(video.name, 'video.mp4'),
+        mimeType: video.mimeType,
+        blob: video.data,
+      },
+    })),
   ]
   assertAntigravityPromptFits(prompt)
   args.manager.assertAccountIdentity(args.accountIdentity)
@@ -79,6 +92,12 @@ async function runIsolatedPromptOnce(
   let unsubscribe: (() => void) | undefined
   try {
     connection = await args.manager.connection(args.signal)
+    if ((args.audios?.length ?? 0) > 0 && !antigravitySupportsNativeAudio(connection.promptCapabilities)) {
+      throw new AntigravityMediaUnsupportedError('audio')
+    }
+    if ((args.videos?.length ?? 0) > 0 && !antigravitySupportsNativeVideo(connection.promptCapabilities)) {
+      throw new AntigravityMediaUnsupportedError('video')
+    }
     const { client } = connection
     const created = await connection.newSession(
       { cwd: args.manager.workDir, mcpServers: [], _meta: antigravitySessionMeta(args.system) },

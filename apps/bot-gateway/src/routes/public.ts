@@ -78,6 +78,7 @@ import {
   FLEET_IMAGE_LIMITS,
   FLEET_FILES_FEATURE,
   FLEET_FILES_MANAGE_FEATURE,
+  FLEET_MEDIA_ATTACHMENTS_FEATURE,
   FLEET_FILE_LIMITS,
   FLEET_MESSAGE_EDIT_FEATURE,
   FLEET_VIDEO_SCREENS_FEATURE,
@@ -215,6 +216,24 @@ function requireProvisioning(ctx: GatewayContext, id: string) {
   const status = ctx.lifecycle.statuses.get(id)
   if (status && !status.capabilities.includes(FLEET_PROVISIONING_FEATURE))
     throw new GatewayError('CONFLICT', 'Restart this bot to update it before configuring it from the Mac.')
+}
+function requireAttachmentCapabilities(
+  ctx: GatewayContext,
+  id: string,
+  attachments: ReadonlyArray<{ kind?: string }> | undefined
+) {
+  if (!attachments?.length) return
+  const capabilities = ctx.lifecycle.statuses.get(id)?.capabilities
+  if (
+    attachments.some((attachment) => attachment.kind === 'audio' || attachment.kind === 'video') &&
+    !capabilities?.includes(FLEET_MEDIA_ATTACHMENTS_FEATURE)
+  )
+    throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to send audio or video files')
+  if (
+    attachments.some((attachment) => attachment.kind === 'pdf' || attachment.kind === 'text') &&
+    !capabilities?.includes(FLEET_FILES_FEATURE)
+  )
+    throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to send documents')
 }
 /** An environment's Maestrly takes configuration from the Mac once it has provisioning; before environments, its bot tells. */
 function requireEnvironmentProvisioning(ctx: GatewayContext, id: string) {
@@ -445,11 +464,7 @@ export async function publicRoute(
     case 'botRunMessageSend': {
       requireBot(ctx, id)
       const input = body as FleetSendMessageRequest
-      if (
-        input.attachments.some((attachment) => attachment.kind && attachment.kind !== 'image') &&
-        !ctx.lifecycle.statuses.get(id)?.capabilities.includes(FLEET_FILES_FEATURE)
-      )
-        throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to send documents')
+      requireAttachmentCapabilities(ctx, id, input.attachments)
       const hash = createHash('sha256')
         .update(JSON.stringify({ runId: params.runId, ...input }))
         .digest('hex')
@@ -487,11 +502,7 @@ export async function publicRoute(
     case 'botPeerThreadMessageSend': {
       requireBot(ctx, id)
       const input = body as FleetSendMessageRequest
-      if (
-        input.attachments.some((attachment) => attachment.kind && attachment.kind !== 'image') &&
-        !ctx.lifecycle.statuses.get(id)?.capabilities.includes(FLEET_FILES_FEATURE)
-      )
-        throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to send documents')
+      requireAttachmentCapabilities(ctx, id, input.attachments)
       const hash = createHash('sha256')
         .update(JSON.stringify({ threadId: params.threadId, ...input }))
         .digest('hex')
@@ -576,6 +587,7 @@ export async function publicRoute(
             FLEET_ARTIFACTS_ORGANIZATION_FEATURE,
             FLEET_ATTENTION_FEATURE,
             FLEET_ROUTINE_SCHEDULES_V2_FEATURE,
+            FLEET_MEDIA_ATTACHMENTS_FEATURE,
           ],
           botImage: ctx.config.botImage,
           botImageVersion: await ctx.host.botImageVersion(),
@@ -1070,11 +1082,7 @@ export async function publicRoute(
     case 'botMessageSend': {
       const input = body as FleetSendMessageRequest,
         scope = 'botMessageSend:' + id
-      if (
-        input.attachments.some((attachment) => attachment.kind && attachment.kind !== 'image') &&
-        !ctx.lifecycle.statuses.get(id)?.capabilities.includes(FLEET_FILES_FEATURE)
-      )
-        throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to send documents')
+      requireAttachmentCapabilities(ctx, id, input.attachments)
       // Preserve receipts written before image inputs had an explicit kind.
       const fingerprint = {
         ...input,
@@ -1106,6 +1114,7 @@ export async function publicRoute(
       const input = body as FleetEditMessageRequest
       if (!ctx.lifecycle.statuses.get(id)?.capabilities.includes(FLEET_MESSAGE_EDIT_FEATURE))
         throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to edit messages')
+      requireAttachmentCapabilities(ctx, id, input.attachments)
       const hash = createHash('sha256')
         .update(JSON.stringify({ inputId: params.inputId, ...input }))
         .digest('hex')

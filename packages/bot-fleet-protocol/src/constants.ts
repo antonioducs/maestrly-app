@@ -81,8 +81,35 @@ export const FLEET_FILES_MANAGE_FEATURE = 'files-manage'
  * (`environmentStorage`), and the gateway shows the figures on environments and bots (`storage`).
  */
 export const FLEET_ENVIRONMENT_STORAGE_FEATURE = 'environment-storage'
-/** JSON body limit for routes that carry base64 attachments (20 MiB of images, base64-encoded, plus text). */
-export const FLEET_MESSAGE_BODY_MAX = 28 * 1024 * 1024
+/**
+ * Gateway feature (`moreFeatures` of `/v1/meta` only — never in legacy `features`, which is capped at
+ * `FLEET_META_FEATURES_LEGACY_MAX`) and instance capability: audio and video attachments sent to bots.
+ */
+export const FLEET_MEDIA_ATTACHMENTS_FEATURE = 'media-attachments'
+export const FLEET_AUDIO_MEDIA_TYPES = [
+  'audio/wav',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/webm',
+  'audio/flac',
+] as const
+export const FLEET_VIDEO_MEDIA_TYPES = [
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-matroska',
+  'video/x-msvideo',
+] as const
+export const FLEET_MEDIA_LIMITS = {
+  audioMaxBytes: 20 * 1024 * 1024,
+  videoMaxBytes: 20 * 1024 * 1024,
+  audioMax: 4,
+  videoMax: 2,
+  attachmentsTotalMaxBytes: 32 * 1024 * 1024,
+} as const
+/** JSON body limit for routes that carry base64 attachments (up to 32 MiB binary, base64-encoded, plus text). */
+export const FLEET_MESSAGE_BODY_MAX = 46 * 1024 * 1024
 
 export const FLEET_ARTIFACTS_FEATURE = 'artifacts'
 /** The gateway also serves the artifact viewer on its public port, so one address reaches bots and artifacts. */

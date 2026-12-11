@@ -24,6 +24,7 @@ import type {
   ChatFileHit,
   ChatGeneratedImageResult,
   ChatAttachmentImageResult,
+  ChatAttachmentMediaFileResult,
   ChatAttachmentPdfFileResult,
   ChatOpenAttachmentResult,
   ChatAttachmentInput,
@@ -556,6 +557,19 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
       partId: string
     ): Promise<ChatAttachmentPdfFileResult> =>
       ipcRenderer.invoke('chat:attachment-pdf-file', { conversationId, messageId, partId }),
+    chatOpenAttachmentMedia: (
+      conversationId: string,
+      messageId: string,
+      partId: string
+    ): Promise<ChatOpenAttachmentResult> =>
+      ipcRenderer.invoke('chat:open-attachment-media', { conversationId, messageId, partId }),
+    /** The host's read-only copy of an audio or video attachment, for this computer to download and open. */
+    chatAttachmentMediaFile: (
+      conversationId: string,
+      messageId: string,
+      partId: string
+    ): Promise<ChatAttachmentMediaFileResult> =>
+      ipcRenderer.invoke('chat:attachment-media-file', { conversationId, messageId, partId }),
 
     chatRuntime: (conversationId: string): Promise<ChatRuntimeState> =>
       ipcRenderer.invoke('chat:runtime', conversationId),

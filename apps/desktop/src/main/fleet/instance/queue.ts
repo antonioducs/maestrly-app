@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
-  FLEET_FILE_LIMITS,
+  FLEET_AUDIO_MEDIA_TYPES,
+  FLEET_IMAGE_MEDIA_TYPES,
+  FLEET_MEDIA_LIMITS,
+  FLEET_VIDEO_MEDIA_TYPES,
   fleetInstanceInputSchema,
   fleetImageMediaTypeSchema,
   type FleetInstanceInput,
@@ -44,9 +47,19 @@ const storedInputSchema = z.object({
 })
 const attachmentSchema = z.object({
   id: z.string().regex(/^q-(?:file-)?[a-f0-9-]{36}-[0-7]$/),
-  kind: z.enum(['image', 'pdf', 'text']).default('image'),
-  mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf', 'text/plain']),
-  byteSize: z.number().int().nonnegative().max(FLEET_FILE_LIMITS.pdfMaxBytes),
+  kind: z.enum(['image', 'pdf', 'text', 'audio', 'video']).default('image'),
+  mediaType: z.enum([
+    ...FLEET_IMAGE_MEDIA_TYPES,
+    ...FLEET_AUDIO_MEDIA_TYPES,
+    ...FLEET_VIDEO_MEDIA_TYPES,
+    'application/pdf',
+    'text/plain',
+  ]),
+  byteSize: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(Math.max(FLEET_MEDIA_LIMITS.audioMaxBytes, FLEET_MEDIA_LIMITS.videoMaxBytes)),
   name: z.string(),
 })
 
@@ -177,6 +190,17 @@ export class InstanceInputQueue {
       'image/gif': 'gif',
       'application/pdf': 'pdf',
       'text/plain': 'txt',
+      'audio/wav': 'wav',
+      'audio/mpeg': 'mp3',
+      'audio/mp4': 'm4a',
+      'audio/ogg': 'ogg',
+      'audio/webm': 'weba',
+      'audio/flac': 'flac',
+      'video/mp4': 'mp4',
+      'video/webm': 'webm',
+      'video/quicktime': 'mov',
+      'video/x-matroska': 'mkv',
+      'video/x-msvideo': 'avi',
     }[mediaType]
     if (!ext || !/^[a-f0-9-]{36}$/.test(id) || index < 0 || index > 7)
       throw new Error('Invalid queued attachment reference')

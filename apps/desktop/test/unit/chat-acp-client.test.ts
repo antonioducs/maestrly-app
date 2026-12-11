@@ -72,7 +72,7 @@ function collectText(client: AcpClient, sessionId: string): string[] {
 describe('AcpClient', () => {
   it('performs the JSON-RPC 2.0 initialize handshake', async () => {
     const { initialize } = await start()
-    expect(initialize.agentInfo).toMatchObject({ name: 'Antigravity ACP Server', version: '1.5.20' })
+    expect(initialize.agentInfo).toMatchObject({ name: 'Antigravity ACP Server', version: '1.5.29' })
     const [first] = agentLog()
     expect(first).toMatchObject({
       jsonrpc: '2.0',

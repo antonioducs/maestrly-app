@@ -11,8 +11,21 @@
 import type { AcpClient } from '../acp/client'
 import type { AcpContentBlock, AcpPromptResult, AcpPromptUsage } from '../acp/protocol'
 import { assertAntigravityPromptFits } from './prompt-limit'
+import { antigravityMediaResourceUri } from './session'
 
 export interface AntigravitySteerImage {
+  data: string
+  mimeType: string
+  name?: string
+}
+
+export interface AntigravitySteerAudio {
+  data: string
+  mimeType: string
+  name?: string
+}
+
+export interface AntigravitySteerVideo {
   data: string
   mimeType: string
   name?: string
@@ -22,6 +35,14 @@ export interface AntigravityToolImagePayload {
   toolCallId: string
   toolName: string
   images: readonly AntigravitySteerImage[]
+}
+
+export interface AntigravityToolMediaPayload {
+  toolCallId: string
+  toolName: string
+  images?: readonly AntigravitySteerImage[]
+  audios?: readonly AntigravitySteerAudio[]
+  videos?: readonly AntigravitySteerVideo[]
 }
 
 export type AntigravitySteerFallbackReason = 'aborted' | 'finished' | 'error' | 'timeout'
@@ -47,6 +68,7 @@ export interface CreateAntigravityTurnPromptArgs {
 export interface AntigravityTurnPromptController {
   run(initialPrompt: readonly AcpContentBlock[]): Promise<AntigravityTurnPromptOutcome>
   deliverToolImages(payload: AntigravityToolImagePayload): Promise<boolean>
+  deliverToolMedia(payload: AntigravityToolMediaPayload): Promise<boolean>
 }
 
 interface PromptAttempt {
@@ -100,6 +122,52 @@ export function mergeAcpPromptUsage(
 
 function escapeXmlAttr(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+export function buildAntigravityToolMediaSteerPrompt(payload: AntigravityToolMediaPayload): AcpContentBlock[] {
+  const images = payload.images ?? []
+  const audios = payload.audios ?? []
+  const videos = payload.videos ?? []
+  if (audios.length === 0 && videos.length === 0) {
+    return buildAntigravityToolImageSteerPrompt({
+      toolCallId: payload.toolCallId,
+      toolName: payload.toolName,
+      images,
+    })
+  }
+  const items: Array<{ label: string; name?: string }> = [
+    ...images.map((image) => ({ label: 'image', name: image.name })),
+    ...audios.map((audio) => ({ label: 'audio', name: audio.name })),
+    ...videos.map((video) => ({ label: 'video', name: video.name })),
+  ]
+  const names = items
+    .map((item, index) => (item.name?.trim() ? `${index + 1}. [${item.label}] ${item.name.trim()}` : null))
+    .filter((entry): entry is string => entry !== null)
+  const header =
+    items.length === 1
+      ? `Media returned by tool "${payload.toolName}" (call ${payload.toolCallId}). Inspect the attached ${items[0]!.label} directly before answering.`
+      : `${items.length} media items returned by tool "${payload.toolName}" (call ${payload.toolCallId}) in order. Inspect the attached media directly before answering.`
+  const lines = [
+    `<maestrly_tool_media tool="${escapeXmlAttr(payload.toolName)}" toolCallId="${escapeXmlAttr(payload.toolCallId)}">`,
+    header,
+    ...(names.length ? [`Media:\n${names.join('\n')}`] : []),
+    '</maestrly_tool_media>',
+  ]
+  return [
+    { type: 'text', text: lines.join('\n') },
+    ...images.map((image): AcpContentBlock => ({ type: 'image', mimeType: image.mimeType, data: image.data })),
+    ...audios.map((audio): AcpContentBlock => ({ type: 'audio', mimeType: audio.mimeType, data: audio.data })),
+    ...videos.map(
+      (video): AcpContentBlock => ({
+        type: 'resource',
+        resource: {
+          uri: antigravityMediaResourceUri(video.name, 'video.mp4'),
+          mimeType: video.mimeType,
+          blob: video.data,
+        },
+      })
+    ),
+  ]
 }
 
 export function buildAntigravityToolImageSteerPrompt(payload: AntigravityToolImagePayload): AcpContentBlock[] {
@@ -162,16 +230,17 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
   let wakeWaiter: (() => void) | null = null
   let steerChain: Promise<void> = Promise.resolve()
 
-  const deliverOnce = async (payload: AntigravityToolImagePayload): Promise<boolean> => {
+  const deliverOnce = async (payload: AntigravityToolMediaPayload): Promise<boolean> => {
     if (args.signal.aborted) {
       args.onSteerFallback?.('aborted')
       return false
     }
-    if (finished || !active || payload.images.length === 0) {
+    const itemCount = (payload.images?.length ?? 0) + (payload.audios?.length ?? 0) + (payload.videos?.length ?? 0)
+    if (finished || !active || itemCount === 0) {
       args.onSteerFallback?.('finished')
       return false
     }
-    const blocks = buildAntigravityToolImageSteerPrompt(payload)
+    const blocks = buildAntigravityToolMediaSteerPrompt(payload)
     try {
       assertAntigravityPromptFits(blocks)
     } catch (error) {
@@ -253,6 +322,15 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
 
   return {
     deliverToolImages(payload) {
+      const run = steerChain.then(() => deliverOnce(payload))
+      steerChain = run.then(
+        () => undefined,
+        () => undefined
+      )
+      return run
+    },
+
+    deliverToolMedia(payload) {
       const run = steerChain.then(() => deliverOnce(payload))
       steerChain = run.then(
         () => undefined,

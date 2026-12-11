@@ -6,7 +6,13 @@ import {
 } from '../../../shared/memory-policy'
 import { snapshotAllowsResume } from '../harness/compatibility'
 import type { ResolvedHarness } from '../harness/types'
-import { activeChatContext, droppedImageText, renderNativeSeedTranscript, transcriptImageText } from '../message'
+import {
+  activeChatContext,
+  droppedImageText,
+  droppedMediaText,
+  renderNativeSeedTranscript,
+  transcriptImageText,
+} from '../message'
 import { resolveFileImageBytesSync, resolveFilePdfBytesSync } from '../attachment-artifacts'
 import { estimateTextTokens, PORTABLE_IMAGE_TOKENS } from '../portable-context'
 import { pdfFallbackText, sendPdfNatively } from '../pdf-attachments'
@@ -286,6 +292,8 @@ export function buildClaudeSessionPrompt(
       } else {
         content.push({ type: 'text', text: pdfFallbackText(part) })
       }
+    } else if (part.type === 'file' && (part.kind === 'audio' || part.kind === 'video')) {
+      content.push({ type: 'text', text: droppedMediaText(part) })
     }
   }
   if (content.length === 0) content.push({ type: 'text', text: '' })
@@ -312,9 +320,10 @@ export interface BuildClaudeSessionBindingArgs {
   harnessSnapshot?: HarnessSnapshotV1 | null
 }
 
-export function buildClaudeSessionBinding(
-  args: BuildClaudeSessionBindingArgs
-): Omit<ClaudeSessionBinding, 'updatedAt' | 'harnessSnapshot'> & {
+export function buildClaudeSessionBinding(args: BuildClaudeSessionBindingArgs): Omit<
+  ClaudeSessionBinding,
+  'updatedAt' | 'harnessSnapshot'
+> & {
   harnessSnapshot: HarnessSnapshotV1 | null
 } {
   if (!args.accountIdentity.fingerprint) throw new Error('Claude is not authenticated.')

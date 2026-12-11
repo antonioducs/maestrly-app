@@ -371,7 +371,7 @@ export class LiveTranscript {
         message.parts.some(
           (part) =>
             part.type === 'file' &&
-            (part.kind === 'pdf' || part.kind === 'text') &&
+            (part.kind === 'pdf' || part.kind === 'text' || part.kind === 'audio' || part.kind === 'video') &&
             imageId('a', message.id, part.id) === fileId
         ),
       { partsContaining: '"type":"file"' }

@@ -45,7 +45,12 @@ import {
   isAntigravityAuthRequired,
 } from './errors'
 import type { AntigravityHostToolset } from './host-mcp'
-import { type AntigravityModelEntry, antigravityModelEntriesFromSession } from './models'
+import {
+  type AntigravityModelEntry,
+  type AntigravityPromptCapabilities,
+  antigravityModelEntriesFromSession,
+  parseAntigravityPromptCapabilities,
+} from './models'
 import {
   ANTIGRAVITY_CHAT_AGENT,
   antigravityAccountRoot,
@@ -94,6 +99,7 @@ export interface AntigravityAccountIdentity {
 export interface AntigravityConnection {
   readonly client: AcpClient
   readonly generation: number
+  readonly promptCapabilities: AntigravityPromptCapabilities
   subscribe(sessionId: string, listener: (update: AcpSessionUpdate) => void): () => void
   /** Slash commands the server advertised for a session; empty when none arrived within `timeoutMs`. */
   availableCommands(sessionId: string, timeoutMs: number): Promise<readonly string[]>
@@ -220,6 +226,7 @@ export class AntigravitySubscriptionManager {
   private epoch = 0
   private generation = 0
   private conn: ConnectionState | null = null
+  private lastPromptCapabilities: AntigravityPromptCapabilities | null = null
   /** Replaced processes still serving requests that started on them. */
   private readonly retired = new Set<ConnectionState>()
   /** Closes of replaced processes that are still running, so shutdown can wait for them. */
@@ -462,6 +469,11 @@ export class AntigravitySubscriptionManager {
         }
       },
     }
+  }
+
+  /** Negotiated ACP prompt capabilities of the active or most recent server connection. */
+  promptCapabilities(): AntigravityPromptCapabilities | null {
+    return this.conn?.handle.promptCapabilities ?? this.lastPromptCapabilities
   }
 
   /** Shared ACP connection, started on demand and replaced (with a new generation) when the process died. */
@@ -896,10 +908,14 @@ export class AntigravitySubscriptionManager {
     if (this.conn) this.discardConnection(this.conn)
     const runtime = await this.resolveRuntime({ agent: ANTIGRAVITY_CHAT_AGENT })
     let client: AcpClient
+    let promptCapabilities: AntigravityPromptCapabilities
     try {
       await ensurePrivateDirectory(this.workDir)
       await ensureAntigravityAgentProfiles(this.root)
-      client = (await AcpClient.start(this.startOptions(runtime))).client
+      const started = await AcpClient.start(this.startOptions(runtime))
+      client = started.client
+      promptCapabilities = parseAntigravityPromptCapabilities(started.initialize.agentCapabilities?.promptCapabilities)
+      this.lastPromptCapabilities = promptCapabilities
     } catch (error) {
       runtime.release()
       throw error
@@ -923,6 +939,7 @@ export class AntigravitySubscriptionManager {
     const handle: ConnectionState['handle'] = {
       client,
       generation,
+      promptCapabilities,
       newSession: (params, options) => {
         this.noteSessionOpened(state)
         return client.request<AcpSessionSetupResult>('session/new', params, options)

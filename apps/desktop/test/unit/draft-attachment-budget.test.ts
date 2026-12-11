@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { boundDraftAttachments, type BudgetedAttachment } from '../../src/renderer/lib/draft-attachment-budget'
 import {
+  MAX_ATTACHMENT_AUDIO_BYTES,
+  MAX_ATTACHMENT_AUDIO_PER_MESSAGE,
+  MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES,
   MAX_ATTACHMENT_IMAGES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_TEXT_BYTES,
   MAX_ATTACHMENT_PDF_BYTES,
   MAX_ATTACHMENT_PDFS_PER_MESSAGE,
+  MAX_ATTACHMENT_VIDEO_BYTES,
+  MAX_ATTACHMENT_VIDEO_PER_MESSAGE,
 } from '../../src/shared/memory-policy'
 
 /**
@@ -140,5 +145,57 @@ describe('boundDraftAttachments PDFs', () => {
 
     expect(result.rejected).toHaveLength(0)
     expect(result.kept.filter((a) => a.kind === 'image')).toHaveLength(MAX_ATTACHMENT_IMAGES_PER_MESSAGE)
+  })
+})
+
+describe('boundDraftAttachments audio and video', () => {
+  const audio = (id: string, bytes: number): BudgetedAttachment => ({ id, kind: 'audio', byteSize: bytes })
+  const video = (id: string, bytes: number): BudgetedAttachment => ({ id, kind: 'video', byteSize: bytes })
+
+  it('keeps at most 4 audio files and 2 video files per message', () => {
+    const audioRes = boundDraftAttachments(
+      [],
+      Array.from({ length: 5 }, (_, i) => audio(`a${i}`, MiB))
+    )
+    expect(audioRes.kept).toHaveLength(MAX_ATTACHMENT_AUDIO_PER_MESSAGE)
+    expect(audioRes.rejected.map((a) => a.id)).toEqual(['a4'])
+
+    const videoRes = boundDraftAttachments(
+      [],
+      Array.from({ length: 3 }, (_, i) => video(`v${i}`, MiB))
+    )
+    expect(videoRes.kept).toHaveLength(MAX_ATTACHMENT_VIDEO_PER_MESSAGE)
+    expect(videoRes.rejected.map((v) => v.id)).toEqual(['v2'])
+  })
+
+  it('rejects audio or video files above 20 MiB', () => {
+    const res = boundDraftAttachments(
+      [],
+      [
+        audio('big-a', MAX_ATTACHMENT_AUDIO_BYTES + 1),
+        video('big-v', MAX_ATTACHMENT_VIDEO_BYTES + 1),
+        audio('ok-a', 2 * MiB),
+        video('ok-v', 2 * MiB),
+      ]
+    )
+    expect(res.rejected.map((x) => x.id)).toEqual(['big-a', 'big-v'])
+    expect(res.kept.map((x) => x.id)).toEqual(['ok-a', 'ok-v'])
+  })
+
+  it('enforces the 32 MiB aggregate binary cap while preserving the 20 MiB image+PDF subtotal', () => {
+    // 20 MiB video + 12 MiB audio = 32 MiB exact -> both kept
+    const ok = boundDraftAttachments([video('v1', 20 * MiB)], [audio('a1', 12 * MiB)])
+    expect(ok.kept.map((x) => x.id)).toEqual(['v1', 'a1'])
+    expect(ok.rejected).toHaveLength(0)
+
+    // 20 MiB video + 15 MiB video = 35 MiB > 32 MiB -> second rejected
+    const overTotal = boundDraftAttachments([video('v1', 20 * MiB)], [video('v2', 15 * MiB)])
+    expect(overTotal.kept.map((x) => x.id)).toEqual(['v1'])
+    expect(overTotal.rejected.map((x) => x.id)).toEqual(['v2'])
+    expect(MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE).toBe(32 * MiB)
+
+    // Image+PDF subtotal still capped at 20 MiB even when total binary cap is 32 MiB
+    const overImagePdf = boundDraftAttachments([pdf('p1', 10 * MiB), pdf('p2', 8 * MiB)], [image('i1', 3 * MiB)])
+    expect(overImagePdf.rejected.map((x) => x.id)).toEqual(['i1'])
   })
 })

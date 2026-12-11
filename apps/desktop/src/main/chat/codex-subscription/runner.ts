@@ -25,7 +25,7 @@ import type {
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
 import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
-import { applyChatEvent, MAESTRLY_ULTRA_EFFORT } from '../../../shared/chat'
+import { applyChatEvent, MAESTRLY_ULTRA_EFFORT, toolOutputMedia } from '../../../shared/chat'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
@@ -33,13 +33,16 @@ import type { AppToolGroup } from '../../../shared/app-tool-groups'
 import { stagePlan } from '../../plan-broker'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
-import { resolveFileImageBytesSync } from '../attachment-artifacts'
+import { describeEphemeralToolMedia } from '../media-interpreter'
+import { resolveFileAudioBytesSync, resolveFileImageBytesSync } from '../attachment-artifacts'
+import { CODEX_AUDIO_MEDIA_TYPES } from '../media-magic'
 import { pdfFallbackText } from '../pdf-attachments'
 import { adaptToolSetForModel, supportsChatToolImages } from '../tool-capabilities'
 import {
   chatToolOutputToAiSdkOutput,
   codexContentItemsToChatToolOutput,
   describeToolOutputImages,
+  describeToolOutputMedia,
   mcpResultToChatToolOutput,
   modelOutputToChatToolOutput,
   stripToolOutputMetadata,
@@ -54,6 +57,7 @@ import { MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
 import {
   clipPersistedToolOutput,
   droppedImageText,
+  droppedMediaText,
   nativeSeedContextText,
   renderNativeSeedTranscript,
 } from '../message'
@@ -173,6 +177,7 @@ import {
   setCodexHostMcpCallHandler,
 } from './host-mcp'
 import {
+  codexModelSupportsAudio,
   codexTextInput,
   type CodexCollaborationMode,
   type CodexNotification,
@@ -922,7 +927,12 @@ export function dynamicToolSignature(specs: Pick<DynamicToolSpec, 'name'>[]): st
   return createHash('sha256').update(JSON.stringify(names)).digest('hex')
 }
 
-export function currentUserInputs(message: ChatMessage, seedTranscript: string, dropImages = false): CodexUserInput[] {
+export function currentUserInputs(
+  message: ChatMessage,
+  seedTranscript: string,
+  dropImages = false,
+  options: { supportsAudio?: boolean } = {}
+): CodexUserInput[] {
   const inputs: CodexUserInput[] = []
   const text: string[] = []
   if (seedTranscript) text.push(nativeSeedContextText(seedTranscript))
@@ -942,8 +952,25 @@ export function currentUserInputs(message: ChatMessage, seedTranscript: string, 
           text.push(`[Image attachment ${part.name} could not be decoded by the host.]`)
         }
       }
+    } else if (part.kind === 'audio') {
+      if (options.supportsAudio !== true) {
+        text.push(droppedMediaText(part))
+      } else {
+        const audio = resolveFileAudioBytesSync(message.conversationId, part)
+        if (!audio) {
+          text.push(`[Audio attachment ${part.name} could not be decoded by the host.]`)
+        } else if (!CODEX_AUDIO_MEDIA_TYPES.has(audio.mediaType)) {
+          text.push(droppedMediaText(part))
+        } else {
+          const base64 = Buffer.from(audio.bytes).toString('base64')
+          inputs.push({ type: 'audio', url: `data:${audio.mediaType};base64,${base64}` })
+        }
+      }
+    } else if (part.kind === 'video') {
+      // Codex app-server has no native video input; emit interpreter description or omission note.
+      text.push(droppedMediaText(part))
     } else if (part.kind === 'pdf') {
-      // The Codex app-server accepts only text and image inputs.
+      // The Codex app-server accepts text, image, and (on audio-capable models) audio inputs.
       text.push(pdfFallbackText(part))
     } else {
       const label = part.hidden ? `Content referenced by ${part.name}` : `Attached file ${part.name}`
@@ -1128,8 +1155,12 @@ interface RequestRoute {
   subagentRuns: Map<string, SubagentRunMeta>
   imageProjection?: {
     dropImages: () => boolean
+    supportsAudio?: () => boolean
     describeImage: (
       image: import('../../../shared/chat').ChatToolImage
+    ) => Promise<{ text: string; model?: string } | null>
+    describeMedia?: (
+      media: import('../../../shared/chat').ChatToolMedia
     ) => Promise<{ text: string; model?: string } | null>
   }
 }
@@ -1397,12 +1428,23 @@ async function runRoutedTool(args: {
         ? { status: 'error', error: result.error, ...(sub ? { sub } : {}) }
         : { status: 'completed', output: result.toolOutput ?? result.output, ...(sub ? { sub } : {}) },
     })
+    const dropImages = route.imageProjection?.dropImages() === true
+    const supportsAudio = route.imageProjection?.supportsAudio?.() === true
+    const hasToolMedia = Boolean(result.toolOutput && toolOutputMedia(result.toolOutput).length > 0)
+    let projectedToolOutput = result.toolOutput
+    if (projectedToolOutput && dropImages) {
+      projectedToolOutput = await describeToolOutputImages(projectedToolOutput, route.imageProjection?.describeImage)
+    }
+    if (projectedToolOutput && hasToolMedia) {
+      projectedToolOutput = await describeToolOutputMedia(
+        projectedToolOutput,
+        route.imageProjection?.describeMedia,
+        (item) => item.kind === 'video' || !supportsAudio || !CODEX_AUDIO_MEDIA_TYPES.has(item.mediaType)
+      )
+    }
     const modelOutput =
-      route.imageProjection?.dropImages() && result.toolOutput
-        ? toolOutputToCodexContentItems(
-            await describeToolOutputImages(result.toolOutput, route.imageProjection.describeImage),
-            { dropImages: true }
-          )
+      projectedToolOutput && (dropImages || hasToolMedia)
+        ? toolOutputToCodexContentItems(projectedToolOutput, { dropImages, supportsAudio })
         : (result.contentItems ?? [{ type: 'inputText' as const, text: result.error || result.output }])
     return {
       contentItems: clipCodexContentItems(modelOutput),
@@ -1830,8 +1872,7 @@ async function buildDynamicTools(
         })
       : { tools: {}, close: async () => {} }
   const app =
-    (capabilityMode === 'agent' && appToolsEnabled) ||
-    hasPersonalMemoryTools(args.conversationId)
+    (capabilityMode === 'agent' && appToolsEnabled) || hasPersonalMemoryTools(args.conversationId)
       ? await buildAppTools({
           only: appToolsEnabled && capabilityMode === 'agent' ? undefined : PERSONAL_MEMORY_TOOLS,
           disabledGroups: appAccess.disabledGroups,
@@ -1870,6 +1911,9 @@ async function buildDynamicTools(
     if (hasReadOnlySubagent) {
       for (const name of ['read', 'grep', 'glob', 'webfetch']) bridgeNames.add(name)
     }
+    // Always expose read_media via Host MCP across Agent/Plan/Ask so Codex models (and bots on Codex)
+    // can inspect audio, video, and image files directly through MCP content blocks.
+    bridgeNames.add('read_media')
     // Plugin tool hooks see only Maestrly's tools: native shell and apply_patch are off, so Maestrly's take their place.
     if (capabilityMode === 'agent' && hasToolHooks(args.conversationId, args.mode)) {
       for (const name of ['bash', 'read', 'write', 'edit', 'grep', 'glob']) bridgeNames.add(name)
@@ -1962,8 +2006,13 @@ async function buildDynamicTools(
     const adaptedHostTools = adaptToolSetForModel({
       tools: wrapToolSetWithHooks(rawTools, runnerHookContext(args)),
       supportsImages: !args.dropImages,
+      supportsAudio: codexModelSupportsAudio(args.runtimeModel),
+      supportsVideo: false,
+      codexAudioOnly: true,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     })
     const runtimes = await toolSetRuntimes(adaptedHostTools, hostTools.deferredToolNames)
     if (agents.length) {
@@ -2241,6 +2290,7 @@ export async function runCodexSubscriptionChat(
   let currentProviderId = args.effectiveProviderId ?? args.selection.providerId
   let currentServiceTier = args.serviceTier ?? null
   let currentDropImages = args.dropImages === true
+  let currentSupportsAudio = codexModelSupportsAudio(args.runtimeModel)
   let currentReasoningEffort = args.reasoningEffort
   let currentModelId = args.selection.modelId
   let currentLease = args.availabilityLease
@@ -2594,8 +2644,12 @@ export async function runCodexSubscriptionChat(
     adaptToolSetForModel({
       tools: dynamic.rawTools,
       supportsImages,
+      supportsAudio: false,
+      supportsVideo: false,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal }),
     })
   const asClaudeTools = (
     runtimes: readonly DynamicToolRuntime[],
@@ -2846,6 +2900,7 @@ export async function runCodexSubscriptionChat(
     currentProviderId = next.providerId
     currentServiceTier = next.serviceTier
     currentDropImages = next.dropImages
+    currentSupportsAudio = codexModelSupportsAudio(next.model)
     currentReasoningEffort = next.reasoningEffort
     currentModelId = next.runtimeModelId
     runtimeProfile = profileFor(
@@ -2911,8 +2966,11 @@ export async function runCodexSubscriptionChat(
     subagentRuns: new Map(),
     imageProjection: {
       dropImages: () => currentDropImages,
+      supportsAudio: () => currentSupportsAudio,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     },
   }
   let routeRegistration = registerRequestRoute(currentClient, canResume ? existing.threadId : '', route)
@@ -5103,7 +5161,9 @@ export async function runCodexSubscriptionChat(
     try {
       // Preserve the full portable history; transport limits are checked without clipping below.
       const seedTranscript = seeded ? renderNativeSeedTranscript(history.slice(0, -1)) : ''
-      let input = currentUserInputs(currentUser, seedTranscript, currentDropImages)
+      let input = currentUserInputs(currentUser, seedTranscript, currentDropImages, {
+        supportsAudio: currentSupportsAudio,
+      })
       if (!input.length) input.push(codexTextInput('(continue)'))
       let clientUserMessageId = currentUser.id
       let result!: TurnCompletedParams
@@ -5302,7 +5362,9 @@ export async function runCodexSubscriptionChat(
           if (!input.length) input.push(codexTextInput(PORTABLE_CONTINUE_PROMPT))
           clientUserMessageId = continueMessage.id
         } else {
-          input = currentUserInputs(currentUser, seedTranscript, currentDropImages)
+          input = currentUserInputs(currentUser, seedTranscript, currentDropImages, {
+            supportsAudio: currentSupportsAudio,
+          })
           if (!input.length) input.push(codexTextInput('(continue)'))
           clientUserMessageId = currentUser.id
         }

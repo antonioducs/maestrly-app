@@ -1,6 +1,6 @@
 import type { ChatErrorCode } from '../../../shared/chat'
 import { AcpProcessExitedError, AcpRpcError } from '../acp/client'
-import { ACP_AUTH_REQUIRED_CODE } from '../acp/protocol'
+import { ACP_AUTH_REQUIRED_CODE, ACP_INVALID_PARAMS_CODE } from '../acp/protocol'
 
 export class AntigravityAuthRequiredError extends Error {
   constructor(message = 'Google AI sign-in is missing or expired. Sign in again in Settings > Providers.') {
@@ -36,6 +36,15 @@ export class AntigravityRuntimeStoppedError extends Error {
   constructor(message = 'The Google Antigravity ACP server stopped unexpectedly. Send the message again.') {
     super(message)
     this.name = 'AntigravityRuntimeStoppedError'
+  }
+}
+
+export class AntigravityMediaUnsupportedError extends Error {
+  constructor(readonly kind: 'audio' | 'video') {
+    super(
+      `The installed Google Antigravity CLI does not support native ${kind} inputs. Update the CLI runtime or use an interpreter.`
+    )
+    this.name = 'AntigravityMediaUnsupportedError'
   }
 }
 
@@ -221,6 +230,15 @@ export function antigravityErrorMessage(error: unknown): { message: string; code
     return { message: new AntigravityAuthRequiredError().message }
   }
   if (error instanceof AntigravityApiError) return { message: apiErrorMessage(error) }
+  if (
+    error instanceof AcpRpcError &&
+    error.code === ACP_INVALID_PARAMS_CODE &&
+    /audio|video|media|mime|resource|blob|pdf|too large|unsupported/i.test(error.message)
+  ) {
+    return {
+      message: `Google Antigravity rejected an attached media file: ${redactAntigravityCredentials(error.message)} Try a smaller file or a different format.`,
+    }
+  }
   if (error instanceof AcpProcessExitedError) return { message: new AntigravityRuntimeStoppedError().message }
   if (isAntigravityHarnessLost(error)) {
     // The first line names the cause; the harness stderr that follows is startup noise.

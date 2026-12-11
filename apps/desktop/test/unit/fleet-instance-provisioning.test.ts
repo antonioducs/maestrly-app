@@ -287,6 +287,7 @@ it('advertises provisioning, environments, environment compaction and transcript
     'bot-own-skills',
     'environment-storage',
     'environment-backup',
+    'media-attachments',
   ])
 })
 

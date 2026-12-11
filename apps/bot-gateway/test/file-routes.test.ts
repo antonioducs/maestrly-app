@@ -74,6 +74,31 @@ it('rejects documents before forwarding to an older instance but accepts legacy 
   expect(legacy.status).toBe(201)
   expect(post).toHaveBeenCalledOnce()
 })
+it('gates audio and video attachments behind the media-attachments capability', async () => {
+  const h = await harness()
+  const post = vi.spyOn(InstanceClient.prototype, 'postInput')
+  h.lifecycle.statuses.set(h.bot.id, {
+    ...h.lifecycle.statuses.get(h.bot.id)!,
+    capabilities: ['files'],
+  })
+  const mediaBody = {
+    text: '',
+    idempotencyKey: '00000000-0000-4000-8000-000000000004',
+    attachments: [{ kind: 'audio', name: 'note.wav', mediaType: 'audio/wav', dataBase64: 'UklGRgAAAABXQVZF' }],
+  }
+  const rejected = await h.request('POST', `/v1/bots/${h.bot.id}/messages`, mediaBody)
+  expect(rejected.status).toBe(426)
+  expect((await rejected.json()).code).toBe('PROTOCOL_INCOMPATIBLE')
+  expect(post).not.toHaveBeenCalled()
+
+  h.lifecycle.statuses.set(h.bot.id, {
+    ...h.lifecycle.statuses.get(h.bot.id)!,
+    capabilities: ['files', 'media-attachments'],
+  })
+  const accepted = await h.request('POST', `/v1/bots/${h.bot.id}/messages`, mediaBody)
+  expect(accepted.status).toBe(201)
+  expect(post).toHaveBeenCalledOnce()
+})
 it('refuses file management on a bot that predates it', async () => {
   const h = await harness()
   const response = await h.request('GET', `/v1/bots/${h.bot.id}/files`)

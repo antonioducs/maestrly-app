@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { defineTool, isBinaryExt, isProbablyBinary, mimeOf, resolveInside, type ToolContext } from './util'
+import { isMediaExtension } from '../media-magic'
 
 const MAX_READ_LINES = 2000
 const MAX_LINE_LENGTH = 2000
@@ -15,7 +16,12 @@ const params = z.object({
 
 type ReadResult =
   | { kind: 'file'; resource: string; content: string; truncated: boolean; next?: number }
-  | { kind: 'dir'; resource: string; entries: { name: string; type: 'file' | 'dir'; mime: string }[]; truncated: boolean }
+  | {
+      kind: 'dir'
+      resource: string
+      entries: { name: string; type: 'file' | 'dir'; mime: string }[]
+      truncated: boolean
+    }
 
 async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<ReadResult> {
   const { abs, external } = resolveInside(ctx.cwd, args.path)
@@ -33,7 +39,7 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Read
         const s = await fs.stat(path.join(abs, name)).catch(() => null)
         const type: 'file' | 'dir' = s?.isDirectory() ? 'dir' : 'file'
         return { name, type, mime: type === 'dir' ? 'application/x-directory' : mimeOf(name) }
-      }),
+      })
     )
     entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
     const page = entries.slice(offset, offset + limit)
@@ -41,6 +47,7 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Read
   }
 
   // File.
+  if (isMediaExtension(abs)) throw new Error(`Binary media file (${rel}); use read_media instead.`)
   if (isBinaryExt(abs)) throw new Error(`Unsupported binary file: ${rel}`)
   const buf = await fs.readFile(abs)
   if (isProbablyBinary(buf)) throw new Error(`Unsupported binary file: ${rel}`)
@@ -53,9 +60,12 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Read
   const allLines = text.split('\n')
   const offset = args.offset ? args.offset - 1 : 0
   const limit = args.limit ?? MAX_READ_LINES
-  if (offset >= allLines.length && offset > 0) throw new Error(`Offset ${args.offset} out of range (${allLines.length} lines).`)
+  if (offset >= allLines.length && offset > 0)
+    throw new Error(`Offset ${args.offset} out of range (${allLines.length} lines).`)
   const slice = allLines.slice(offset, offset + limit)
-  const clipped = slice.map((l) => (l.length > MAX_LINE_LENGTH ? l.slice(0, MAX_LINE_LENGTH) + '… (line truncated)' : l))
+  const clipped = slice.map((l) =>
+    l.length > MAX_LINE_LENGTH ? l.slice(0, MAX_LINE_LENGTH) + '… (line truncated)' : l
+  )
   const stoppedAt = offset + slice.length
   const truncated = stoppedAt < allLines.length
   return {

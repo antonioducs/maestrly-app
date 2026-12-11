@@ -94,12 +94,17 @@ import { boundDraftAttachments } from '@/lib/draft-attachment-budget'
 import { useChatOwnerWindow, useChatSourceConversation } from '@/lib/chat-window-context'
 import { draftAttachmentKind, hasArtifactAttachment } from '@/lib/attachment-kind'
 import {
+  MAX_ATTACHMENT_AUDIO_BYTES,
+  MAX_ATTACHMENT_AUDIO_PER_MESSAGE,
+  MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES,
   MAX_ATTACHMENT_IMAGES_PER_MESSAGE,
   MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE,
   MAX_ATTACHMENT_PDF_BYTES,
   MAX_ATTACHMENT_PDFS_PER_MESSAGE,
   MAX_ATTACHMENT_TEXT_BYTES,
+  MAX_ATTACHMENT_VIDEO_BYTES,
+  MAX_ATTACHMENT_VIDEO_PER_MESSAGE,
 } from '../../../shared/memory-policy'
 import { ChatSearchBar } from './ChatSearchBar'
 import { ChatComposer, type ChatComposerHandle, type UIAttachment } from './ChatComposer'
@@ -1811,20 +1816,32 @@ export function ChatView({
       const existing = attachmentsRef.current
       const candidates: UIAttachment[] = []
 
-      let binaryBytes = existing.reduce(
+      let imagePdfBytes = existing.reduce(
         (sum, a) => sum + (a.kind === 'image' || a.kind === 'pdf' ? (a.byteSize ?? a.bytes?.byteLength ?? 0) : 0),
+        0
+      )
+      let totalBinaryBytes = existing.reduce(
+        (sum, a) =>
+          sum +
+          (a.kind === 'image' || a.kind === 'pdf' || a.kind === 'audio' || a.kind === 'video'
+            ? (a.byteSize ?? a.bytes?.byteLength ?? 0)
+            : 0),
         0
       )
       let imageCount = existing.filter((a) => a.kind === 'image').length
       let pdfCount = existing.filter((a) => a.kind === 'pdf').length
+      let audioCount = existing.filter((a) => a.kind === 'audio').length
+      let videoCount = existing.filter((a) => a.kind === 'video').length
       for (const file of files) {
         const kind = draftAttachmentKind(file)
         if (kind === 'pdf') {
           if (file.size > MAX_ATTACHMENT_PDF_BYTES) continue
           if (pdfCount >= MAX_ATTACHMENT_PDFS_PER_MESSAGE) continue
-          if (binaryBytes + file.size > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE) continue
+          if (imagePdfBytes + file.size > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE) continue
+          if (totalBinaryBytes + file.size > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE) continue
           const bytes = new Uint8Array(await file.arrayBuffer())
-          binaryBytes += bytes.byteLength
+          imagePdfBytes += bytes.byteLength
+          totalBinaryBytes += bytes.byteLength
           pdfCount += 1
           candidates.push({
             id: crypto.randomUUID(),
@@ -1837,9 +1854,11 @@ export function ChatView({
         } else if (kind === 'image') {
           if (file.size > MAX_ATTACHMENT_IMAGE_BYTES) continue
           if (imageCount >= MAX_ATTACHMENT_IMAGES_PER_MESSAGE) continue
-          if (binaryBytes + file.size > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE) continue
+          if (imagePdfBytes + file.size > MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE) continue
+          if (totalBinaryBytes + file.size > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE) continue
           const bytes = new Uint8Array(await file.arrayBuffer())
-          binaryBytes += bytes.byteLength
+          imagePdfBytes += bytes.byteLength
+          totalBinaryBytes += bytes.byteLength
           imageCount += 1
           candidates.push({
             id: crypto.randomUUID(),
@@ -1849,6 +1868,36 @@ export function ChatView({
             bytes,
             byteSize: bytes.byteLength,
             previewUrl: URL.createObjectURL(file),
+          })
+        } else if (kind === 'audio') {
+          if (file.size > MAX_ATTACHMENT_AUDIO_BYTES) continue
+          if (audioCount >= MAX_ATTACHMENT_AUDIO_PER_MESSAGE) continue
+          if (totalBinaryBytes + file.size > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE) continue
+          const bytes = new Uint8Array(await file.arrayBuffer())
+          totalBinaryBytes += bytes.byteLength
+          audioCount += 1
+          candidates.push({
+            id: crypto.randomUUID(),
+            name: file.name,
+            mediaType: file.type || 'audio/mpeg',
+            kind: 'audio',
+            bytes,
+            byteSize: bytes.byteLength,
+          })
+        } else if (kind === 'video') {
+          if (file.size > MAX_ATTACHMENT_VIDEO_BYTES) continue
+          if (videoCount >= MAX_ATTACHMENT_VIDEO_PER_MESSAGE) continue
+          if (totalBinaryBytes + file.size > MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE) continue
+          const bytes = new Uint8Array(await file.arrayBuffer())
+          totalBinaryBytes += bytes.byteLength
+          videoCount += 1
+          candidates.push({
+            id: crypto.randomUUID(),
+            name: file.name,
+            mediaType: file.type || 'video/mp4',
+            kind: 'video',
+            bytes,
+            byteSize: bytes.byteLength,
           })
         } else {
           if (file.size > MAX_ATTACHMENT_TEXT_BYTES) continue

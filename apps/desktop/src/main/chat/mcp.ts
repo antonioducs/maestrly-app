@@ -29,7 +29,7 @@ import { gateInstanceAppTool } from '../fleet/instance/gate'
 import type { ChatToolImage, McpOAuthAccountDto, ToolOutput } from '../../shared/chat'
 import type { ChatBehavior } from '../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../shared/chat-mode'
-import { toolOutputImages } from '../../shared/chat'
+import { toolOutputImages, toolOutputMedia } from '../../shared/chat'
 import { appToolGroupOf, type AppToolGroup } from '../../shared/app-tool-groups'
 import {
   chatToolOutputToAiSdkOutput,
@@ -565,7 +565,12 @@ async function toolsFromConnection(
           const describeImage = outputOptions.supportsImages === true ? undefined : outputOptions.describeImage
           const output = await describeToolOutputImages(mcpResultToChatToolOutput(res), describeImage)
           if (typeof output === 'string') return output
-          if (output.structuredContent === undefined && !output.isError && toolOutputImages(output).length === 0)
+          if (
+            output.structuredContent === undefined &&
+            !output.isError &&
+            toolOutputImages(output).length === 0 &&
+            toolOutputMedia(output).length === 0
+          )
             return output.text
           // Return the canonical host output. `toModelOutput` is the model boundary; it must not be used to
           // replace the value that the runtime folds into ChatToolOutput/state.
@@ -648,7 +653,12 @@ async function externalMcpOutput(result: McpCallToolResult, outputOptions: McpTo
   const describeImage = outputOptions.supportsImages === true ? undefined : outputOptions.describeImage
   const output = await describeToolOutputImages(mcpResultToChatToolOutput(result), describeImage)
   if (typeof output === 'string') return output
-  if (output.structuredContent === undefined && !output.isError && toolOutputImages(output).length === 0) {
+  if (
+    output.structuredContent === undefined &&
+    !output.isError &&
+    toolOutputImages(output).length === 0 &&
+    toolOutputMedia(output).length === 0
+  ) {
     return output.text
   }
   return output

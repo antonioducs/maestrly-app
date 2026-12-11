@@ -30,6 +30,7 @@ const { makeConversation, makeWorkspace } = await import('../helpers/factories')
 const {
   deleteChatMessagesFrom,
   findAttachmentImagePart,
+  findAttachmentMediaPart,
   findAttachmentPdfPart,
   getChatMessage,
   getMessageSeq,
@@ -37,19 +38,28 @@ const {
 } = await import('../../src/main/chat/chat-store')
 const {
   AttachmentArtifactError,
+  MAX_ATTACHMENT_AUDIO_BYTES,
   MAX_ATTACHMENT_IMAGE_BYTES,
   MAX_ATTACHMENT_PDF_BYTES,
+  MAX_ATTACHMENT_VIDEO_BYTES,
   clearAttachmentPreviews,
   deleteAttachmentImages,
   deleteConversationAttachmentImages,
+  materializeMediaPreview,
   materializePdfPreview,
   preserveResendAttachments,
+  readAttachmentAudio,
   readAttachmentImage,
   readAttachmentPdf,
+  readAttachmentVideo,
+  resolveFileAudioBytesSync,
   resolveFileImageBytesSync,
   resolveFilePdfBytesSync,
+  resolveFileVideoBytesSync,
   saveAttachmentImage,
+  saveAudioAttachment,
   savePdfAttachment,
+  saveVideoAttachment,
 } = await import('../../src/main/chat/attachment-artifacts')
 
 const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
@@ -493,5 +503,150 @@ describe('attachment part ownership lookups', () => {
     expect(findAttachmentPdfPart(conv.id, 'm-pdf', 'missing')).toBeNull()
     // The image lookup (thumbnail IPC) never returns a PDF part.
     expect(findAttachmentImagePart(conv.id, 'm-pdf', 'p1')).toBeNull()
+  })
+})
+
+describe('audio and video attachment artifacts', () => {
+  const WAV = Buffer.concat([Buffer.from('RIFF\x10\x00\x00\x00WAVE', 'latin1'), Buffer.alloc(16)])
+  const MP4 = Buffer.concat([Buffer.from('\x00\x00\x00\x10ftypisom', 'latin1'), Buffer.alloc(16)])
+  const mediaFile = (conversationId: string, artifactId: string, ext: string): string =>
+    path.join(h.userData, 'chat-attachment-images', conversationId, `${artifactId}.${ext}`)
+
+  it('stores, reads, resolves, previews, resends and deletes audio and video sidecars', async () => {
+    const conv = chatConv()
+    const audio = await saveAudioAttachment({
+      conversationId: conv.id,
+      bytes: WAV,
+      label: 'call.wav',
+      mediaType: 'audio/wav',
+    })
+    const video = await saveVideoAttachment({
+      conversationId: conv.id,
+      bytes: MP4,
+      label: 'demo.mp4',
+      mediaType: 'video/mp4',
+    })
+
+    expect(audio).toMatchObject({ mediaType: 'audio/wav', byteSize: WAV.length })
+    expect(video).toMatchObject({ mediaType: 'video/mp4', byteSize: MP4.length })
+
+    const readA = await readAttachmentAudio(conv.id, audio.artifactId, audio.byteSize)
+    const readV = await readAttachmentVideo(conv.id, video.artifactId, video.byteSize)
+    expect(readA.ok && Buffer.from(readA.bytes).equals(WAV)).toBe(true)
+    expect(readV.ok && Buffer.from(readV.bytes).equals(MP4)).toBe(true)
+    expect(resolveFileAudioBytesSync(conv.id, audio)?.mediaType).toBe('audio/wav')
+    expect(resolveFileVideoBytesSync(conv.id, video)?.mediaType).toBe('video/mp4')
+
+    // Strict isolation: image and PDF readers must reject audio/video sidecars.
+    expect(await readAttachmentImage(conv.id, audio.artifactId, audio.byteSize)).toEqual({
+      ok: false,
+      error: 'invalid',
+    })
+    expect(await readAttachmentImage(conv.id, video.artifactId, video.byteSize)).toEqual({
+      ok: false,
+      error: 'invalid',
+    })
+    expect(await readAttachmentPdf(conv.id, video.artifactId, video.byteSize)).toEqual({
+      ok: false,
+      error: 'invalid',
+    })
+    expect(await readAttachmentAudio(conv.id, video.artifactId, video.byteSize)).toEqual({
+      ok: false,
+      error: 'invalid',
+    })
+    expect(await readAttachmentVideo(conv.id, audio.artifactId, audio.byteSize)).toEqual({
+      ok: false,
+      error: 'invalid',
+    })
+
+    // Preview writes a read-only copy named after the attachment with the sniffed extension.
+    const preview = await materializeMediaPreview(conv.id, {
+      kind: 'video',
+      artifactId: video.artifactId,
+      byteSize: video.byteSize,
+      name: '../../Walkthrough.mp4',
+    })
+    expect(preview.ok).toBe(true)
+    if (preview.ok) {
+      expect(path.basename(preview.path)).toBe('Walkthrough.mp4')
+      expect(readFileSync(preview.path).equals(MP4)).toBe(true)
+      expect(statSync(preview.path).mode & 0o222).toBe(0)
+    }
+
+    // Resend copies bytes and retains paid interpreter descriptions.
+    const preserved = await preserveResendAttachments(conv.id, [
+      {
+        type: 'file',
+        id: 'pa',
+        name: 'call.wav',
+        mediaType: 'audio/wav',
+        kind: 'audio',
+        artifactId: audio.artifactId,
+        byteSize: audio.byteSize,
+        description: 'Speaker asks about the rollout.',
+        descriptionModel: 'gemini-4-argon',
+      },
+      {
+        type: 'file',
+        id: 'pv',
+        name: 'demo.mp4',
+        mediaType: 'video/mp4',
+        kind: 'video',
+        artifactId: video.artifactId,
+        byteSize: video.byteSize,
+      },
+    ])
+    expect(preserved).toHaveLength(2)
+    expect(preserved[0]).toMatchObject({
+      kind: 'audio',
+      mediaType: 'audio/wav',
+      description: 'Speaker asks about the rollout.',
+      descriptionModel: 'gemini-4-argon',
+    })
+    expect(preserved[1]).toMatchObject({ kind: 'video', mediaType: 'video/mp4' })
+    expect(Buffer.from(preserved[0]!.bytes!).equals(WAV)).toBe(true)
+    expect(Buffer.from(preserved[1]!.bytes!).equals(MP4)).toBe(true)
+
+    // Ownership lookup finds audio/video parts only in their own message and conversation.
+    upsertChatMessage({
+      id: 'm-media',
+      conversationId: conv.id,
+      role: 'user',
+      createdAt: 1,
+      parts: [
+        {
+          type: 'file',
+          id: 'pv',
+          name: 'demo.mp4',
+          mediaType: 'video/mp4',
+          kind: 'video',
+          artifactId: video.artifactId,
+          byteSize: video.byteSize,
+        },
+      ],
+    })
+    expect(findAttachmentMediaPart(conv.id, 'm-media', 'pv')).toMatchObject({
+      kind: 'video',
+      artifactId: video.artifactId,
+    })
+
+    // Symlinked sidecars and mismatched byteSize fail closed.
+    expect(await readAttachmentAudio(conv.id, audio.artifactId, audio.byteSize + 1)).toEqual({
+      ok: false,
+      error: 'invalid',
+    })
+    const file = mediaFile(conv.id, video.artifactId, 'mp4')
+    rmSync(file)
+    const outside = path.join(h.userData, 'outside.mp4')
+    writeFileSync(outside, MP4)
+    symlinkSync(outside, file)
+    expect(await readAttachmentVideo(conv.id, video.artifactId)).toEqual({ ok: false, error: 'invalid' })
+
+    // Cleanup removes sidecars and previews.
+    await deleteAttachmentImages(conv.id, [audio.artifactId, video.artifactId])
+    expect(existsSync(mediaFile(conv.id, audio.artifactId, 'wav'))).toBe(false)
+    expect(existsSync(file)).toBe(false)
+    expect(MAX_ATTACHMENT_AUDIO_BYTES).toBe(20 * 1024 * 1024)
+    expect(MAX_ATTACHMENT_VIDEO_BYTES).toBe(20 * 1024 * 1024)
   })
 })

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 import type { ChatMessage } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
@@ -9,7 +10,12 @@ import { gitEnvInfo } from '../../git-service'
 import { getConversation } from '../../store'
 import type { AcpContentBlock } from '../acp/protocol'
 import type { ChatAgent } from '../agents'
-import { resolveFileImageBytesSync } from '../attachment-artifacts'
+import {
+  resolveFileAudioBytesSync,
+  resolveFileImageBytesSync,
+  resolveFilePdfBytesSync,
+  resolveFileVideoBytesSync,
+} from '../attachment-artifacts'
 import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
 import { harnessUltraGuidance } from '../harness/host-contracts'
 import { buildHarnessPrompt } from '../harness/prompt-builder'
@@ -17,8 +23,14 @@ import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
 import { applyToolPruning, planToolPruning, protectedRecentMessageIds } from '../compaction/tool-pruning'
-import { activeChatContext, droppedImageText, nativeSeedContextText, renderNativeSeedTranscript } from '../message'
-import { pdfFallbackText } from '../pdf-attachments'
+import {
+  activeChatContext,
+  droppedImageText,
+  droppedMediaText,
+  nativeSeedContextText,
+  renderNativeSeedTranscript,
+} from '../message'
+import { pdfFallbackText, sendPdfNatively } from '../pdf-attachments'
 import { estimatePortableContextTokens, estimateTextTokens } from '../portable-context'
 import { buildProjectContext } from '../project-context'
 import { memoryCoreForPrompt } from '../../memory/core'
@@ -257,6 +269,13 @@ export function buildAntigravitySystemPrompt(instructions: string, toolCatalog?:
     .join('\n\n')
 }
 
+/** Builds a sanitized synthetic `file:///` URI for embedded ACP resource blobs without leaking local paths. */
+export function antigravityMediaResourceUri(name: string | undefined, fallbackName: string): string {
+  const base = path.posix.basename((name ?? '').replace(/\\/g, '/').trim())
+  const safe = base.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '') || fallbackName
+  return `file:///${safe}`
+}
+
 /**
  * Prompt blocks for one turn. When `systemPromptAttached` is true, Maestrly's instructions and tool catalog are
  * already delivered through `_meta.antigravity.systemPrompt.append` on `session/new`/`session/resume` and stay out
@@ -274,13 +293,16 @@ export function buildAntigravityPromptBlocks(args: {
   /** True when `instructions` and `toolCatalog` were sent via `_meta.antigravity.systemPrompt.append`. */
   systemPromptAttached?: boolean
   dropImages: boolean
+  supportsAudio?: boolean
+  supportsVideo?: boolean
+  supportsPdf?: boolean
   environment?: string
   turnReminder?: string
   /** For a resumed session whose memory core changed, from {@link antigravityMemoryRefreshText}. */
   memoryRefresh?: string
 }): AcpContentBlock[] {
   const textParts: string[] = []
-  const images: AcpContentBlock[] = []
+  const mediaBlocks: AcpContentBlock[] = []
   if (args.newSession && !args.systemPromptAttached) {
     textParts.push(`<maestrly_instructions>\n${args.instructions}\n</maestrly_instructions>`)
     if (args.toolCatalog) textParts.push(args.toolCatalog)
@@ -311,11 +333,62 @@ export function buildAntigravityPromptBlocks(args: {
       const image = resolved
         ? { data: Buffer.from(resolved.bytes).toString('base64'), mimeType: resolved.mediaType }
         : dataUrlImage(part.data)
-      if (image) images.push({ type: 'image', mimeType: image.mimeType, data: image.data })
+      if (image) mediaBlocks.push({ type: 'image', mimeType: image.mimeType, data: image.data })
       else textParts.push(`[Image attachment ${part.name} could not be decoded by the host.]`)
       continue
     }
+    if (part.kind === 'audio') {
+      if (!args.supportsAudio) {
+        textParts.push(droppedMediaText(part))
+        continue
+      }
+      const resolved = resolveFileAudioBytesSync(args.conversationId, part)
+      if (resolved) {
+        mediaBlocks.push({
+          type: 'audio',
+          mimeType: resolved.mediaType,
+          data: Buffer.from(resolved.bytes).toString('base64'),
+        })
+      } else {
+        textParts.push(`[Audio attachment ${part.name} could not be decoded by the host.]`)
+      }
+      continue
+    }
+    if (part.kind === 'video') {
+      if (!args.supportsVideo) {
+        textParts.push(droppedMediaText(part))
+        continue
+      }
+      const resolved = resolveFileVideoBytesSync(args.conversationId, part)
+      if (resolved) {
+        mediaBlocks.push({
+          type: 'resource',
+          resource: {
+            uri: antigravityMediaResourceUri(part.name, 'video.mp4'),
+            mimeType: resolved.mediaType,
+            blob: Buffer.from(resolved.bytes).toString('base64'),
+          },
+        })
+      } else {
+        textParts.push(`[Video attachment ${part.name} could not be decoded by the host.]`)
+      }
+      continue
+    }
     if (part.kind === 'pdf') {
+      if (sendPdfNatively(part, args.supportsPdf === true)) {
+        const resolved = resolveFilePdfBytesSync(args.conversationId, part)
+        if (resolved) {
+          mediaBlocks.push({
+            type: 'resource',
+            resource: {
+              uri: antigravityMediaResourceUri(part.name, 'document.pdf'),
+              mimeType: 'application/pdf',
+              blob: Buffer.from(resolved).toString('base64'),
+            },
+          })
+          continue
+        }
+      }
       textParts.push(pdfFallbackText(part))
       continue
     }
@@ -323,5 +396,5 @@ export function buildAntigravityPromptBlocks(args: {
     textParts.push(`${label}:\n\n${part.data}`)
   }
   const text = textParts.join('\n\n').trim() || '(continue)'
-  return [{ type: 'text', text }, ...images]
+  return [{ type: 'text', text }, ...mediaBlocks]
 }

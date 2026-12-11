@@ -161,6 +161,8 @@ export interface CodexSubscriptionModel {
   isDefault: boolean
 }
 
+export { codexModelSupportsAudio } from './protocol'
+
 /** Public `thread/tokenUsage/updated` observation tied to the request's nominal setting. */
 export interface CodexSubscriptionContextWindowObservation extends CodexContextWindowObservation {
   maxContextWindow: number | null

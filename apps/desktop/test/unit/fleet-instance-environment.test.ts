@@ -514,6 +514,7 @@ describe('bot environment registry', () => {
       'bot-own-skills',
       'environment-storage',
       'environment-backup',
+      'media-attachments',
     ])
     expect(runtime.health()).toMatchObject({
       ok: true,
@@ -543,6 +544,7 @@ describe('bot environment registry', () => {
         'bot-own-skills',
         'environment-storage',
         'environment-backup',
+        'media-attachments',
       ],
     })
   })
@@ -1446,6 +1448,7 @@ describe('bot environment registry', () => {
           'bot-own-skills',
           'environment-storage',
           'environment-backup',
+          'media-attachments',
         ],
       })
       expect(await (await request('GET', '/v1/environment/status')).json()).toMatchObject({
@@ -1475,6 +1478,7 @@ describe('bot environment registry', () => {
           'bot-own-skills',
           'environment-storage',
           'environment-backup',
+          'media-attachments',
         ],
         bots: [
           { botId: 'alpha', slot: 1 },
@@ -1508,6 +1512,7 @@ describe('bot environment registry', () => {
           'bot-own-skills',
           'environment-storage',
           'environment-backup',
+          'media-attachments',
         ],
       })
       const selections = await request('GET', '/v1/environment/selections')

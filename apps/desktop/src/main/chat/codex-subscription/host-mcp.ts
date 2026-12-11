@@ -26,11 +26,12 @@ export const CODEX_HOST_MCP_IMAGE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'browser_screenshot',
   'computer_screenshot',
 ])
-/** Delegation tools overlap, while screenshot content remains visible to code-mode models. */
+/** Delegation tools overlap, while screenshot/media content remains visible to code-mode models. */
 export const CODEX_HOST_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   'task',
   'delegate',
   ...CODEX_HOST_MCP_IMAGE_TOOL_NAMES,
+  'read_media',
   // generate_image runs an ephemeral thread of its own; served over MCP, several calls overlap instead of waiting on
   // Codex's write lock.
   'generate_image',
@@ -58,7 +59,10 @@ export interface CodexHostMcpCall {
   callId: string
 }
 
-export type CodexHostMcpContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+export type CodexHostMcpContent =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string }
+  | { type: 'audio'; data: string; mimeType: string }
 
 export interface CodexHostMcpCallResult {
   content: CodexHostMcpContent[]
@@ -95,8 +99,15 @@ export function setCodexHostMcpCallHandler(handler: CodexHostMcpCallHandler | nu
 export function codexContentItemsToHostMcpContent(items: readonly CodexToolContentItem[]): CodexHostMcpContent[] {
   const content = items.flatMap((item): CodexHostMcpContent[] => {
     if (item.type === 'inputText') return [{ type: 'text', text: item.text }]
-    const image = /^data:([^;,]+);base64,(.*)$/s.exec(item.imageUrl)
-    return image ? [{ type: 'image', mimeType: image[1], data: image[2] }] : []
+    if (item.type === 'inputImage') {
+      const image = /^data:([^;,]+);base64,(.*)$/s.exec(item.imageUrl)
+      return image ? [{ type: 'image', mimeType: image[1], data: image[2] }] : []
+    }
+    if (item.type === 'inputAudio') {
+      const audio = /^data:([^;,]+);base64,(.*)$/s.exec(item.audioUrl)
+      return audio ? [{ type: 'audio', mimeType: audio[1], data: audio[2] }] : []
+    }
+    return []
   })
   return content.length ? content : [{ type: 'text', text: '(no output)' }]
 }

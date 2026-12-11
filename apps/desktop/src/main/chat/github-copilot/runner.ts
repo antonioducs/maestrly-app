@@ -48,6 +48,7 @@ import {
 import {
   clipPersistedToolOutput,
   droppedImageText,
+  droppedMediaText,
   nativeSeedContextText,
   renderNativeSeedTranscript,
 } from '../message'
@@ -97,6 +98,7 @@ import { isClaudeSubscriptionProvider } from '../catalog'
 import { githubCopilotErrorMessage } from './errors'
 import { copilotResultToChatToolOutput } from '../tool-output'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { resolveFileImageBytesSync } from '../attachment-artifacts'
 import { pdfFallbackText } from '../pdf-attachments'
 import { adaptToolSetForModel, supportsChatToolImages } from '../tool-capabilities'
@@ -355,6 +357,10 @@ export function currentMessageInput(
     }
     if (part.kind === 'pdf') {
       prompt.push(pdfFallbackText(part))
+      continue
+    }
+    if (part.kind === 'audio' || part.kind === 'video') {
+      prompt.push(droppedMediaText(part))
       continue
     }
     const label = part.hidden ? `Content referenced by ${part.name}` : `Attached file ${part.name}`
@@ -657,8 +663,12 @@ async function prepareRuntime(
     const adaptedRuntime = adaptToolSetForModel({
       tools: wrapToolSetWithHooks(combinedRuntime.tools, runnerHookContext(args)),
       supportsImages: !args.dropImages,
+      supportsAudio: false,
+      supportsVideo: false,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     })
     const canonicalToolOutputs = new Map<string, ToolOutput>()
     const tools = await copilotTools(
@@ -677,9 +687,12 @@ async function prepareRuntime(
     const profileUltra = harnessUltraGuidance(harness, args.mode)
     const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
     const skillContext = skillsCatalog(skills, args.projectId !== null)
-    const agentContext = agentsCatalog(agents, args.conversationId, capabilityMode === 'plan' || capabilityMode === 'ask')
-    const maestroSwarmContext =
-      args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : ''
+    const agentContext = agentsCatalog(
+      agents,
+      args.conversationId,
+      capabilityMode === 'plan' || capabilityMode === 'ask'
+    )
+    const maestroSwarmContext = args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : ''
     const platform =
       process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform
     const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)
@@ -1232,9 +1245,18 @@ export async function runGitHubCopilotChat(args: RunGitHubCopilotChatArgs): Prom
             unknownVision: 'unsupported',
             imageInterpreterConfigured: hasConfiguredImageInterpreter(),
           }),
+          supportsAudio: false,
+          supportsVideo: false,
           describeImage: (image) =>
             describeEphemeralToolImage({
               image,
+              conversationId: args.conversationId,
+              cwd: args.cwd,
+              signal: workSignal,
+            }),
+          describeMedia: (media) =>
+            describeEphemeralToolMedia({
+              media,
               conversationId: args.conversationId,
               cwd: args.cwd,
               signal: workSignal,

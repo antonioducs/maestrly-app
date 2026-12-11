@@ -47,6 +47,7 @@ import { GeneratedImageCard } from './GeneratedImageCard'
 import { ChatImageLightbox } from './ChatImageLightbox'
 import { AttachmentImage } from './AttachmentImage'
 import { PdfAttachmentChip } from './PdfAttachmentChip'
+import { MediaAttachmentChip } from './MediaAttachmentChip'
 import { ReviewReceiptCard, type ReviewReceiptActions } from './review/ReviewReceiptCard'
 import type { ReviewJobInfo } from '../../../shared/review'
 import { CUT_FINISH_REASONS, toolOutputText } from '../../../shared/chat'
@@ -352,8 +353,7 @@ function Part({
     const toolPart = part
     const toolBase = baseToolName(toolPart.toolName)
     if (toolBase === 'ask_question') return <QuestionCard part={toolPart} />
-    if (toolBase === 'todo_write')
-      return toolPart.toolCallId === latestTodoId ? <TodoCard part={toolPart} /> : null
+    if (toolBase === 'todo_write') return toolPart.toolCallId === latestTodoId ? <TodoCard part={toolPart} /> : null
     if (toolBase === 'start_conversations')
       return <ConversationDispatchCard part={toolPart} conversationId={conversationId} messageId={messageId} />
     if (toolBase === 'create_workspace')
@@ -490,6 +490,8 @@ function FileParts({
           </span>
         ) : f.kind === 'pdf' ? (
           <PdfAttachmentChip key={f.id} part={f} conversationId={conversationId} messageId={messageId} />
+        ) : f.kind === 'audio' || f.kind === 'video' ? (
+          <MediaAttachmentChip key={f.id} part={f} conversationId={conversationId} messageId={messageId} />
         ) : (
           <span
             key={f.id}
@@ -921,10 +923,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   const [menuRoutines, setMenuRoutines] = useState<LocalRoutine[]>([])
 
   const onlineRoutineHostIds = useMemo(
-    () =>
-      hosts
-        .filter((h) => isRoutineHostCapable(h) && (!h.remote || h.state === 'online'))
-        .map((h) => h.id),
+    () => hosts.filter((h) => isRoutineHostCapable(h) && (!h.remote || h.state === 'online')).map((h) => h.id),
     [hosts]
   )
   const onlineRoutineHostKey = onlineRoutineHostIds.join('|')

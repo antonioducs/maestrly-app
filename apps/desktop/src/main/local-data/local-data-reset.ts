@@ -18,7 +18,7 @@ import { clearAllCursorAgentCleanup } from '../chat/cursor-subscription/session-
 import { wipeAllAntigravitySubscriptionState } from '../chat/antigravity-subscription/lifecycle'
 import { getGrokSubscriptionManager } from '../chat/grok-subscription/manager'
 import { listSubscriptionAccounts, removeSubscriptionAccount } from '../chat/catalog'
-import { clearEphemeralToolImages } from '../chat/tool-output'
+import { clearEphemeralToolImages, clearEphemeralToolMedia } from '../chat/tool-output'
 import { forgetChatStoreCaches } from '../chat/chat-store'
 import { resetHistoryIndex } from '../chat/history-index/store'
 import { clearBrowserHistory } from '../drawer/browser-history'
@@ -66,6 +66,7 @@ export async function resetLocalAppData(deps: LocalDataResetDeps): Promise<void>
 
   assertLocalDataResetAllowed()
   await attempt(() => clearEphemeralToolImages())
+  await attempt(() => clearEphemeralToolMedia())
   assertComplete('Local data reset stopped because retired provider state could not be removed.')
   await attempt(() => deleteAllManagedCursorAgents())
   await attempt(() => deleteAllManagedCodexThreads())

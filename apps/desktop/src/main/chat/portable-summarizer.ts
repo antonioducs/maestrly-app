@@ -124,6 +124,16 @@ export interface IsolatedImageInput {
   dataUrl: string
 }
 
+/** Audio or video attached to an isolated call (multimodal interpreter). */
+export interface IsolatedMediaInput {
+  name: string
+  mediaType: string
+  /** Raw base64 (without the `data:` prefix). */
+  base64: string
+  /** `data:<mime>;base64,<...>` — used by Codex `UserInput::Audio`. */
+  dataUrl: string
+}
+
 /** One tool-free, non-persisted Claude query. It never touches the conversation's resumable binding. */
 export async function summarizeWithClaudeRuntime(args: {
   manager: ClaudeSubscriptionManager
@@ -322,6 +332,8 @@ export async function summarizeWithCodexRuntime(args: {
   serviceTier?: string | null
   /** Image attachments (image interpreter); absent = text-only call. */
   images?: readonly IsolatedImageInput[]
+  /** Audio attachments (media interpreter, Codex audio-capable models only); absent = no audio. */
+  audios?: readonly IsolatedMediaInput[]
   /** Conversation OWNING the ephemeral thread — seeds a durable cleanup-retry TOMBSTONE. Absent = no tombstone. */
   conversationId?: string
   /** Owner account for managed hard-delete (null = default account). */
@@ -492,6 +504,10 @@ export async function summarizeWithCodexRuntime(args: {
             type: 'image' as const,
             url: image.dataUrl,
             detail: 'auto' as const,
+          })),
+          ...(args.audios ?? []).map((audio) => ({
+            type: 'audio' as const,
+            url: audio.dataUrl,
           })),
           codexTextInput(args.prompt),
         ],

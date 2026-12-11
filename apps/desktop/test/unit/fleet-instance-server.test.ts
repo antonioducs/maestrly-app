@@ -573,6 +573,7 @@ describe('instance control HTTP', () => {
       'bot-own-skills',
       'environment-storage',
       'environment-backup',
+      'media-attachments',
     ])
     const { base, environment } = await setup()
     const response = await send(base, 'GET', '/v1/environment/selections')

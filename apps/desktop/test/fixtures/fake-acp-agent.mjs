@@ -60,6 +60,24 @@ const redact = (value) => {
     if (value.type === 'image' && typeof value.data === 'string') {
       return { type: 'image', mimeType: value.mimeType, dataLength: value.data.length }
     }
+    if (value.type === 'audio' && typeof value.data === 'string') {
+      return { type: 'audio', mimeType: value.mimeType, dataLength: value.data.length }
+    }
+    if (
+      value.type === 'resource' &&
+      value.resource &&
+      typeof value.resource === 'object' &&
+      typeof value.resource.blob === 'string'
+    ) {
+      return {
+        type: 'resource',
+        resource: {
+          uri: value.resource.uri,
+          mimeType: value.resource.mimeType,
+          blobLength: value.resource.blob.length,
+        },
+      }
+    }
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]))
   }
   return value
@@ -523,18 +541,25 @@ async function runPrompt(session, prompt, turn) {
 async function handle(message) {
   const { id, method, params } = message
   switch (method) {
-    case 'initialize':
+    case 'initialize': {
+      const promptCapabilities =
+        process.env.FAKE_ACP_PROMPT_CAPABILITIES === 'legacy'
+          ? { image: true, embeddedContext: true }
+          : process.env.FAKE_ACP_PROMPT_CAPABILITIES
+            ? JSON.parse(process.env.FAKE_ACP_PROMPT_CAPABILITIES)
+            : { image: true, audio: true, embeddedContext: true }
       return reply(id, {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
-          promptCapabilities: { image: true, audio: true, embeddedContext: true },
+          promptCapabilities,
           mcpCapabilities: { http: true, sse: true },
           sessionCapabilities: { resume: {}, close: {} },
         },
         authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
-        agentInfo: { name: 'Antigravity ACP Server', title: 'Antigravity', version: '1.5.20' },
+        agentInfo: { name: 'Antigravity ACP Server', title: 'Antigravity', version: '1.5.29' },
       })
+    }
     case 'authenticate':
       if (scenario === 'auth-browser') {
         spawn(

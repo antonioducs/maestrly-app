@@ -80,6 +80,7 @@ export const HOST_DESKTOP_EFFECT_CHANNELS: ReadonlySet<string> = new Set([
   'open:targets',
   'open:external',
   'chat:open-attachment-pdf',
+  'chat:open-attachment-media',
   'chat:skills:reveal',
   'memory:shared-open',
   'data:export',

@@ -1,7 +1,7 @@
 # Google AI subscription (Antigravity)
 
 Maestrly's desktop chat can use a Google AI Pro or Ultra plan through Google's
-official Antigravity CLI (`antigravity acp --process-per-session`, version 1.5.20
+official Antigravity CLI (`antigravity acp --process-per-session`, version 1.5.29
 or a newer validated release). In **Settings › Maestrly Chat › Accounts**, choose
 **Add account**, pick **Google AI**, and choose **Sign in with Google**. The first
 sign-in downloads the CLI; then complete Google's sign-in in your browser and
@@ -117,6 +117,27 @@ first call once and rejects any other. The session is closed via `session/close`
 as soon as the image arrives, and its files, including the server's copy of the
 image, are deleted. Images use the plan's quota and report token usage when
 provided by the server.
+
+### Native audio, video, and PDF inputs
+
+Starting with Antigravity CLI `1.5.27`, the ACP `initialize` response advertises
+`agentCapabilities.promptCapabilities.audio: true` alongside `image` and
+`embeddedContext`. When the connected CLI advertises that capability, Maestrly
+delivers user attachments, `@file` media mentions, and `read_media` tool results
+natively over ACP:
+
+- Images use ACP `image` content blocks.
+- Audio files (`wav`, `mp3`, `m4a`, `ogg`, `webm`, `flac`) use ACP `audio`
+  content blocks.
+- Videos (`mp4`, `webm`, `mov`, `mkv`, `avi`) and PDFs within the page limit use
+  ACP embedded `resource` blobs with sanitized `file:///<basename>` URIs so
+  local storage paths are never sent to the server.
+- Tool results carrying images or audio larger than 10 KiB, or any video, are
+  delivered mid-turn via ACP steering so the model inspects the original media
+  bytes directly.
+
+Older installations below `1.5.27` do not advertise `promptCapabilities.audio`
+and degrade cleanly to the configured multimodal interpreter or a text notice.
 
 The server always runs in an app-owned working directory, never in your
 project, so project files such as `.agents/hooks.json` cannot run commands

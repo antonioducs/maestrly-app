@@ -40,7 +40,7 @@ import { fleetImageMediaTypeSchema } from '@maestrly/bot-fleet-protocol'
 
 const at = (time: number): string => new Date(time).toISOString()
 const textOf = (value: unknown): string => (typeof value === 'string' ? value : (JSON.stringify(value) ?? ''))
-const TOOL_OUTPUT_KEYS = new Set(['text', 'images', 'structuredContent', 'isError'])
+const TOOL_OUTPUT_KEYS = new Set(['text', 'images', 'media', 'structuredContent', 'isError'])
 /** A chat tool output envelope sends its text only: its images travel as refs, and their ids are internal. */
 export const toolOutputTextOf = (value: unknown): string =>
   value !== null &&
@@ -247,6 +247,15 @@ function ownerFileRefs(message: ChatMessage): FleetFileRef[] {
             id: imageId('a', message.id, entry.id),
             name: entry.name,
             mediaType: 'application/pdf',
+            byteSize: entry.byteSize,
+          },
+        ]
+      if ((entry.kind === 'audio' || entry.kind === 'video') && entry.artifactId && entry.byteSize !== undefined)
+        return [
+          {
+            id: imageId('a', message.id, entry.id),
+            name: entry.name,
+            mediaType: entry.mediaType,
             byteSize: entry.byteSize,
           },
         ]

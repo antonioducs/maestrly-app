@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FLEET_FILES_FEATURE, FLEET_PARALLEL_TURNS_FEATURE } from '@maestrly/bot-fleet-protocol'
+import {
+  FLEET_FILES_FEATURE,
+  FLEET_MEDIA_ATTACHMENTS_FEATURE,
+  FLEET_PARALLEL_TURNS_FEATURE,
+} from '@maestrly/bot-fleet-protocol'
 import type { FleetBot, FleetSelection, FleetSelectionOption } from '@maestrly/bot-fleet-protocol'
 import type { FleetOutgoingAttachment } from '../../../preload/api-fleet'
 import type { ChatSlashCommand } from '../../../shared/chat'
@@ -23,6 +27,7 @@ import { backgroundCompactionState, compactionProgress } from '@/lib/fleet/compa
 import { fleetErrorMessage } from '@/lib/fleet/errors'
 import {
   attachmentKind,
+  attachmentMediaType,
   fleetUsageLimit,
   formatFleetTokens,
   formatFleetUsage,
@@ -262,9 +267,17 @@ export function BotComposer({
 
   const filesEnabled =
     fleet.state.connection.features.includes(FLEET_FILES_FEATURE) && bot.capabilities.includes(FLEET_FILES_FEATURE)
+  const mediaEnabled =
+    fleet.state.connection.features.includes(FLEET_MEDIA_ATTACHMENTS_FEATURE) &&
+    bot.capabilities.includes(FLEET_MEDIA_ATTACHMENTS_FEATURE)
   const addFiles = (files: File[]) => {
     if (!files.length) return
-    if (!filesEnabled && files.some((file) => attachmentKind(file) !== 'image')) {
+    const kinds = files.map((file) => attachmentKind(file))
+    if (!mediaEnabled && kinds.some((kind) => kind === 'audio' || kind === 'video')) {
+      setError(t('composer.attachmentError.mediaUnsupported'))
+      return
+    }
+    if (!filesEnabled && kinds.some((kind) => kind === 'pdf' || kind === 'text')) {
       setError(t('composer.attachmentError.unsupported'))
       return
     }
@@ -278,22 +291,20 @@ export function BotComposer({
     }
     setImages((previous) => [
       ...previous,
-      ...files.map((file) => ({
-        file,
-        attachment: {
-          id: crypto.randomUUID(),
-          name: file.name,
-          mediaType:
-            attachmentKind(file) === 'pdf'
-              ? 'application/pdf'
-              : attachmentKind(file) === 'text'
-                ? 'text/plain'
-                : file.type,
-          kind: attachmentKind(file)!,
-          byteSize: file.size,
-          previewUrl: attachmentKind(file) === 'image' ? URL.createObjectURL(file) : undefined,
-        },
-      })),
+      ...files.map((file) => {
+        const kind = attachmentKind(file)!
+        return {
+          file,
+          attachment: {
+            id: crypto.randomUUID(),
+            name: file.name,
+            mediaType: attachmentMediaType(file)!,
+            kind,
+            byteSize: file.size,
+            previewUrl: kind === 'image' ? URL.createObjectURL(file) : undefined,
+          },
+        }
+      }),
     ])
     setError(null)
   }
@@ -325,7 +336,17 @@ export function BotComposer({
   }
   const send = async (text: string) => {
     if (busy || locked) return
-    if (!filesEnabled && imagesRef.current.some(({ file }) => attachmentKind(file) !== 'image')) {
+    if (
+      !mediaEnabled &&
+      imagesRef.current.some(({ attachment }) => attachment.kind === 'audio' || attachment.kind === 'video')
+    ) {
+      setError(t('composer.attachmentError.mediaUnsupported'))
+      return
+    }
+    if (
+      !filesEnabled &&
+      imagesRef.current.some(({ attachment }) => attachment.kind === 'pdf' || attachment.kind === 'text')
+    ) {
       setError(t('composer.attachmentError.unsupported'))
       return
     }
@@ -334,7 +355,7 @@ export function BotComposer({
     try {
       const attachments: FleetOutgoingAttachment[] = await Promise.all(
         imagesRef.current.map(async ({ file, attachment }) => ({
-          kind: attachment.kind,
+          kind: attachment.kind as FleetOutgoingAttachment['kind'],
           name: file.name,
           mediaType: attachment.mediaType as FleetOutgoingAttachment['mediaType'],
           data: new Uint8Array(await file.arrayBuffer()),
@@ -350,11 +371,13 @@ export function BotComposer({
       await fleet.loadTranscript(bot.id)
     } catch (cause) {
       setError(
-        String(cause).includes('FLEET_FILES_UNSUPPORTED')
-          ? t('composer.attachmentError.unsupported')
-          : String(cause).includes('FLEET_ATTACHMENT_INVALID')
-            ? t('composer.attachmentError.invalid')
-            : fleetErrorMessage(cause)
+        String(cause).includes('FLEET_MEDIA_UNSUPPORTED')
+          ? t('composer.attachmentError.mediaUnsupported')
+          : String(cause).includes('FLEET_FILES_UNSUPPORTED')
+            ? t('composer.attachmentError.unsupported')
+            : String(cause).includes('FLEET_ATTACHMENT_INVALID')
+              ? t('composer.attachmentError.invalid')
+              : fleetErrorMessage(cause)
       )
     } finally {
       setBusy(false)

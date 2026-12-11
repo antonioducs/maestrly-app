@@ -66,6 +66,7 @@ describe('Codex host MCP server', () => {
       'delegate',
       'browser_screenshot',
       'computer_screenshot',
+      'read_media',
       'generate_image',
     ])
   })

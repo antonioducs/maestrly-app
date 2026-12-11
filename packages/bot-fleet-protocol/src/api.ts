@@ -64,6 +64,7 @@ import {
   FLEET_ROUTINE_RUN_LIMITS,
   FLEET_IMAGE_LIMITS,
   FLEET_FILE_LIMITS,
+  FLEET_MEDIA_LIMITS,
   FLEET_MESSAGE_TEXT_MAX,
   FLEET_PROTOCOL_VERSION,
   FLEET_QUEUE_PREVIEW_MAX,
@@ -133,6 +134,8 @@ import {
   fleetActivitySchema,
   fleetPendingInteractionSchema,
   fleetImageMediaTypeSchema,
+  fleetAudioMediaTypeSchema,
+  fleetVideoMediaTypeSchema,
   fleetFileIdSchema,
   fleetFileRefSchema,
   fleetFileNameSchema,
@@ -299,11 +302,17 @@ export function base64DecodedBytes(value: string): number {
 export const fleetAttachmentInputSchema = z
   .object({
     name: fleetFileNameSchema,
-    kind: z.enum(['image', 'pdf', 'text']).default('image'),
-    mediaType: z.union([fleetImageMediaTypeSchema, z.literal('application/pdf'), z.literal('text/plain')]),
+    kind: z.enum(['image', 'pdf', 'text', 'audio', 'video']).default('image'),
+    mediaType: z.union([
+      fleetImageMediaTypeSchema,
+      fleetAudioMediaTypeSchema,
+      fleetVideoMediaTypeSchema,
+      z.literal('application/pdf'),
+      z.literal('text/plain'),
+    ]),
     dataBase64: z
       .string()
-      .max(Math.ceil(FLEET_FILE_LIMITS.pdfMaxBytes / 3) * 4)
+      .max(Math.ceil(Math.max(FLEET_MEDIA_LIMITS.audioMaxBytes, FLEET_MEDIA_LIMITS.videoMaxBytes) / 3) * 4)
       // Repeated capture groups overflow the regexp stack on multi-megabyte documents.
       .refine((value) => value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value), 'Invalid base64'),
   })
@@ -314,13 +323,21 @@ export const fleetAttachmentInputSchema = z
         ? FLEET_FILE_LIMITS.pdfMaxBytes
         : value.kind === 'text'
           ? FLEET_FILE_LIMITS.textMaxBytes
-          : FLEET_IMAGE_LIMITS.attachmentMaxBytes
+          : value.kind === 'audio'
+            ? FLEET_MEDIA_LIMITS.audioMaxBytes
+            : value.kind === 'video'
+              ? FLEET_MEDIA_LIMITS.videoMaxBytes
+              : FLEET_IMAGE_LIMITS.attachmentMaxBytes
     if (bytes > max || (bytes === 0 && value.kind !== 'text'))
       ctx.addIssue({ code: 'custom', message: 'Invalid attachment size', path: ['dataBase64'] })
     const validType =
       value.kind === 'image'
         ? fleetImageMediaTypeSchema.safeParse(value.mediaType).success
-        : value.mediaType === (value.kind === 'pdf' ? 'application/pdf' : 'text/plain')
+        : value.kind === 'audio'
+          ? fleetAudioMediaTypeSchema.safeParse(value.mediaType).success
+          : value.kind === 'video'
+            ? fleetVideoMediaTypeSchema.safeParse(value.mediaType).success
+            : value.mediaType === (value.kind === 'pdf' ? 'application/pdf' : 'text/plain')
     if (!validType)
       ctx.addIssue({ code: 'custom', message: 'Attachment kind does not match media type', path: ['mediaType'] })
   })
@@ -331,13 +348,29 @@ const fleetAttachmentListSchema = z
   .max(FLEET_FILE_LIMITS.attachmentsMax)
   .refine(
     (items) =>
-      items.reduce((sum, item) => sum + base64DecodedBytes(item.dataBase64), 0) <=
+      items
+        .filter((item) => item.kind !== 'audio' && item.kind !== 'video')
+        .reduce((sum, item) => sum + base64DecodedBytes(item.dataBase64), 0) <=
       FLEET_FILE_LIMITS.attachmentsTotalMaxBytes,
+    'attachments exceed the total size limit'
+  )
+  .refine(
+    (items) =>
+      items.reduce((sum, item) => sum + base64DecodedBytes(item.dataBase64), 0) <=
+      FLEET_MEDIA_LIMITS.attachmentsTotalMaxBytes,
     'attachments exceed the total size limit'
   )
   .refine(
     (items) => items.filter((item) => item.kind === 'pdf').length <= FLEET_FILE_LIMITS.pdfsMax,
     'too many PDF attachments'
+  )
+  .refine(
+    (items) => items.filter((item) => item.kind === 'audio').length <= FLEET_MEDIA_LIMITS.audioMax,
+    'too many audio attachments'
+  )
+  .refine(
+    (items) => items.filter((item) => item.kind === 'video').length <= FLEET_MEDIA_LIMITS.videoMax,
+    'too many video attachments'
   )
 const fleetAttachmentsSchema = fleetAttachmentListSchema.default([])
 

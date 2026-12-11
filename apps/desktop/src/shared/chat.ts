@@ -435,9 +435,21 @@ export interface ChatToolImage {
   descriptionModel?: string
 }
 
+export interface ChatToolMedia {
+  id: string
+  kind: 'audio' | 'video'
+  mediaType: string
+  name?: string
+  byteSize?: number
+
+  description?: string
+  descriptionModel?: string
+}
+
 export interface ChatToolOutput {
   text: string
   images?: ChatToolImage[]
+  media?: ChatToolMedia[]
   structuredContent?: JSONValue
   isError?: boolean
 }
@@ -451,6 +463,10 @@ export function toolOutputText(output: ToolOutput | undefined): string {
 
 export function toolOutputImages(output: ToolOutput | undefined): readonly ChatToolImage[] {
   return typeof output === 'object' && output !== null && Array.isArray(output.images) ? output.images : []
+}
+
+export function toolOutputMedia(output: ToolOutput | undefined): readonly ChatToolMedia[] {
+  return typeof output === 'object' && output !== null && Array.isArray(output.media) ? output.media : []
 }
 
 export type ToolState =
@@ -619,7 +635,10 @@ export type ChatAttachmentPdfFileResult =
   | { ok: true; path: string }
   | { ok: false; error: 'not-found' | 'unreadable' | 'invalid' }
 
-export type ChatAttachmentKind = 'image' | 'text' | 'pdf'
+/** Where a host keeps the read-only copy of an audio or video attachment, for a computer to download and open. */
+export type ChatAttachmentMediaFileResult = ChatAttachmentPdfFileResult
+
+export type ChatAttachmentKind = 'image' | 'text' | 'pdf' | 'audio' | 'video'
 
 export interface ChatAttachmentInput {
   name: string

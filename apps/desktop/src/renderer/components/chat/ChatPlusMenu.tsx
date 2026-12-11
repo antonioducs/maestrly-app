@@ -223,7 +223,7 @@ export function ChatPlusMenu({
         ref={fileRef}
         type="file"
         multiple
-        accept="application/pdf,.pdf,image/*,text/*,.md,.json,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.css,.html,.yml,.yaml,.toml,.sh,.sql"
+        accept="application/pdf,.pdf,image/*,audio/*,video/*,.mp3,.wav,.m4a,.ogg,.weba,.flac,.mp4,.webm,.mov,.mkv,.avi,text/*,.md,.json,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.css,.html,.yml,.yaml,.toml,.sh,.sql"
         className="hidden"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? [])
@@ -271,9 +271,7 @@ export function ChatPlusMenu({
               <CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--routine)]" />
               <span className="min-w-0">
                 <span className="block text-[13px]">{tr('proposal.plusMenuTitle')}</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
-                  {tr('proposal.plusMenuSub')}
-                </span>
+                <span className="block truncate text-[11px] text-muted-foreground">{tr('proposal.plusMenuSub')}</span>
               </span>
             </button>
           )}

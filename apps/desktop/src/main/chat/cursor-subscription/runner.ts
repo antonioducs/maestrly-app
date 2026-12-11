@@ -24,9 +24,10 @@ import { buildAppTools, buildMcpTools } from '../mcp'
 import { deleteChatMessage, runnerContextHistory, upsertChatMessage } from '../chat-store'
 import { createDeltaCoalescer } from '../delta-coalescer'
 import { createBackgroundCompactionPrefixNotifier } from '../background-compaction/runner'
-import { droppedImageText, nativeSeedContextText } from '../message'
+import { droppedImageText, droppedMediaText, nativeSeedContextText } from '../message'
 import { harnessEnvironmentContext } from '../harness/host-contracts'
 import { describeEphemeralToolImage } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { resolveFileImageBytesSync } from '../attachment-artifacts'
 import { pdfFallbackText } from '../pdf-attachments'
 import { adaptToolSetForModel } from '../tool-capabilities'
@@ -205,6 +206,10 @@ export function currentUserInput(
     }
     if (part.kind === 'pdf') {
       textParts.push(pdfFallbackText(part))
+      continue
+    }
+    if (part.kind === 'audio' || part.kind === 'video') {
+      textParts.push(droppedMediaText(part))
       continue
     }
     const label = part.hidden ? `Content referenced by ${part.name}` : `Attached file ${part.name}`
@@ -632,9 +637,18 @@ async function runCursorSubscriptionChatInScope(
       const tools: ToolSet = adaptToolSetForModel({
         tools: wrapToolSetWithHooks(rawTools, runnerHookContext(args)),
         supportsImages: !dropImages,
+        supportsAudio: false,
+        supportsVideo: false,
         describeImage: (image) =>
           describeEphemeralToolImage({
             image,
+            conversationId: args.conversationId,
+            cwd: args.cwd,
+            signal: args.signal,
+          }),
+        describeMedia: (media) =>
+          describeEphemeralToolMedia({
+            media,
             conversationId: args.conversationId,
             cwd: args.cwd,
             signal: args.signal,

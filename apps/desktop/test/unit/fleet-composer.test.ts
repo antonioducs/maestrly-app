@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { FLEET_IMAGE_LIMITS, type FleetSelectionOption } from '@maestrly/bot-fleet-protocol'
+import { FLEET_IMAGE_LIMITS, FLEET_MEDIA_LIMITS, type FleetSelectionOption } from '@maestrly/bot-fleet-protocol'
 import {
+  attachmentKind,
+  attachmentMediaType,
   fleetUsageLimit,
   formatFleetTokens,
   formatFleetUsage,
@@ -41,6 +43,24 @@ describe('fleet composer helpers', () => {
     expect(validateAttachments(Array(8).fill(file(1)), [file(1)])).toBe('count')
     expect(validateAttachments(Array(4).fill(file(5 * 1024 * 1024)), [file(1)])).toBe('total')
     expect(validateAttachments([], [file(3)])).toBeNull()
+  })
+
+  it('classifies and validates audio and video attachments within fleet media limits', () => {
+    const audio = (size: number, type = 'audio/mpeg', name = 'note.mp3') => ({ name, size, type })
+    const video = (size: number, type = 'video/mp4', name = 'clip.mp4') => ({ name, size, type })
+    expect(attachmentKind(audio(100, 'audio/x-wav', 'voice.wav'))).toBe('audio')
+    expect(attachmentMediaType(audio(100, 'audio/x-wav', 'voice.wav'))).toBe('audio/wav')
+    expect(attachmentKind(audio(100, '', 'voice.m4a'))).toBe('audio')
+    expect(attachmentMediaType(audio(100, '', 'voice.m4a'))).toBe('audio/mp4')
+    expect(attachmentKind(video(100, '', 'clip.mkv'))).toBe('video')
+    expect(attachmentMediaType(video(100, '', 'clip.mkv'))).toBe('video/x-matroska')
+
+    expect(validateAttachments([], [audio(FLEET_MEDIA_LIMITS.audioMaxBytes + 1)])).toBe('size')
+    expect(validateAttachments([], [video(FLEET_MEDIA_LIMITS.videoMaxBytes + 1)])).toBe('size')
+    expect(validateAttachments(Array(4).fill(audio(1024)), [audio(1024)])).toBe('audioCount')
+    expect(validateAttachments(Array(2).fill(video(1024)), [video(1024)])).toBe('videoCount')
+    expect(validateAttachments([video(20 * 1024 * 1024)], [audio(12 * 1024 * 1024)])).toBeNull()
+    expect(validateAttachments([video(20 * 1024 * 1024)], [video(15 * 1024 * 1024)])).toBe('total')
   })
   it('patches the effective selection and preserves supported settings', () => {
     const current = { providerId: 'provider', modelId: 'model', reasoning: 'high', fastMode: true }

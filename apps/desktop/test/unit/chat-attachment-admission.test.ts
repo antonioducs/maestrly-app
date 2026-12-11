@@ -171,9 +171,97 @@ describe('admitChatAttachments: text and images (unchanged)', () => {
   it('drops oversized text and unknown kinds silently', async () => {
     const { parts } = await admit([
       { name: 'big.txt', mediaType: 'text/plain', kind: 'text', data: 'x'.repeat(MAX_ATTACHMENT_TEXT_BYTES + 1) },
-      { name: 'weird', mediaType: 'x', kind: 'audio' as never },
+      { name: 'weird', mediaType: 'x', kind: 'archive' as never },
     ])
 
     expect(parts).toEqual([])
+  })
+})
+
+describe('admitChatAttachments: audio and video', () => {
+  const paddedWav = (size: number): Buffer =>
+    Buffer.concat([Buffer.from('RIFF\x10\x00\x00\x00WAVE', 'latin1'), Buffer.alloc(Math.max(4, size - 12))])
+  const paddedMp4 = (size: number): Buffer =>
+    Buffer.concat([Buffer.from('\x00\x00\x00\x10ftypisom', 'latin1'), Buffer.alloc(Math.max(4, size - 12))])
+
+  it('admits valid audio and video attachments as artifacts', async () => {
+    const wav = paddedWav(256)
+    const mp4 = paddedMp4(512)
+    const { parts, created } = await admit([
+      { name: 'voice.wav', mediaType: 'audio/wav', kind: 'audio', bytes: wav },
+      { name: 'demo.mp4', mediaType: 'video/mp4', kind: 'video', bytes: mp4 },
+    ])
+
+    expect(parts).toHaveLength(2)
+    expect(parts[0]).toMatchObject({ kind: 'audio', mediaType: 'audio/wav', byteSize: wav.length })
+    expect(parts[1]).toMatchObject({ kind: 'video', mediaType: 'video/mp4', byteSize: mp4.length })
+    expect(created).toEqual([parts[0]!.artifactId, parts[1]!.artifactId])
+    expect(storedFiles('wav')).toEqual([`${parts[0]!.artifactId}.wav`])
+    expect(storedFiles('mp4')).toEqual([`${parts[1]!.artifactId}.mp4`])
+  })
+
+  it('enforces audio count, video count, per-file 20 MiB and 32 MiB aggregate binary limits', async () => {
+    const tinyWav = paddedWav(64)
+    const tinyMp4 = paddedMp4(64)
+
+    expect(
+      (
+        await admissionError(
+          Array.from({ length: 5 }, (_, i) => ({
+            name: `a${i}.wav`,
+            mediaType: 'audio/wav',
+            kind: 'audio',
+            bytes: tinyWav,
+          }))
+        )
+      ).code
+    ).toBe('invalid-attachment')
+
+    expect(
+      (
+        await admissionError(
+          Array.from({ length: 3 }, (_, i) => ({
+            name: `v${i}.mp4`,
+            mediaType: 'video/mp4',
+            kind: 'video',
+            bytes: tinyMp4,
+          }))
+        )
+      ).code
+    ).toBe('invalid-attachment')
+
+    expect(
+      (
+        await admissionError([
+          { name: 'huge.mp4', mediaType: 'video/mp4', kind: 'video', bytes: paddedMp4(20 * MiB + 1) },
+        ])
+      ).code
+    ).toBe('invalid-attachment')
+
+    // 20 MiB video + 12 MiB audio = 32 MiB fits; 20 MiB video + 13 MiB audio = 33 MiB rejects.
+    const ok = await admit([
+      { name: 'v.mp4', mediaType: 'video/mp4', kind: 'video', bytes: paddedMp4(20 * MiB) },
+      { name: 'a.wav', mediaType: 'audio/wav', kind: 'audio', bytes: paddedWav(12 * MiB) },
+    ])
+    expect(ok.parts).toHaveLength(2)
+
+    expect(
+      (
+        await admissionError([
+          { name: 'v.mp4', mediaType: 'video/mp4', kind: 'video', bytes: paddedMp4(20 * MiB) },
+          { name: 'a.wav', mediaType: 'audio/wav', kind: 'audio', bytes: paddedWav(13 * MiB) },
+        ])
+      ).code
+    ).toBe('invalid-attachment')
+  })
+
+  it('rejects spoofed audio/video bytes', async () => {
+    expect(
+      (
+        await admissionError([
+          { name: 'fake.mp4', mediaType: 'video/mp4', kind: 'video', bytes: Buffer.from('not a video') },
+        ])
+      ).code
+    ).toBe('invalid-attachment')
   })
 })

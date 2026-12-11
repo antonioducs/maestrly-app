@@ -2591,7 +2591,7 @@ describe('Codex subscription runner', () => {
 
     await runCodexSubscriptionChat(args)
 
-    expect((await hostMcpTools(client.startThreadCalls[0])).map((spec) => spec.name)).toEqual(['task'])
+    expect((await hostMcpTools(client.startThreadCalls[0])).map((spec) => spec.name)).toEqual(['read_media', 'task'])
     const turn = client.startTurnCalls[0] as {
       collaborationMode: { settings: { developer_instructions: string } }
     }
@@ -2821,7 +2821,7 @@ describe('Codex subscription runner', () => {
 
     expect(started.developerInstructions).not.toContain('# Maestrly Design mode')
     expect(started.dynamicTools.map((tool) => tool.name)).toContain('bash')
-    expect((await hostMcpTools(started)).map((tool) => tool.name)).toEqual(['generate_image', 'task'])
+    expect((await hostMcpTools(started)).map((tool) => tool.name)).toEqual(['generate_image', 'read_media', 'task'])
     expect(started.environments).toBeUndefined()
     expect(designStart.config).toEqual(started.config)
     expect(designStart.environments).toBeUndefined()
@@ -2878,7 +2878,7 @@ describe('Codex subscription runner', () => {
     expect(started.developerInstructions.match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
     expect(started.developerInstructions).toContain('Design mode has Agent-equivalent capabilities')
     expect(started.dynamicTools.map((tool) => tool.name)).toContain('bash')
-    expect((await hostMcpTools(started)).map((tool) => tool.name)).toEqual(['generate_image', 'task'])
+    expect((await hostMcpTools(started)).map((tool) => tool.name)).toEqual(['generate_image', 'read_media', 'task'])
   })
 
   it('discards the created thread when teardown wins the race before the first turn', async () => {
@@ -5097,6 +5097,7 @@ describe('Codex subscription runner', () => {
     })
     expect((await hostMcpTools(client.startThreadCalls[0])).map((tool) => tool.name)).toEqual([
       'generate_image',
+      'read_media',
       'task',
     ])
     expect(client.startThreadCalls[1]).toMatchObject({
