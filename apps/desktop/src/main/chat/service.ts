@@ -571,6 +571,9 @@ import {
   hasImagesToDescribe,
   setImageInterpreter,
 } from './image-interpreter'
+import { describeConversationMedia, hasMediaToDescribe } from './media-interpreter'
+import { antigravitySupportsNativeAudio, antigravitySupportsNativeVideo } from './antigravity-subscription/models'
+import { codexModelSupportsAudio } from './codex-subscription/protocol'
 import {
   previewPreparedActivation,
   commitPreparedActivation,
@@ -4817,6 +4820,55 @@ async function startSendAttempt(
           // ALREADY-persisted messages were rewritten with descriptions → native thread/session resume
           // would reuse remote context WITHOUT them (upsert does not change lastMessageId, so the binding would remain
           // "valid"). Retire bindings: the next turn reseeds the full transcript, including descriptions.
+          await deleteSubscriptionStateForConversation(conversationId, operation.controller.signal)
+          if (!conversationOperationIsCurrent(conversationId, operation)) return { ok: false, error: 'busy' }
+        }
+      }
+    }
+
+    // MEDIA INTERPRETER: when the selected model/runtime lacks native audio or video support (or cannot
+    // ingest a specific audio container like FLAC on Codex), describe attachments once and cache on the part.
+    if (getImageInterpreter()) {
+      let modelSeesAudio = false
+      let modelSeesVideo = false
+      let codexAudioOnly = false
+      if (useAntigravitySubscription) {
+        const agyManager = getAntigravitySubscriptionManager(selectionAccountId)
+        let caps = agyManager.promptCapabilities()
+        if (!caps && hasMediaToDescribe(conversationId, parts, { describeAudio: true, describeVideo: true })) {
+          const conn = await agyManager.connection(operation.controller.signal).catch(() => null)
+          if (conn) {
+            caps = conn.promptCapabilities
+            conn.release()
+          }
+        }
+        modelSeesAudio = antigravitySupportsNativeAudio(caps ?? undefined)
+        modelSeesVideo = antigravitySupportsNativeVideo(caps ?? undefined)
+      } else if (useCodexSubscription) {
+        const codexModels = await getCodexSubscriptionManager(selectionAccountId)
+          .listModels()
+          .catch(() => [])
+        const codexModel = codexModels.find(
+          (model) => model.id === selection!.modelId || model.model === selection!.modelId
+        )
+        modelSeesAudio = codexModelSupportsAudio(codexModel)
+        codexAudioOnly = modelSeesAudio
+      }
+      const needs = {
+        describeAudio: !modelSeesAudio,
+        describeVideo: !modelSeesVideo,
+        codexAudioOnly,
+      }
+      if (hasMediaToDescribe(conversationId, parts, needs)) {
+        const described = await describeConversationMedia({
+          conversationId,
+          cwd: conv.cwd,
+          pendingParts: parts,
+          needs,
+          signal: operation.controller.signal,
+        })
+        if (!conversationOperationIsCurrent(conversationId, operation)) return { ok: false, error: 'busy' }
+        if (described.historyChanged) {
           await deleteSubscriptionStateForConversation(conversationId, operation.controller.signal)
           if (!conversationOperationIsCurrent(conversationId, operation)) return { ok: false, error: 'busy' }
         }

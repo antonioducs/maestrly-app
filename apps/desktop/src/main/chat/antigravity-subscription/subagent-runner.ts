@@ -8,6 +8,7 @@ import type { ChatAgent } from '../agents'
 import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
 import type { ResolvedHarness } from '../harness/types'
 import { describeEphemeralToolImage } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
 import type { NormalizedAiUsage } from '../subagent-runner'
 import { createSubagentTextEmitter, type SubagentTextUpdateHandler } from '../subagent-text-stream'
@@ -217,6 +218,13 @@ async function runAntigravitySubagentOnce(
       describeImage: (image) =>
         describeEphemeralToolImage({
           image,
+          conversationId: args.conversationId,
+          cwd: args.cwd,
+          signal: toolSignal,
+        }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({
+          media,
           conversationId: args.conversationId,
           cwd: args.cwd,
           signal: toolSignal,

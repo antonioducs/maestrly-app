@@ -25,6 +25,7 @@ import { namespaceSubagentToolSet } from '../subagent-runner'
 import { isSubagentReadOnly } from '../tools'
 import { selectedSubagentToolNames } from '../claude-agent-sdk/task-runtime'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { adaptToolSetForModel, supportsChatToolImages } from '../tool-capabilities'
 import { getSubagentProfileModelMeta } from '../subagent-profile-model-meta'
 import { executeSubagent } from '../subagent-executor'
@@ -206,9 +207,18 @@ export function createCursorTaskRuntime(args: CreateCursorTaskRuntimeArgs): Curs
             unknownVision: 'unsupported',
             imageInterpreterConfigured: hasConfiguredImageInterpreter(),
           }),
+          supportsAudio: false,
+          supportsVideo: false,
           describeImage: (image) =>
             describeEphemeralToolImage({
               image,
+              conversationId: args.conversationId,
+              cwd: args.cwd,
+              signal: workSignal,
+            }),
+          describeMedia: (media) =>
+            describeEphemeralToolMedia({
+              media,
               conversationId: args.conversationId,
               cwd: args.cwd,
               signal: workSignal,

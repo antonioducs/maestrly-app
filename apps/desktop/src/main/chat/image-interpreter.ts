@@ -528,6 +528,13 @@ export function normalizeImageInterpreter(value: unknown): ChatImageInterpreter 
   return { providerId, modelId, ...(effort && effort !== 'off' ? { effort } : {}) }
 }
 
+const imageInterpreterChangedListeners = new Set<() => void>()
+
+export function onImageInterpreterChanged(listener: () => void): () => void {
+  imageInterpreterChangedListeners.add(listener)
+  return () => imageInterpreterChangedListeners.delete(listener)
+}
+
 export function setImageInterpreter(value: unknown): { ok: boolean; value: ChatImageInterpreter | null } {
   const normalized = normalizeImageInterpreter(value)
   setAppSetting(IMAGE_INTERPRETER_KEY, normalized ? JSON.stringify(normalized) : '')
@@ -535,6 +542,13 @@ export function setImageInterpreter(value: unknown): { ok: boolean; value: ChatI
   imageInterpreterGeneration++
   describeFailures.clear()
   clearDescribedEphemeralImages()
+  for (const listener of imageInterpreterChangedListeners) {
+    try {
+      listener()
+    } catch {
+      // Auxiliary cache reset must never fail saving settings.
+    }
+  }
   return { ok: true, value: normalized }
 }
 

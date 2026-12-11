@@ -48,6 +48,7 @@ import { createDeltaCoalescer } from '../delta-coalescer'
 import { chatDiag } from '../diag-log'
 import type { ResolvedHarness } from '../harness/types'
 import { describeEphemeralToolImage } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import {
   emitGeneratedImagePart,
   GENERATE_IMAGE_TOOL_NAME,
@@ -485,6 +486,8 @@ export async function runAntigravitySubscriptionChat(
       })
     const describeImage = (image: Parameters<typeof describeEphemeralToolImage>[0]['image']) =>
       describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal })
+    const describeMedia = (media: Parameters<typeof describeEphemeralToolMedia>[0]['media']) =>
+      describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal })
     const prefs = getConvUiPrefs(args.conversationId).chat?.tools
     const appAccess = resolveAppToolAccess(args.conversationId)
     const appToolsEnabled = appAccess.enabled
@@ -646,6 +649,7 @@ export async function runAntigravitySubscriptionChat(
       supportsAudio,
       supportsVideo,
       describeImage,
+      describeMedia,
     })
     if (!runTask && agents.length) {
       const selectableAgentNames = agents.map((agent) => agent.name)
@@ -981,6 +985,7 @@ export async function runAntigravitySubscriptionChat(
       ...(!dropImages ? { deliverToolImages: turnPrompt.deliverToolImages } : {}),
       ...(!dropImages || supportsAudio || supportsVideo ? { deliverToolMedia: turnPrompt.deliverToolMedia } : {}),
       describeImage,
+      describeMedia,
       onToolStart: ({ toolCallId, toolName, input }) => {
         mapper.breakTextPart()
         backgroundPrefix.closeAll()

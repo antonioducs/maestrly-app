@@ -27,6 +27,7 @@ import { createBackgroundCompactionPrefixNotifier } from '../background-compacti
 import { droppedImageText, droppedMediaText, nativeSeedContextText } from '../message'
 import { harnessEnvironmentContext } from '../harness/host-contracts'
 import { describeEphemeralToolImage } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { resolveFileImageBytesSync } from '../attachment-artifacts'
 import { pdfFallbackText } from '../pdf-attachments'
 import { adaptToolSetForModel } from '../tool-capabilities'
@@ -636,9 +637,18 @@ async function runCursorSubscriptionChatInScope(
       const tools: ToolSet = adaptToolSetForModel({
         tools: wrapToolSetWithHooks(rawTools, runnerHookContext(args)),
         supportsImages: !dropImages,
+        supportsAudio: false,
+        supportsVideo: false,
         describeImage: (image) =>
           describeEphemeralToolImage({
             image,
+            conversationId: args.conversationId,
+            cwd: args.cwd,
+            signal: args.signal,
+          }),
+        describeMedia: (media) =>
+          describeEphemeralToolMedia({
+            media,
             conversationId: args.conversationId,
             cwd: args.cwd,
             signal: args.signal,

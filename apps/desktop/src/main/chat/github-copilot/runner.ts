@@ -98,6 +98,7 @@ import { isClaudeSubscriptionProvider } from '../catalog'
 import { githubCopilotErrorMessage } from './errors'
 import { copilotResultToChatToolOutput } from '../tool-output'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { resolveFileImageBytesSync } from '../attachment-artifacts'
 import { pdfFallbackText } from '../pdf-attachments'
 import { adaptToolSetForModel, supportsChatToolImages } from '../tool-capabilities'
@@ -662,8 +663,12 @@ async function prepareRuntime(
     const adaptedRuntime = adaptToolSetForModel({
       tools: wrapToolSetWithHooks(combinedRuntime.tools, runnerHookContext(args)),
       supportsImages: !args.dropImages,
+      supportsAudio: false,
+      supportsVideo: false,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     })
     const canonicalToolOutputs = new Map<string, ToolOutput>()
     const tools = await copilotTools(
@@ -1237,9 +1242,18 @@ export async function runGitHubCopilotChat(args: RunGitHubCopilotChatArgs): Prom
             unknownVision: 'unsupported',
             imageInterpreterConfigured: hasConfiguredImageInterpreter(),
           }),
+          supportsAudio: false,
+          supportsVideo: false,
           describeImage: (image) =>
             describeEphemeralToolImage({
               image,
+              conversationId: args.conversationId,
+              cwd: args.cwd,
+              signal: workSignal,
+            }),
+          describeMedia: (media) =>
+            describeEphemeralToolMedia({
+              media,
               conversationId: args.conversationId,
               cwd: args.cwd,
               signal: workSignal,

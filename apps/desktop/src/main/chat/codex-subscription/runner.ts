@@ -33,6 +33,7 @@ import type { AppToolGroup } from '../../../shared/app-tool-groups'
 import { stagePlan } from '../../plan-broker'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { resolveFileAudioBytesSync, resolveFileImageBytesSync } from '../attachment-artifacts'
 import { CODEX_AUDIO_MEDIA_TYPES } from '../media-magic'
 import { pdfFallbackText } from '../pdf-attachments'
@@ -2001,6 +2002,8 @@ async function buildDynamicTools(
       codexAudioOnly: true,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     })
     const runtimes = await toolSetRuntimes(adaptedHostTools, hostTools.deferredToolNames)
     if (agents.length) {
@@ -2632,8 +2635,12 @@ export async function runCodexSubscriptionChat(
     adaptToolSetForModel({
       tools: dynamic.rawTools,
       supportsImages,
+      supportsAudio: false,
+      supportsVideo: false,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal }),
     })
   const asClaudeTools = (
     runtimes: readonly DynamicToolRuntime[],

@@ -88,6 +88,7 @@ import {
   getImageInterpreter,
   hasConfiguredImageInterpreter,
 } from './image-interpreter'
+import { describeEphemeralToolMedia } from './media-interpreter'
 import { modelOutputToChatToolOutput, toolOutputAsText, toolOutputIsError } from './tool-output'
 import { adaptToolSetForModel, supportsChatToolImages } from './tool-capabilities'
 import { supportsNativePdf } from './pdf-attachments'
@@ -1083,8 +1084,12 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
                     unknownVision: 'unsupported',
                     imageInterpreterConfigured: hasConfiguredImageInterpreter(),
                   }),
+                  supportsAudio: false,
+                  supportsVideo: false,
                   describeImage: (image) =>
                     describeEphemeralToolImage({ image, conversationId, cwd, signal: workSignal }),
+                  describeMedia: (media) =>
+                    describeEphemeralToolMedia({ media, conversationId, cwd, signal: workSignal }),
                 })
                 const namespacedChildTools = namespaceSubagentToolSet(childTools, toolCallId ?? randomUUID())
                 const readOnly = isSubagentReadOnly(mode, definition.tools, childTools)
@@ -1218,7 +1223,10 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   allTools = adaptToolSetForModel({
     tools: allTools,
     supportsImages: !dropImages,
+    supportsAudio: false,
+    supportsVideo: false,
     describeImage: (image) => describeEphemeralToolImage({ image, conversationId, cwd, signal }),
+    describeMedia: (media) => describeEphemeralToolMedia({ media, conversationId, cwd, signal }),
     loopGuard,
   })
 

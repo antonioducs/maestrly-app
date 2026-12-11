@@ -48,6 +48,7 @@ import {
 import { chatDiag } from '../diag-log'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { describeEphemeralToolImage } from '../image-interpreter'
+import { describeEphemeralToolMedia } from '../media-interpreter'
 import { adaptToolSetForModel } from '../tool-capabilities'
 import { clipPersistedToolOutput } from '../message'
 import type { PermissionBroker } from '../permission'
@@ -700,8 +701,12 @@ async function prepareRuntime(
     const hostTools: ToolSet = adaptToolSetForModel({
       tools: rawTools,
       supportsImages: !args.dropImages,
+      supportsAudio: false,
+      supportsVideo: false,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
+      describeMedia: (media) =>
+        describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     })
     const supervisionTools = agents.length
       ? buildSubagentSupervisionTools({
