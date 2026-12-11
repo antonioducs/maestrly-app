@@ -285,8 +285,8 @@ const localMlTargets = Object.freeze(
   ) as Partial<Record<RuntimeTargetId, RuntimeAssetTarget>>
 )
 
-export const ANTIGRAVITY_ACP_VERSION = '1.5.20'
-export const ANTIGRAVITY_CLI_BUILD_ID = '6722198040346624'
+export const ANTIGRAVITY_ACP_VERSION = '1.5.29'
+export const ANTIGRAVITY_CLI_BUILD_ID = '4984632496750592'
 /**
  * Official Google Antigravity CLI releases from Google's auto-updater manifests (SHA-512 base64).
  */
@@ -295,55 +295,55 @@ const antigravityAcp = [
     'mac-arm64',
     'darwin-arm',
     'cli_mac_arm64.tar.gz',
-    'BuhqbPbXojuBIoZ1YDvXVQvbXUkdePsBEA2tiICwfodDXED2Njmb80N6s3dxLV018YAEHHMkuKHEhgQo5gd5wA==',
+    'Ji8uqt2Xq/J9J6MTJAyDoFF56hkEyFq5RU2MDaE+xP9dxA19Hgzn6hWIBcjBxcasV7VzYRmdEfTs5hiyPaWQtQ==',
   ],
   [
     'mac-x64',
     'darwin-x64',
     'cli_mac_x64.tar.gz',
-    'Pyc9vDxnLKG2DnDrgXUYytCaOCxdtLQYu51YrCp5HgoHvkmDoUqPhewAjGTSvbYgp/K+VabnY6PWlIm/dAJHKg==',
+    'OFIO3CG+0OClgoURzkD4WL61CyPwQt0Ru64D1tkS1Kow3qbrqRAeAq0AXIwtZnANS2sSKc+aESce+HVpR+mnYw==',
   ],
   [
     'linux-arm64',
     'linux-arm',
     'cli_linux_arm64.tar.gz',
-    'A7Hq02IXq1frEKt93rKVcTPaEgEbi1eXhkGaNcUalHV6ZiQK8svQ5t4gopAg+chEfUa6+OgSMw8/NR4kfzdV3w==',
+    'BA+9yp+LqslXROA9WGEil0WGHWlO9ZxcUtJLn8Qw4x+Z86NV3rrIaS3eip8mDiqFhCyWEdDfTcUs+SFJs+wbOw==',
   ],
   [
     'linux-x64',
     'linux-x64',
     'cli_linux_x64.tar.gz',
-    'GPPp/eKqYFdisbCVCRX6ZnXsGcL7wgcRnvILHo/wL/aoXlx7kOPbRABBJ9wyvQtdpxcoRiTTObfFWaFDow8vTA==',
+    'wajaovuop+A9IoHFJL9I/4922D2Pkbjdok2WOLkT7tPJioO8ey0+RsooXOkIvDY6wNBDMqN7U/+iS6uYn4ksJg==',
   ],
   [
     'win-arm64',
     'windows-arm',
     'cli_windows_arm64.exe',
-    'rXcXH6qbATlVNdOPqwyqopF7t4EfzLS6vpEVClxo4nZTxumbGUnILT+wO39uc20kzrRxwD4S+WI8VFL78yubPA==',
+    '1SxGBIOZ3T+IDsrflme3Fs60UIYFX95sYHnO2s3NdbS37BcWnqchoHlXwpil+2suWejIjTaMWAeonw7LqWLBtg==',
   ],
   [
     'win-x64',
     'windows-x64',
     'cli_windows_x64.exe',
-    'YhGvrzSWDviyVlApfRYDYuHMP9qxN0f4TaHDPzKGmkQWVmbz/b+BPcEXlvy5u+f3wOrEPRzO5TW86GuV0K0/xQ==',
+    'Y+78AOZ/jM3ooNJKvLGvSm67J1+BOR/9LWOT9nBI5TaLS8+j/PjutzqyGajKSsA/xW6uEqwRVPJQeAXMmgvUqw==',
   ],
 ] as const
 const antigravityAcpArchiveBytes: Readonly<Record<RuntimeTargetId, number>> = {
-  'mac-arm64': 85_995_047,
-  'mac-x64': 91_584_652,
-  'linux-arm64': 94_461_381,
-  'linux-x64': 103_733_851,
-  'win-arm64': 233_542_968,
-  'win-x64': 246_657_264,
+  'mac-arm64': 97_139_070,
+  'mac-x64': 103_991_761,
+  'linux-arm64': 107_400_959,
+  'linux-x64': 117_410_993,
+  'win-arm64': 279_774_016,
+  'win-x64': 297_797_400,
 }
 /** Single extracted executable size (macOS/Linux tar.gz unpacks one binary; Windows ships the .exe directly). */
 const antigravityAcpUnpackedBytes: Readonly<Record<RuntimeTargetId, number>> = {
-  'mac-arm64': 260_000_000,
-  'mac-x64': 265_000_000,
-  'linux-arm64': 263_738_080,
-  'linux-x64': 275_000_000,
-  'win-arm64': 233_542_968,
-  'win-x64': 246_657_264,
+  'mac-arm64': 300_000_000,
+  'mac-x64': 310_000_000,
+  'linux-arm64': 315_000_000,
+  'linux-x64': 330_000_000,
+  'win-arm64': 279_774_016,
+  'win-x64': 297_797_400,
 }
 const antigravityAcpTargets = targetRecord(antigravityAcp, ([id, dir, file, digest]) => {
   const target = id as RuntimeTargetId

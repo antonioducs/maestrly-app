@@ -19,10 +19,10 @@ afterEach(async () => {
 const definition = RUNTIME_ASSET_REGISTRY['antigravity-acp-runtime']
 const initialize = {
   protocolVersion: 1,
-  agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+  agentInfo: { name: 'Antigravity ACP Server', version: definition.version },
   authMethods: [{ id: 'oauth-personal', name: 'Google' }],
   agentCapabilities: {
-    promptCapabilities: { image: true },
+    promptCapabilities: { image: true, audio: true, embeddedContext: true },
     mcpCapabilities: { http: true },
     sessionCapabilities: { resume: {}, close: {} },
   },
@@ -82,8 +82,8 @@ describe('Antigravity isolated compatibility gate', () => {
   })
   it.each([
     { ...initialize, protocolVersion: 2 },
-    { ...initialize, agentInfo: { name: 'antigravity-acp', version: '1.5.20' } },
-    { ...initialize, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.21' } },
+    { ...initialize, agentInfo: { name: 'antigravity-acp', version: definition.version } },
+    { ...initialize, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' } },
     { ...initialize, agentCapabilities: {} },
     { ...initialize, authMethods: [] },
     { ...initialize, agentCapabilities: { ...initialize.agentCapabilities, sessionCapabilities: {} } },

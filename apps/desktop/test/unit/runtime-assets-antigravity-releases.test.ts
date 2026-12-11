@@ -73,7 +73,7 @@ describe('Antigravity release discovery and persisted provenance', () => {
   )
 
   it('retains authoritative embedded checksums for the embedded version', async () => {
-    expect(await discoverAntigravityRelease('mac-arm64', undefined, discovery(manifest('mac-arm64', '1.5.20')))).toBe(
+    expect(await discoverAntigravityRelease('mac-arm64', undefined, discovery(manifest('mac-arm64', '1.5.29')))).toBe(
       RUNTIME_ASSET_REGISTRY['antigravity-acp-runtime']
     )
   })

@@ -461,7 +461,7 @@ affiliated with or endorsed by Anysphere or Cursor.
 The optional Google AI subscription integration downloads Google's unmodified
 Antigravity CLI directly from Google Cloud Storage (`storage.googleapis.com/antigravity-public/antigravity-cli/`)
 on first sign-in and launches it in ACP mode (`antigravity acp --process-per-session`).
-Version 1.5.20 is the reference and minimum; newer official releases discovered
+Version 1.5.29 is the reference and minimum; newer official releases discovered
 through Google's auto-updater manifests (verified by SHA-512) can be installed
 after compatibility validation. Bot environments update installed runtimes
 automatically by default. The lean application package and bot image do not
