@@ -5,6 +5,21 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-11
+
+### Fixed
+
+- **Direct tool image delivery in Antigravity vision turns**: delivers images
+  returned by tools (`browser_screenshot`, `computer_screenshot`,
+  `preview_interface`, `whiteboard_snapshot`, and external MCP tools) directly
+  to vision-capable Google AI / Antigravity turns and subagents instead of
+  routing every tool image through the Image Interpreter or omitting it. Images
+  up to 10 KiB travel inline in the MCP tool result, while larger images are
+  queued in order into the active turn via a concurrent ACP `session/prompt`
+  before the tool call returns, falling back to the Image Interpreter only when
+  mid-turn delivery fails or images are disabled. See
+  [Google AI subscription (Antigravity)](docs/antigravity.md).
+
 ## [0.47.0] - 2026-12-10
 
 ### Added
