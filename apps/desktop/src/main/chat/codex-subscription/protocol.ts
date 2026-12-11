@@ -225,11 +225,20 @@ export type CodexUserInput =
   | { type: 'text'; text: string; text_elements: readonly CodexTextElement[] }
   | { type: 'image'; url: string; detail?: 'auto' | 'low' | 'high' | 'original' }
   | { type: 'localImage'; path: string; detail?: 'auto' | 'low' | 'high' | 'original' }
+  | { type: 'audio'; url: string }
+  | { type: 'localAudio'; path: string }
   | { type: 'skill'; name: string; path: string }
   | { type: 'mention'; name: string; path: string }
 
 export function codexTextInput(text: string): CodexUserInput {
   return { type: 'text', text, text_elements: [] }
+}
+
+/** True when a Codex model explicitly advertises native audio input in its catalog `inputModalities`. */
+export function codexModelSupportsAudio(
+  model: { inputModalities?: readonly string[] } | null | undefined
+): boolean {
+  return Array.isArray(model?.inputModalities) && model.inputModalities.includes('audio')
 }
 
 export interface CodexTurnStartParams {
