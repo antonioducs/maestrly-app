@@ -8,8 +8,23 @@ export const ACP_PROTOCOL_VERSION = 1
 export const ACP_AUTH_REQUIRED_CODE = -32000
 /** JSON-RPC error code for an unknown session id (for example on `session/resume`). */
 export const ACP_RESOURCE_NOT_FOUND_CODE = -32002
+/** JSON-RPC error code for invalid parameters (such as unsupported or oversized media blocks). */
+export const ACP_INVALID_PARAMS_CODE = -32602
 
-export type AcpContentBlock = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }
+export interface AcpPromptCapabilities {
+  image?: boolean
+  audio?: boolean
+  embeddedContext?: boolean
+}
+
+export type AcpContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; data: string }
+  | { type: 'audio'; mimeType: string; data: string }
+  | {
+      type: 'resource'
+      resource: { uri: string; mimeType?: string; blob?: string; text?: string }
+    }
 
 export interface AcpMcpServerHttp {
   type: 'http'
@@ -36,7 +51,10 @@ export interface AcpConfigOption {
 
 export interface AcpInitializeResult {
   protocolVersion: number
-  agentCapabilities?: Record<string, unknown>
+  agentCapabilities?: {
+    promptCapabilities?: AcpPromptCapabilities
+    [key: string]: unknown
+  }
   authMethods?: { id: string; name: string; description?: string }[]
   agentInfo?: { name: string; title?: string; version: string }
 }

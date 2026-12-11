@@ -29,7 +29,11 @@ import {
   type AntigravityConnection,
   type AntigravitySubscriptionManager,
 } from './manager'
-import { resolveAntigravityModelValue } from './models'
+import {
+  antigravitySupportsNativeAudio,
+  antigravitySupportsNativeVideo,
+  resolveAntigravityModelValue,
+} from './models'
 import { assertAntigravityPromptFits } from './prompt-limit'
 import { buildAntigravitySystemPrompt } from './session'
 import { releasesApiFailure } from './stream-map'
@@ -200,11 +204,16 @@ async function runAntigravitySubagentOnce(
       cancelGraceMs: 0,
       ...(args.steerAckTimeoutMs !== undefined ? { steerAckTimeoutMs: args.steerAckTimeoutMs } : {}),
     })
+    const supportsAudio = antigravitySupportsNativeAudio(connection.promptCapabilities)
+    const supportsVideo = antigravitySupportsNativeVideo(connection.promptCapabilities)
     childToolset.setActiveTurn({
       tools,
       signal: toolSignal,
       supportsImages: true,
+      supportsAudio,
+      supportsVideo,
       deliverToolImages: turnPrompt.deliverToolImages,
+      deliverToolMedia: turnPrompt.deliverToolMedia,
       describeImage: (image) =>
         describeEphemeralToolImage({
           image,

@@ -1,5 +1,34 @@
 import type { ChatModelMeta } from '../../../shared/chat'
-import type { AcpConfigSelectOption, AcpSessionSetupResult } from '../acp/protocol'
+import type { AcpConfigSelectOption, AcpPromptCapabilities, AcpSessionSetupResult } from '../acp/protocol'
+
+export interface AntigravityPromptCapabilities {
+  readonly image: boolean
+  readonly audio: boolean
+  readonly embeddedContext: boolean
+}
+
+export function parseAntigravityPromptCapabilities(
+  caps: AcpPromptCapabilities | undefined
+): AntigravityPromptCapabilities {
+  return {
+    image: caps?.image !== false,
+    audio: caps?.audio === true,
+    embeddedContext: caps?.embeddedContext === true,
+  }
+}
+
+export function antigravitySupportsNativeAudio(caps: AntigravityPromptCapabilities | undefined): boolean {
+  return caps?.audio === true
+}
+
+/** Antigravity 1.5.27+ advertises `audio: true` alongside `embeddedContext: true` when binary resource blobs work. */
+export function antigravitySupportsNativeVideo(caps: AntigravityPromptCapabilities | undefined): boolean {
+  return caps?.audio === true && caps?.embeddedContext === true
+}
+
+export function antigravitySupportsNativePdf(caps: AntigravityPromptCapabilities | undefined): boolean {
+  return caps?.audio === true && caps?.embeddedContext === true
+}
 
 export type AntigravityEffort = 'low' | 'medium' | 'high' | 'xhigh'
 

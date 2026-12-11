@@ -35,6 +35,7 @@ import { getSubagentProfileModelMeta } from '../subagent-profile-model-meta'
 import { executeSubagent } from '../subagent-executor'
 import type { SubagentSessionRecorder } from '../subagent-session'
 import type { AntigravityAccountIdentity, AntigravitySubscriptionManager } from './manager'
+import { antigravitySupportsNativeAudio, antigravitySupportsNativeVideo } from './models'
 import type { AntigravityManagedTaskResult, AntigravityManagedTaskRunner } from './runner'
 import type { NormalizedAiUsage } from '../subagent-runner'
 
@@ -194,6 +195,9 @@ export function createAntigravityTaskRuntime(args: CreateAntigravityTaskRuntimeA
           : isAntigravitySubscriptionProvider(effective.providerId)
             ? { meta: { vision: true } }
             : await getSubagentProfileModelMeta(effective.providerId, effective.modelId).catch(() => ({ meta: null }))
+        const agyCaps = isAntigravitySubscriptionProvider(effective.providerId)
+          ? (args.manager?.promptCapabilities() ?? undefined)
+          : undefined
         const childTools = adaptToolSetForModel({
           tools: args.tools,
           supportsImages: supportsChatToolImages({
@@ -201,6 +205,8 @@ export function createAntigravityTaskRuntime(args: CreateAntigravityTaskRuntimeA
             unknownVision: 'unsupported',
             imageInterpreterConfigured: hasConfiguredImageInterpreter(),
           }),
+          supportsAudio: antigravitySupportsNativeAudio(agyCaps),
+          supportsVideo: antigravitySupportsNativeVideo(agyCaps),
           describeImage: (image) =>
             describeEphemeralToolImage({
               image,

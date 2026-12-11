@@ -13,16 +13,21 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import { asSchema } from '@ai-sdk/provider-utils'
 import type { Tool, ToolSet } from 'ai'
-import { toolOutputImages, type ToolOutput } from '../../../shared/chat'
+import { toolOutputImages, toolOutputMedia, type ToolOutput } from '../../../shared/chat'
 import { listenOnFreePort } from '../../net-port'
 import type { AcpMcpServerHttp } from '../acp/protocol'
 import {
   type DescribeToolImage,
+  type DescribeToolMedia,
   describeToolOutputImages,
+  describeToolOutputMedia,
   modelOutputToChatToolOutput,
   resolveEphemeralToolImage,
+  resolveEphemeralToolMedia,
   stripToolOutputMetadata,
   toolImageTextForModel,
+  toolMediaTextForModel,
+  toolOutputAsText,
   toolOutputIsError,
   toolOutputToMcpCallResult,
 } from '../tool-output'
@@ -37,7 +42,7 @@ import {
   planAntigravityToolCatalog,
   resolveAntigravityToolName,
 } from './tool-catalog'
-import type { AntigravityToolImagePayload } from './turn-prompt'
+import type { AntigravityToolImagePayload, AntigravityToolMediaPayload } from './turn-prompt'
 
 /**
  * Maximum raw image bytes Antigravity CLI 1.5.20+ forwards inline in `ToolResult.Media`
@@ -51,10 +56,18 @@ export interface AntigravityActiveTurn {
   signal: AbortSignal
   /** Whether the conversation model can inspect images directly (inline <= 10 KiB or via `deliverToolImages`). */
   supportsImages?: boolean
+  /** Whether the ACP server advertises native audio support (`promptCapabilities.audio`). */
+  supportsAudio?: boolean
+  /** Whether the ACP server advertises native video resource support (`promptCapabilities.audio` + `embeddedContext`). */
+  supportsVideo?: boolean
   /** Delivers oversized (> 10 KiB) tool images mid-turn via ACP steering before the MCP call returns. */
   deliverToolImages?: (payload: AntigravityToolImagePayload) => Promise<boolean>
+  /** Delivers oversized (> 10 KiB) tool images/audio and any tool video mid-turn via ACP steering. */
+  deliverToolMedia?: (payload: AntigravityToolMediaPayload) => Promise<boolean>
   /** Fallback image interpreter used only if `deliverToolImages` fails or is unavailable. */
   describeImage?: DescribeToolImage
+  /** Fallback audio/video interpreter used when native steering fails or is unavailable. */
+  describeMedia?: DescribeToolMedia
   onToolStart(event: { toolCallId: string; toolName: string; input: unknown }): void
   onToolResult(event: { toolCallId: string; toolName: string; output: ToolOutput; isError: boolean }): void
 }
@@ -150,49 +163,59 @@ function steeredImageNote(toolName: string, toolCallId: string, count: number): 
     : `[${count} full-resolution images from ${toolName} (${toolCallId}) are attached in order in the following message for direct visual inspection.]`
 }
 
+function steeredMediaNote(toolName: string, toolCallId: string, count: number): string {
+  return count === 1
+    ? `[Media item from ${toolName} (${toolCallId}) is attached in the following message for direct inspection.]`
+    : `[${count} media items from ${toolName} (${toolCallId}) are attached in order in the following message for direct inspection.]`
+}
+
 async function finalizeToolCallResult(args: {
   turn: AntigravityActiveTurn
   toolCallId: string
   toolName: string
+  canonical: ToolOutput
   modelOutput: unknown
   isError: boolean
 }): Promise<McpCallResult> {
+  const canonicalMedia = toolOutputMedia(args.canonical)
   const normalized = modelOutputToChatToolOutput(stripToolOutputMetadata(args.modelOutput))
   const baseResult = toolOutputToMcpCallResult(normalized, { isError: args.isError }) as McpCallResult
   const hasImageBlock = baseResult.content.some((item) => item.type === 'image')
-  if (!hasImageBlock) {
+  if (!hasImageBlock && canonicalMedia.length === 0) {
     return {
       ...baseResult,
       content: baseResult.content.length ? baseResult.content : [{ type: 'text', text: '(no output)' }],
     }
   }
-  if (args.turn.supportsImages !== true) {
-    return withoutImages(baseResult)
-  }
 
-  const resolvedImages: Array<{ data: string; mimeType: string; name?: string; bytes: number }> = []
-  for (const image of toolOutputImages(normalized)) {
-    const resolved = resolveEphemeralToolImage(image)
-    if (!resolved) continue
-    resolvedImages.push({
-      data: resolved.data,
-      mimeType: resolved.mediaType,
-      ...(image.name ? { name: image.name } : {}),
-      bytes: Buffer.byteLength(resolved.data, 'base64'),
-    })
-  }
-  if (resolvedImages.length === 0) {
-    return withoutImages(baseResult)
-  }
-  if (resolvedImages.every((image) => image.bytes <= ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES)) {
-    return baseResult
-  }
+  // Image-only fast path preserves existing MCP image steering behavior unchanged.
+  if (canonicalMedia.length === 0) {
+    if (args.turn.supportsImages !== true) {
+      return withoutImages(baseResult)
+    }
 
-  // Send every image of this call together in order when any exceeds Antigravity's 10 KiB inline MCP cap.
-  const delivered =
-    !args.turn.signal.aborted && args.turn.deliverToolImages
-      ? await args.turn
-          .deliverToolImages({
+    const resolvedImages: Array<{ data: string; mimeType: string; name?: string; bytes: number }> = []
+    for (const image of toolOutputImages(normalized)) {
+      const resolved = resolveEphemeralToolImage(image)
+      if (!resolved) continue
+      resolvedImages.push({
+        data: resolved.data,
+        mimeType: resolved.mediaType,
+        ...(image.name ? { name: image.name } : {}),
+        bytes: Buffer.byteLength(resolved.data, 'base64'),
+      })
+    }
+    if (resolvedImages.length === 0) {
+      return withoutImages(baseResult)
+    }
+    if (resolvedImages.every((image) => image.bytes <= ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES)) {
+      return baseResult
+    }
+
+    const steer = args.turn.deliverToolMedia ?? args.turn.deliverToolImages
+    const delivered =
+      !args.turn.signal.aborted && steer
+        ? await steer({
             toolCallId: args.toolCallId,
             toolName: args.toolName,
             images: resolvedImages.map(({ data, mimeType, name }) => ({
@@ -200,35 +223,182 @@ async function finalizeToolCallResult(args: {
               mimeType,
               ...(name ? { name } : {}),
             })),
+          }).catch(() => false)
+        : false
+
+    const nonImageContent = baseResult.content.filter((item) => item.type !== 'image')
+    if (delivered) {
+      return {
+        ...baseResult,
+        content: [
+          ...nonImageContent,
+          { type: 'text', text: steeredImageNote(args.toolName, args.toolCallId, resolvedImages.length) },
+        ],
+      }
+    }
+
+    if (!args.turn.signal.aborted && args.turn.describeImage) {
+      const described = await describeToolOutputImages(normalized, args.turn.describeImage).catch(() => normalized)
+      const fallbackBlocks = toolOutputImages(described).map((image) => ({
+        type: 'text',
+        text: image.description?.trim() ? toolImageTextForModel(image) : IMAGE_OMITTED,
+      }))
+      if (fallbackBlocks.length) {
+        return {
+          ...baseResult,
+          content: [...nonImageContent, ...fallbackBlocks],
+        }
+      }
+    }
+    return withoutImages(baseResult)
+  }
+
+  // Audio/video (with optional images) path: rebuild clean text content from canonical so native media items are not
+  // duplicated by toModelOutput's AI-SDK text fallback.
+  const structured = typeof args.canonical === 'object' ? args.canonical.structuredContent : undefined
+  const textContent: McpContent = []
+  const canonicalText = toolOutputAsText(args.canonical)
+  if (canonicalText) textContent.push({ type: 'text', text: canonicalText })
+
+  const resolvedImages: Array<{ data: string; mimeType: string; name?: string; bytes: number }> = []
+  if (args.turn.supportsImages === true) {
+    for (const image of toolOutputImages(args.canonical)) {
+      const resolved = resolveEphemeralToolImage(image)
+      if (!resolved) continue
+      resolvedImages.push({
+        data: resolved.data,
+        mimeType: resolved.mediaType,
+        ...(image.name ? { name: image.name } : {}),
+        bytes: Buffer.byteLength(resolved.data, 'base64'),
+      })
+    }
+  } else {
+    for (const image of toolOutputImages(args.canonical)) {
+      textContent.push({ type: 'text', text: toolImageTextForModel(image) })
+    }
+  }
+
+  const nativeAudios: Array<{ data: string; mimeType: string; name?: string; bytes: number }> = []
+  const nativeVideos: Array<{ data: string; mimeType: string; name?: string; bytes: number }> = []
+  const fallbackMedia: Array<(typeof canonicalMedia)[number]> = []
+  for (const item of canonicalMedia) {
+    if (item.kind === 'audio' && args.turn.supportsAudio === true) {
+      const resolved = resolveEphemeralToolMedia(item)
+      if (resolved) {
+        nativeAudios.push({
+          data: resolved.data,
+          mimeType: resolved.mediaType,
+          ...(item.name ? { name: item.name } : {}),
+          bytes: resolved.byteSize,
+        })
+      } else {
+        textContent.push({ type: 'text', text: `[audio output unavailable: ${item.name ?? item.id}]` })
+      }
+    } else if (item.kind === 'video' && args.turn.supportsVideo === true) {
+      const resolved = resolveEphemeralToolMedia(item)
+      if (resolved) {
+        nativeVideos.push({
+          data: resolved.data,
+          mimeType: resolved.mediaType,
+          ...(item.name ? { name: item.name } : {}),
+          bytes: resolved.byteSize,
+        })
+      } else {
+        textContent.push({ type: 'text', text: `[video output unavailable: ${item.name ?? item.id}]` })
+      }
+    } else {
+      fallbackMedia.push(item)
+    }
+  }
+
+  for (const item of fallbackMedia) {
+    textContent.push({ type: 'text', text: toolMediaTextForModel(item) })
+  }
+
+  const finish = (content: McpContent): McpCallResult => ({
+    content: content.length ? content : [{ type: 'text', text: '(no output)' }],
+    ...(args.isError ? { isError: true } : {}),
+    ...(structured !== undefined ? { structuredContent: structured } : {}),
+  })
+
+  const totalNative = resolvedImages.length + nativeAudios.length + nativeVideos.length
+  if (totalNative === 0) return finish(textContent)
+
+  const fitsInline =
+    nativeVideos.length === 0 &&
+    resolvedImages.every((image) => image.bytes <= ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES) &&
+    nativeAudios.every((audio) => audio.bytes <= ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES)
+
+  if (fitsInline) {
+    return finish([
+      ...textContent,
+      ...resolvedImages.map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType })),
+      ...nativeAudios.map((audio) => ({ type: 'audio', data: audio.data, mimeType: audio.mimeType })),
+    ])
+  }
+
+  const delivered =
+    !args.turn.signal.aborted && args.turn.deliverToolMedia
+      ? await args.turn
+          .deliverToolMedia({
+            toolCallId: args.toolCallId,
+            toolName: args.toolName,
+            ...(resolvedImages.length
+              ? {
+                  images: resolvedImages.map(({ data, mimeType, name }) => ({
+                    data,
+                    mimeType,
+                    ...(name ? { name } : {}),
+                  })),
+                }
+              : {}),
+            ...(nativeAudios.length
+              ? {
+                  audios: nativeAudios.map(({ data, mimeType, name }) => ({
+                    data,
+                    mimeType,
+                    ...(name ? { name } : {}),
+                  })),
+                }
+              : {}),
+            ...(nativeVideos.length
+              ? {
+                  videos: nativeVideos.map(({ data, mimeType, name }) => ({
+                    data,
+                    mimeType,
+                    ...(name ? { name } : {}),
+                  })),
+                }
+              : {}),
           })
           .catch(() => false)
       : false
 
-  const nonImageContent = baseResult.content.filter((item) => item.type !== 'image')
   if (delivered) {
-    return {
-      ...baseResult,
-      content: [
-        ...nonImageContent,
-        { type: 'text', text: steeredImageNote(args.toolName, args.toolCallId, resolvedImages.length) },
-      ],
-    }
+    return finish([
+      ...textContent,
+      { type: 'text', text: steeredMediaNote(args.toolName, args.toolCallId, totalNative) },
+    ])
   }
 
-  if (!args.turn.signal.aborted && args.turn.describeImage) {
-    const described = await describeToolOutputImages(normalized, args.turn.describeImage).catch(() => normalized)
-    const fallbackBlocks = toolOutputImages(described).map((image) => ({
+  // Steering failed or unavailable: try best-effort interpreter fallback for native items we could not deliver.
+  let described = args.canonical
+  if (!args.turn.signal.aborted && args.turn.describeImage && resolvedImages.length) {
+    described = await describeToolOutputImages(described, args.turn.describeImage).catch(() => described)
+  }
+  if (!args.turn.signal.aborted && args.turn.describeMedia && (nativeAudios.length || nativeVideos.length)) {
+    described = await describeToolOutputMedia(described, args.turn.describeMedia).catch(() => described)
+  }
+  const fallbackBlocks: McpContent = [
+    ...toolOutputImages(described).map((image) => ({
       type: 'text',
       text: image.description?.trim() ? toolImageTextForModel(image) : IMAGE_OMITTED,
-    }))
-    if (fallbackBlocks.length) {
-      return {
-        ...baseResult,
-        content: [...nonImageContent, ...fallbackBlocks],
-      }
-    }
-  }
-  return withoutImages(baseResult)
+    })),
+    ...toolOutputMedia(described)
+      .filter((item) => !fallbackMedia.some((f) => f.id === item.id))
+      .map((item) => ({ type: 'text', text: toolMediaTextForModel(item) })),
+  ]
+  return finish([...textContent, ...fallbackBlocks])
 }
 
 /** The arguments `call_tool` passes on; a model may send them as a JSON string. */
@@ -309,7 +479,7 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
         })
       : output
     turn.onToolResult({ toolCallId, toolName: name, output: canonical, isError })
-    return await finalizeToolCallResult({ turn, toolCallId, toolName: name, modelOutput, isError })
+    return await finalizeToolCallResult({ turn, toolCallId, toolName: name, canonical, modelOutput, isError })
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error))
   }

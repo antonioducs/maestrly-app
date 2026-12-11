@@ -90,7 +90,12 @@ import {
   type AntigravityLiveSession,
   type AntigravitySubscriptionManager,
 } from './manager'
-import { resolveAntigravityModelValue } from './models'
+import {
+  antigravitySupportsNativeAudio,
+  antigravitySupportsNativePdf,
+  antigravitySupportsNativeVideo,
+  resolveAntigravityModelValue,
+} from './models'
 import {
   ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES,
   antigravityPromptTextBytes,
@@ -623,11 +628,23 @@ export async function runAntigravitySubscriptionChat(
     const deferredNames = [...deferredLoadingToolNames({ ...mcp.tools, ...app.tools })].filter(
       (name) => !ownedLater(name)
     )
-    // Vision-capable models inspect tool images directly (inline <= 10 KiB in MCP, or via mid-turn ACP steering for
-    // larger images); the Image Interpreter only runs for non-vision turns or as a fallback if steering fails.
+    // Acquire the ACP connection first so negotiated promptCapabilities (audio/video/PDF) govern both
+    // tool adaptation and user prompt assembly.
+    const connection = await args.manager.connection(args.signal)
+    releaseConnection = connection.release
+    const client = connection.client
+    const workDir = args.manager.workDir
+    const supportsAudio = antigravitySupportsNativeAudio(connection.promptCapabilities)
+    const supportsVideo = antigravitySupportsNativeVideo(connection.promptCapabilities)
+    const supportsPdf = antigravitySupportsNativePdf(connection.promptCapabilities)
+
+    // Vision-capable models inspect tool images/media directly (inline <= 10 KiB in MCP, or via mid-turn ACP steering
+    // for larger images, audio, and video); interpreters only run for unsupported turns or if steering fails.
     const tools = adaptToolSetForModel({
       tools: wrapToolSetWithHooks(rawTools, runnerHookContext(args)),
       supportsImages: !dropImages,
+      supportsAudio,
+      supportsVideo,
       describeImage,
     })
     if (!runTask && agents.length) {
@@ -672,10 +689,6 @@ export async function runAntigravitySubscriptionChat(
     }
 
     // Session selection: reuse the live session, resume the persisted one, or start fresh with a seed.
-    const connection = await args.manager.connection(args.signal)
-    releaseConnection = connection.release
-    const client = connection.client
-    const workDir = args.manager.workDir
     const binding = ephemeral ? undefined : getAntigravitySessionBinding(args.conversationId)
     const previousMessageId = history.at(-2)?.id ?? null
     const turnToolset = await registerAntigravityHostToolset(tools, {
@@ -815,6 +828,9 @@ export async function runAntigravitySubscriptionChat(
             : '',
         seedCondensed: historyToolsAvailable && (compactedSeed || Boolean(pruned?.stubs)),
         dropImages,
+        supportsAudio,
+        supportsVideo,
+        supportsPdf,
         environment,
         turnReminder,
         memoryRefresh,
@@ -960,7 +976,10 @@ export async function runAntigravitySubscriptionChat(
       tools,
       signal: toolSignal,
       supportsImages: !dropImages,
+      supportsAudio,
+      supportsVideo,
       ...(!dropImages ? { deliverToolImages: turnPrompt.deliverToolImages } : {}),
+      ...(!dropImages || supportsAudio || supportsVideo ? { deliverToolMedia: turnPrompt.deliverToolMedia } : {}),
       describeImage,
       onToolStart: ({ toolCallId, toolName, input }) => {
         mapper.breakTextPart()
