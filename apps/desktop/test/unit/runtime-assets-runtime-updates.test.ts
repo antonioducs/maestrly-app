@@ -202,6 +202,30 @@ describe('RuntimeUpdateController', () => {
     expect(await service.status('codex-runtime')).toMatchObject({ state: 'ready', version: '1.0.0' })
   })
 
+  it('installs an already verified newer candidate during an explicit update when the refresh check fails', async () => {
+    const { controller, service, discover } = harness()
+    await service.install('codex-runtime')
+    await controller.check()
+
+    discover.mockRejectedValueOnce(new Error('metadata temporarily unavailable'))
+    const snapshot = await controller.update()
+    expect(snapshot).toMatchObject({ state: 'up-to-date', rollbackVersion: '1.0.0' })
+    expect(snapshot.error).toBeUndefined()
+    expect(await service.status('codex-runtime')).toMatchObject({ state: 'ready', version: '2.0.0' })
+  })
+
+  it('reports download-failed when both refresh check and stored candidate download fail', async () => {
+    const { controller, service, discover, downloader } = harness()
+    await service.install('codex-runtime')
+    await controller.check()
+
+    discover.mockRejectedValueOnce(new Error('offline'))
+    downloader.mockRejectedValueOnce(new Error('offline'))
+    const snapshot = await controller.update()
+    expect(snapshot).toMatchObject({ state: 'failed', error: 'download-failed', availableVersion: '2.0.0' })
+    expect(await service.status('codex-runtime')).toMatchObject({ state: 'ready', version: '1.0.0' })
+  })
+
   it('rejects an incompatible release for automatic retries but allows an explicit retry', async () => {
     const { controller, service, validate, store } = harness({ schedule: true })
     await service.install('codex-runtime')

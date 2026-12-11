@@ -177,14 +177,35 @@ describe('validateCodexRuntime', () => {
 
   it('rejects a catalog that still exposes native sub-agent tools', async () => {
     await writeManifest()
+    for (const prompt of ['[{"name":"spawn_agent"}]', '[{"name":"send_message"}]', 'collaboration.send_message']) {
+      await expect(
+        validateCodexRuntime(installation, definition(), new AbortController().signal, {
+          target: TARGET,
+          execFile: execFixture({ prompt }),
+          connect: async () => fakeClient(),
+          tempRoot,
+        })
+      ).rejects.toThrow(/spawn_agent|send_message/)
+    }
+  })
+
+  it('does not confuse unrelated tools like send_message_to_user_async with native send_message', async () => {
+    await writeManifest()
     await expect(
       validateCodexRuntime(installation, definition(), new AbortController().signal, {
         target: TARGET,
-        execFile: execFixture({ prompt: '[{"name":"spawn_agent"}]' }),
+        execFile: execFixture({
+          prompt: JSON.stringify([
+            {
+              tools: [{ type: 'function', name: 'send_message_to_user_async' }],
+              content: 'Use functions.send_message_to_user_async for user updates.',
+            },
+          ]),
+        }),
         connect: async () => fakeClient(),
         tempRoot,
       })
-    ).rejects.toThrow(/spawn_agent/)
+    ).resolves.toBeUndefined()
   })
 
   it('rejects an empty bundled catalog', async () => {

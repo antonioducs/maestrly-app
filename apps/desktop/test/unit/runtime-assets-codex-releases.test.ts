@@ -230,6 +230,89 @@ describe('discoverCodexRelease', () => {
     expect(codexDownloadCeiling(1_400_000_000, 10)).toBe(CODEX_MAX_DOWNLOAD_BYTES)
     expect(codexDownloadCeiling(100_000_000)).toBeGreaterThan(100_000_000)
   })
+
+  it('falls back to the platform dist-tag while a new latest release has not published its platform artifact yet', async () => {
+    const fetchImpl = registryFetch({
+      [LATEST_URL]: () => json(latestDocument('0.177.3')),
+      'https://registry.npmjs.org/@openai/codex/darwin-arm64': () => json(platformDocument('0.177.1')),
+      'https://registry.npmjs.org/@openai/codex/0.177.1': () => json(latestDocument('0.177.1')),
+    })
+
+    const definition = await discoverCodexRelease('mac-arm64', undefined, { fetch: fetchImpl })
+    expect(definition).toMatchObject({ id: 'codex-runtime', version: '0.177.1' })
+    expect(definition.targets['mac-arm64']?.url).toBe(
+      'https://registry.npmjs.org/@openai/codex/-/codex-0.177.1-darwin-arm64.tgz'
+    )
+    expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
+      LATEST_URL,
+      'https://registry.npmjs.org/@openai/codex/0.177.3-darwin-arm64',
+      'https://registry.npmjs.org/@openai/codex/darwin-arm64',
+      'https://registry.npmjs.org/@openai/codex/0.177.1',
+    ])
+  })
+
+  it('accepts the latest release from the platform dist-tag without refetching the root when it lands mid-check', async () => {
+    const fetchImpl = registryFetch({
+      [LATEST_URL]: () => json(latestDocument('0.177.3')),
+      'https://registry.npmjs.org/@openai/codex/darwin-arm64': () => json(platformDocument('0.177.3')),
+    })
+
+    const definition = await discoverCodexRelease('mac-arm64', undefined, { fetch: fetchImpl })
+    expect(definition).toMatchObject({ id: 'codex-runtime', version: '0.177.3' })
+    expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
+      LATEST_URL,
+      'https://registry.npmjs.org/@openai/codex/0.177.3-darwin-arm64',
+      'https://registry.npmjs.org/@openai/codex/darwin-arm64',
+    ])
+  })
+
+  it('does not fall back to the platform dist-tag on non-404 platform errors', async () => {
+    const fetchImpl = registryFetch({
+      [LATEST_URL]: () => json(latestDocument('0.177.3')),
+      'https://registry.npmjs.org/@openai/codex/0.177.3-darwin-arm64': () => new Response('busy', { status: 503 }),
+      'https://registry.npmjs.org/@openai/codex/darwin-arm64': () => json(platformDocument('0.177.1')),
+      'https://registry.npmjs.org/@openai/codex/0.177.1': () => json(latestDocument('0.177.1')),
+    })
+
+    await expect(discoverCodexRelease('mac-arm64', undefined, { fetch: fetchImpl })).rejects.toThrow(/503/)
+    expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
+      LATEST_URL,
+      'https://registry.npmjs.org/@openai/codex/0.177.3-darwin-arm64',
+    ])
+  })
+
+  it.each([
+    [
+      'a prerelease platform dist-tag',
+      {
+        [LATEST_URL]: () => json(latestDocument('0.177.3')),
+        'https://registry.npmjs.org/@openai/codex/darwin-arm64': () => json(platformDocument('0.177.1-alpha.1')),
+      },
+      /valid fallback/,
+    ],
+    [
+      'a platform dist-tag newer than latest',
+      {
+        [LATEST_URL]: () => json(latestDocument('0.177.3')),
+        'https://registry.npmjs.org/@openai/codex/darwin-arm64': () => json(platformDocument('0.178.0')),
+      },
+      /valid fallback/,
+    ],
+    [
+      'an incoherent fallback root document',
+      {
+        [LATEST_URL]: () => json(latestDocument('0.177.3')),
+        'https://registry.npmjs.org/@openai/codex/darwin-arm64': () => json(platformDocument('0.177.1')),
+        'https://registry.npmjs.org/@openai/codex/0.177.1': () =>
+          json(latestDocument('0.177.1', { optionalDependencies: {} })),
+      },
+      /coherent/,
+    ],
+  ])('rejects %s during 404 fallback', async (_name, routes, pattern) => {
+    await expect(discoverCodexRelease('mac-arm64', undefined, { fetch: registryFetch(routes) })).rejects.toThrow(
+      pattern
+    )
+  })
 })
 
 function memoryStorage(initial: string | null = null) {

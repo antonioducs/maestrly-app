@@ -33,7 +33,11 @@ export const CODEX_COMPATIBILITY_REVISION = 1
 export const CODEX_VALIDATION_TIMEOUT_MS = 90_000
 const STEP_TIMEOUT_MS = 20_000
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
-const NATIVE_SUBAGENT_TOOLS = ['spawn_agent', 'wait_agent', 'send_message', 'followup_task']
+const NATIVE_SUBAGENT_TOOLS = ['spawn_agent', 'wait_agent', 'send_message', 'followup_task'] as const
+/** Match exact tool identifiers so unrelated tools like `send_message_to_user_async` do not trigger false positives. */
+const NATIVE_SUBAGENT_TOOL_PATTERNS = NATIVE_SUBAGENT_TOOLS.map(
+  (tool) => [tool, new RegExp(`(?<![A-Za-z0-9_-])${tool}(?![A-Za-z0-9_-])`)] as const
+)
 
 export class CodexCompatibilityError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -194,7 +198,7 @@ export async function validateCodexRuntime(
           ...catalogArgs,
           'hi',
         ])
-        const leaked = NATIVE_SUBAGENT_TOOLS.find((tool) => prompt.stdout.includes(tool))
+        const leaked = NATIVE_SUBAGENT_TOOL_PATTERNS.find(([, pattern]) => pattern.test(prompt.stdout))?.[0]
         if (leaked) throw new CodexCompatibilityError(`Neutralized catalog still exposes native ${leaked}`)
       })
     }

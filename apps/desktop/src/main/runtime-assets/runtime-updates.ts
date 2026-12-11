@@ -317,9 +317,19 @@ export class RuntimeUpdateController {
     }
   }
 
+  private storedCandidate(): RuntimeAssetDefinition | null {
+    try {
+      return this.options.store.candidate()
+    } catch {
+      return null
+    }
+  }
+
   /**
    * Explicit update to the latest stable release, including a version previously rejected by failure or rollback.
-   * The active installation is preserved when anything fails.
+   * Falls back to an already verified newer candidate when the refresh check fails, so an explicit update can still
+   * install the version already offered while release discovery is temporarily unavailable. The active installation
+   * is preserved when anything fails.
    */
   update(): Promise<RuntimeAssetUpdateInfo> {
     return this.run('update', async (signal) => {
@@ -328,9 +338,15 @@ export class RuntimeUpdateController {
         this.lastError = 'not-installed'
         return
       }
-      const latest = await this.discover(signal)
-      if (!latest || !isNewer(latest.version, installed)) return
-      await this.installCandidate(latest, signal)
+      let candidate = await this.discover(signal)
+      if (!candidate) {
+        const stored = this.storedCandidate()
+        if (!stored || !isNewer(stored.version, installed)) return
+        this.lastError = null
+        candidate = stored
+      }
+      if (!isNewer(candidate.version, installed)) return
+      await this.installCandidate(candidate, signal)
     })
   }
 
