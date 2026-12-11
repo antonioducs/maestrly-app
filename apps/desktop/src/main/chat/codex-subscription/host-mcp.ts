@@ -95,8 +95,11 @@ export function setCodexHostMcpCallHandler(handler: CodexHostMcpCallHandler | nu
 export function codexContentItemsToHostMcpContent(items: readonly CodexToolContentItem[]): CodexHostMcpContent[] {
   const content = items.flatMap((item): CodexHostMcpContent[] => {
     if (item.type === 'inputText') return [{ type: 'text', text: item.text }]
-    const image = /^data:([^;,]+);base64,(.*)$/s.exec(item.imageUrl)
-    return image ? [{ type: 'image', mimeType: image[1], data: image[2] }] : []
+    if (item.type === 'inputImage') {
+      const image = /^data:([^;,]+);base64,(.*)$/s.exec(item.imageUrl)
+      return image ? [{ type: 'image', mimeType: image[1], data: image[2] }] : []
+    }
+    return []
   })
   return content.length ? content : [{ type: 'text', text: '(no output)' }]
 }

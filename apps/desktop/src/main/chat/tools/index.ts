@@ -8,6 +8,7 @@ import {autonomousReportTools} from '../autonomous-tools'
 import { tool, type Tool, type ToolSet } from 'ai'
 import { bashTool } from './bash'
 import { readTool } from './read'
+import { readMediaTool } from './read-media'
 import { writeTool } from './write'
 import { editTool } from './edit'
 import { grepTool } from './grep'
@@ -55,6 +56,7 @@ import { WEB_SEARCH_TOOL_NAME } from '../../../shared/web-search'
 
 export const ALL_TOOLS: ToolDef<any, any>[] = [
   readTool,
+  readMediaTool,
   grepTool,
   globTool,
   bashTool,
@@ -293,6 +295,7 @@ function toAiTool(def: ToolDef<any, any>, makeCtx: (toolCallId: string, signal: 
     execute: async (args: unknown, opts: { toolCallId: string; abortSignal?: AbortSignal }) => {
       const ctx = makeCtx(opts.toolCallId, opts.abortSignal ?? new AbortController().signal)
       const result = await def.execute(args, ctx)
+      if (def.toToolOutput) return def.toToolOutput(args, result, opts.toolCallId)
       return boundText(def.toModelText(args, result), opts.toolCallId)
     },
     // Keep the generic adapter explicit: AI SDK otherwise turns any future structured/multimodal built-in

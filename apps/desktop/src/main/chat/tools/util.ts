@@ -9,7 +9,7 @@ import path from 'node:path'
 import { saveToolOutput } from '../tool-output-store'
 import type { z } from 'zod'
 import type { PermissionAction } from '../permission'
-import type { ChatQuestion } from '../../../shared/chat'
+import type { ChatQuestion, ToolOutput } from '../../../shared/chat'
 
 export type { PermissionAction }
 
@@ -88,6 +88,8 @@ export interface ToolDef<P extends z.ZodTypeAny = z.ZodTypeAny, R = unknown> {
   execute: (args: z.infer<P>, ctx: ToolContext) => Promise<R>
   /** How to render R as model-visible text. */
   toModelText: (args: z.infer<P>, result: R) => string
+  /** Optional rich multimodal/structured ToolOutput returned directly by `execute` instead of `boundText(toModelText(...))`. */
+  toToolOutput?: (args: z.infer<P>, result: R, toolCallId: string) => ToolOutput
   /** Scheduling hints for runtimes that overlap calls; absent means a serialized mutator. */
   metadata?: { parallelSafe?: boolean; readOnly?: boolean }
 }

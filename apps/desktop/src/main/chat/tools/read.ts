@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { defineTool, isBinaryExt, isProbablyBinary, mimeOf, resolveInside, type ToolContext } from './util'
+import { isMediaExtension } from '../media-magic'
 
 const MAX_READ_LINES = 2000
 const MAX_LINE_LENGTH = 2000
@@ -41,6 +42,7 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Read
   }
 
   // File.
+  if (isMediaExtension(abs)) throw new Error(`Binary media file (${rel}); use read_media instead.`)
   if (isBinaryExt(abs)) throw new Error(`Unsupported binary file: ${rel}`)
   const buf = await fs.readFile(abs)
   if (isProbablyBinary(buf)) throw new Error(`Unsupported binary file: ${rel}`)

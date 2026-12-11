@@ -34,6 +34,7 @@ import {
   abortOpenToolParts,
   totalTokensOf,
   toolOutputImages,
+  toolOutputMedia,
 } from "../../shared/chat";
 import { parseChatReviewReport } from "../../shared/review";
 import {
@@ -57,6 +58,7 @@ import {
   clearConversationToolImageMetadata,
   releaseConversationToolImageMetadata,
   releaseUnreferencedEphemeralToolImages,
+  releaseUnreferencedEphemeralToolMedia,
   sanitizeToolOutputForPersistence,
 } from "./tool-output";
 import { invalidateBackgroundCompaction } from "./background-compaction/invalidation";
@@ -697,6 +699,9 @@ function toolImageRefsFromParts(parts: MessagePart[]): Set<string> {
     for (const image of toolOutputImages(part.state.output)) {
       if (typeof image.id === "string") refs.add(image.id);
     }
+    for (const media of toolOutputMedia(part.state.output)) {
+      if (typeof media.id === "string") refs.add(media.id);
+    }
   }
   return refs;
 }
@@ -733,6 +738,18 @@ function toolImageRefsFromJson(
         (image as { id: string }).id.startsWith("tool-image:")
       ) {
         refs.add((image as { id: string }).id);
+      }
+    }
+  }
+  if (Array.isArray(candidate.media)) {
+    for (const item of candidate.media) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { id?: unknown }).id === "string" &&
+        (item as { id: string }).id.startsWith("tool-media:")
+      ) {
+        refs.add((item as { id: string }).id);
       }
     }
   }
@@ -840,7 +857,9 @@ function persistedToolImageRefs(): Set<string> {
 
 function releaseRemovedToolImageRefs(refs: ReadonlySet<string>): void {
   if (refs.size === 0) return;
-  releaseUnreferencedEphemeralToolImages(refs, persistedToolImageRefs());
+  const persisted = persistedToolImageRefs();
+  releaseUnreferencedEphemeralToolImages(refs, persisted);
+  releaseUnreferencedEphemeralToolMedia(refs, persisted);
 }
 
 /**

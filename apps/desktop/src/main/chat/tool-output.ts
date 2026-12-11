@@ -3,14 +3,20 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { JSONValue } from '@ai-sdk/provider'
 import type { ToolResultOutput } from '@ai-sdk/provider-utils'
-import type { ChatToolImage, ChatToolOutput, ToolOutput } from '../../shared/chat'
-import { toolOutputImages, toolOutputText } from '../../shared/chat'
+import type { ChatToolImage, ChatToolMedia, ChatToolOutput, ToolOutput } from '../../shared/chat'
+import { toolOutputImages, toolOutputMedia, toolOutputText } from '../../shared/chat'
 import { registerReclaimable, unregisterReclaimable } from '../performance/memory-reclaimer'
 import { sniffImageFormat } from './image-magic'
+import { CODEX_AUDIO_MEDIA_TYPES, sniffAudioFormat, sniffVideoFormat } from './media-magic'
 import {
+  MAX_ATTACHMENT_AUDIO_BYTES,
+  MAX_ATTACHMENT_VIDEO_BYTES,
   TOOL_IMAGE_CACHE_BUDGET_BYTES,
   TOOL_IMAGE_CACHE_HARD_TRIM_BYTES,
   TOOL_IMAGE_CACHE_TTL_MS,
+  TOOL_MEDIA_CACHE_BUDGET_BYTES,
+  TOOL_MEDIA_CACHE_HARD_TRIM_BYTES,
+  TOOL_MEDIA_CACHE_TTL_MS,
 } from '../../shared/memory-policy'
 
 /**
@@ -29,10 +35,19 @@ export const MAX_TOOL_IMAGES_PER_RESULT = 8
 /** Entry and TTL bounds shared by process-local caches attached to tool-image handles. */
 export const MAX_EPHEMERAL_IMAGE_CACHE_ENTRIES = 512
 export const EPHEMERAL_IMAGE_CACHE_TTL_MS = TOOL_IMAGE_CACHE_TTL_MS
+/** Maximum decoded size accepted for one ephemeral tool audio/video payload. */
+export const MAX_EPHEMERAL_MEDIA_BYTES = Math.max(MAX_ATTACHMENT_AUDIO_BYTES, MAX_ATTACHMENT_VIDEO_BYTES)
+/** Aggregate decoded-byte budget for the process-local tool-media cache. */
+export const MAX_EPHEMERAL_MEDIA_CACHE_BYTES = TOOL_MEDIA_CACHE_BUDGET_BYTES
+/** Maximum audio/video items retained or interpreted for one tool result. */
+export const MAX_TOOL_MEDIA_PER_RESULT = 4
+export const MAX_EPHEMERAL_MEDIA_CACHE_ENTRIES = 128
+export const EPHEMERAL_MEDIA_CACHE_TTL_MS = TOOL_MEDIA_CACHE_TTL_MS
 const MAX_STRUCTURED_CONTENT_CHARS = 32_000
 const DATA_URL_BINARY_RE = /data:[^;,\s]+;base64,[A-Za-z0-9+/=\s]+/gi
 const LONG_BASE64_RE = /(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{256,}={0,2}(?![A-Za-z0-9+/=])/g
 const OPAQUE_TOOL_IMAGE_ID_RE = /^tool-image:[A-Za-z0-9_-]{1,128}$/
+const OPAQUE_TOOL_MEDIA_ID_RE = /^tool-media:[A-Za-z0-9_-]{1,128}$/
 
 interface CachedToolImage {
   bytes: Uint8Array
@@ -352,6 +367,266 @@ export function clearEphemeralToolImages(): void {
   syncToolImageCacheReclaimable()
 }
 
+/** Host-owned entry point for built-in tools (such as `read_media`) to cache validated image bytes. */
+export function cacheEphemeralToolImage(
+  value: Uint8Array | ArrayBuffer | string,
+  mediaType: string,
+  metadata: Pick<ChatToolImage, 'name' | 'description' | 'descriptionModel'> = {}
+): ChatToolImage | null {
+  return cacheImage(value, mediaType, metadata)
+}
+
+interface CachedToolMedia {
+  bytes: Uint8Array
+  kind: 'audio' | 'video'
+  mediaType: string
+  byteSize: number
+  cacheKey: string
+  lastAccessAt: number
+  accessOrder: number
+}
+
+const ephemeralMedia = new Map<string, CachedToolMedia>()
+const ephemeralMediaIdsByCacheKey = new Map<string, string>()
+const ephemeralMediaCacheEvictionListeners = new Set<(mediaId: string | null) => void>()
+let ephemeralMediaBytes = 0
+let ephemeralMediaAccessOrder = 0
+
+const TOOL_MEDIA_CACHE_RECLAIM_KEY = 'tool-media-cache'
+let toolMediaCacheReclaimableRegistered = false
+
+function toolMediaCacheLastAccessAt(): number {
+  let earliest = 0
+  for (const entry of ephemeralMedia.values()) {
+    if (earliest === 0 || entry.lastAccessAt < earliest) earliest = entry.lastAccessAt
+  }
+  return earliest || Date.now()
+}
+
+function syncToolMediaCacheReclaimable(): void {
+  const shouldRegister = ephemeralMedia.size > 0
+  if (shouldRegister === toolMediaCacheReclaimableRegistered) return
+  toolMediaCacheReclaimableRegistered = shouldRegister
+  if (shouldRegister) {
+    registerReclaimable({
+      key: TOOL_MEDIA_CACHE_RECLAIM_KEY,
+      kind: 'cache',
+      lastActiveAt: toolMediaCacheLastAccessAt,
+      coldTtlMs: EPHEMERAL_MEDIA_CACHE_TTL_MS,
+      priority: 10,
+      estimatedBytes: () => ephemeralMediaBytes,
+      protection: () => ({ protected: false, reasons: [] }),
+      prepare: async () => ({ ok: true }),
+      evict: (mode) => {
+        if (mode === 'hard') trimEphemeralToolMediaCache(true)
+        else pruneEphemeralMedia()
+      },
+    })
+  } else {
+    unregisterReclaimable(TOOL_MEDIA_CACHE_RECLAIM_KEY)
+  }
+}
+
+export function onEphemeralToolMediaCacheEviction(listener: (mediaId: string | null) => void): () => void {
+  ephemeralMediaCacheEvictionListeners.add(listener)
+  return () => ephemeralMediaCacheEvictionListeners.delete(listener)
+}
+
+function notifyEphemeralMediaCacheEviction(mediaId: string | null): void {
+  for (const listener of ephemeralMediaCacheEvictionListeners) {
+    try {
+      listener(mediaId)
+    } catch {
+      // Auxiliary cache cleanup must never change the tool-output boundary's behavior.
+    }
+  }
+}
+
+function deleteEphemeralMedia(id: string): void {
+  const entry = ephemeralMedia.get(id)
+  if (!entry) return
+  ephemeralMedia.delete(id)
+  if (ephemeralMediaIdsByCacheKey.get(entry.cacheKey) === id) ephemeralMediaIdsByCacheKey.delete(entry.cacheKey)
+  ephemeralMediaBytes -= entry.byteSize
+  notifyEphemeralMediaCacheEviction(id)
+  if (ephemeralMedia.size === 0) syncToolMediaCacheReclaimable()
+}
+
+function pruneEphemeralMedia(now = Date.now()): void {
+  for (const [id, entry] of ephemeralMedia) {
+    if (now - entry.lastAccessAt > EPHEMERAL_MEDIA_CACHE_TTL_MS) deleteEphemeralMedia(id)
+  }
+  while (
+    ephemeralMedia.size > MAX_EPHEMERAL_MEDIA_CACHE_ENTRIES ||
+    ephemeralMediaBytes > MAX_EPHEMERAL_MEDIA_CACHE_BYTES
+  ) {
+    const oldest = [...ephemeralMedia.entries()].sort((a, b) => a[1].accessOrder - b[1].accessOrder)[0]
+    if (!oldest) break
+    deleteEphemeralMedia(oldest[0])
+  }
+}
+
+export function getEphemeralToolMediaCacheSnapshot(): { entries: number; bytes: number } {
+  pruneEphemeralMedia()
+  return { entries: ephemeralMedia.size, bytes: ephemeralMediaBytes }
+}
+
+export function trimEphemeralToolMediaCache(hard = false): void {
+  const target = hard ? TOOL_MEDIA_CACHE_HARD_TRIM_BYTES : TOOL_MEDIA_CACHE_BUDGET_BYTES
+  while (ephemeralMediaBytes > target && ephemeralMedia.size > 0) {
+    const oldest = [...ephemeralMedia.entries()].sort((a, b) => a[1].accessOrder - b[1].accessOrder)[0]
+    if (!oldest) break
+    deleteEphemeralMedia(oldest[0])
+  }
+}
+
+function decodedMediaFromData(
+  value: unknown,
+  maxBytes: number,
+  declaredMediaType?: string
+): { bytes: Uint8Array; mediaType?: string; byteSize: number } | null {
+  if (value instanceof Uint8Array) {
+    if (value.byteLength === 0 || value.byteLength > maxBytes) return null
+    return { bytes: Uint8Array.from(value), mediaType: declaredMediaType, byteSize: value.byteLength }
+  }
+  if (value instanceof ArrayBuffer) {
+    if (value.byteLength === 0 || value.byteLength > maxBytes) return null
+    return { bytes: new Uint8Array(value.slice(0)), mediaType: declaredMediaType, byteSize: value.byteLength }
+  }
+  if (typeof value !== 'string') return null
+  const dataUrl = /^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/i.exec(value)
+  const rawData = dataUrl ? dataUrl[2] : value.trim()
+  const normalized = rawData.replace(/\s/g, '')
+  const byteSize = decodedBase64ByteSize(normalized)
+  if (byteSize === null || byteSize === 0 || byteSize > maxBytes) return null
+  return {
+    bytes: Uint8Array.from(Buffer.from(normalized, 'base64')),
+    mediaType: dataUrl ? dataUrl[1] : declaredMediaType,
+    byteSize,
+  }
+}
+
+function cacheKeyForMedia(decoded: {
+  bytes: Uint8Array
+  kind: 'audio' | 'video'
+  mediaType: string
+  byteSize: number
+}): string {
+  const digest = createHash('sha256').update(decoded.bytes).digest('hex')
+  return `${decoded.kind}\0${decoded.mediaType}\0${decoded.byteSize}\0${digest}`
+}
+
+function toolMediaReference(
+  id: string,
+  entry: Pick<CachedToolMedia, 'kind' | 'mediaType' | 'byteSize'>,
+  metadata: Pick<ChatToolMedia, 'name' | 'description' | 'descriptionModel'>
+): ChatToolMedia {
+  return {
+    id,
+    kind: entry.kind,
+    mediaType: entry.mediaType,
+    byteSize: entry.byteSize,
+    ...(metadata.name ? { name: metadata.name } : {}),
+    ...(metadata.description ? { description: metadata.description } : {}),
+    ...(metadata.descriptionModel ? { descriptionModel: metadata.descriptionModel } : {}),
+  }
+}
+
+export function cacheEphemeralToolMedia(
+  value: Uint8Array | ArrayBuffer | string,
+  kind: 'audio' | 'video',
+  mediaType: string,
+  metadata: Pick<ChatToolMedia, 'name' | 'description' | 'descriptionModel'> = {}
+): ChatToolMedia | null {
+  const maxBytes = kind === 'audio' ? MAX_ATTACHMENT_AUDIO_BYTES : MAX_ATTACHMENT_VIDEO_BYTES
+  const decoded = decodedMediaFromData(value, maxBytes, mediaType)
+  if (!decoded) return null
+  const resolvedMediaType = decoded.mediaType || mediaType
+  pruneEphemeralMedia()
+  const cacheKey = cacheKeyForMedia({
+    bytes: decoded.bytes,
+    kind,
+    mediaType: resolvedMediaType,
+    byteSize: decoded.byteSize,
+  })
+  const existingId = ephemeralMediaIdsByCacheKey.get(cacheKey)
+  if (existingId) {
+    const existing = ephemeralMedia.get(existingId)
+    if (existing) {
+      existing.lastAccessAt = Date.now()
+      existing.accessOrder = ++ephemeralMediaAccessOrder
+      return toolMediaReference(existingId, existing, metadata)
+    }
+    ephemeralMediaIdsByCacheKey.delete(cacheKey)
+  }
+  while (
+    ephemeralMedia.size >= MAX_EPHEMERAL_MEDIA_CACHE_ENTRIES ||
+    (ephemeralMedia.size > 0 && ephemeralMediaBytes + decoded.byteSize > MAX_EPHEMERAL_MEDIA_CACHE_BYTES)
+  ) {
+    const oldest = [...ephemeralMedia.entries()].sort((a, b) => a[1].accessOrder - b[1].accessOrder)[0]
+    if (!oldest) break
+    deleteEphemeralMedia(oldest[0])
+  }
+  const id = `tool-media:${randomUUID()}`
+  const now = Date.now()
+  const entry: CachedToolMedia = {
+    bytes: decoded.bytes,
+    kind,
+    mediaType: resolvedMediaType,
+    byteSize: decoded.byteSize,
+    cacheKey,
+    lastAccessAt: now,
+    accessOrder: ++ephemeralMediaAccessOrder,
+  }
+  ephemeralMedia.set(id, entry)
+  ephemeralMediaIdsByCacheKey.set(cacheKey, id)
+  ephemeralMediaBytes += decoded.byteSize
+  syncToolMediaCacheReclaimable()
+  return toolMediaReference(id, entry, metadata)
+}
+
+export function getEphemeralToolMedia(
+  media: string | Pick<ChatToolMedia, 'id'>
+): { bytes: Uint8Array; kind: 'audio' | 'video'; mediaType: string; byteSize: number } | null {
+  pruneEphemeralMedia()
+  const id = typeof media === 'string' ? media : media.id
+  const entry = ephemeralMedia.get(id)
+  if (!entry) return null
+  entry.lastAccessAt = Date.now()
+  entry.accessOrder = ++ephemeralMediaAccessOrder
+  return { bytes: entry.bytes, kind: entry.kind, mediaType: entry.mediaType, byteSize: entry.byteSize }
+}
+
+export function hasEphemeralToolMedia(media: string | Pick<ChatToolMedia, 'id'>): boolean {
+  return getEphemeralToolMedia(media) !== null
+}
+
+export function resolveEphemeralToolMedia(
+  media: string | Pick<ChatToolMedia, 'id'>
+): { bytes: Uint8Array; data: string; kind: 'audio' | 'video'; mediaType: string; byteSize: number } | null {
+  const resolved = getEphemeralToolMedia(media)
+  if (!resolved) return null
+  return { ...resolved, data: Buffer.from(resolved.bytes).toString('base64') }
+}
+
+export function releaseUnreferencedEphemeralToolMedia(
+  removedIds: Iterable<string>,
+  persistedIds: ReadonlySet<string>
+): void {
+  for (const id of new Set(removedIds)) {
+    if (!persistedIds.has(id)) deleteEphemeralMedia(id)
+  }
+}
+
+export function clearEphemeralToolMedia(): void {
+  ephemeralMedia.clear()
+  ephemeralMediaIdsByCacheKey.clear()
+  ephemeralMediaBytes = 0
+  ephemeralMediaAccessOrder = 0
+  notifyEphemeralMediaCacheEviction(null)
+  syncToolMediaCacheReclaimable()
+}
+
 function jsonValue(value: unknown, depth = 0, key = ''): JSONValue | undefined {
   if (depth > 6) return '[structured content depth omitted]'
   if (value == null || typeof value === 'boolean' || typeof value === 'number') return value
@@ -406,6 +681,10 @@ function safePersistedImageId(id: string): string {
   return OPAQUE_TOOL_IMAGE_ID_RE.test(id) ? id : 'tool-image:unavailable'
 }
 
+function safePersistedMediaId(id: string): string {
+  return OPAQUE_TOOL_MEDIA_ID_RE.test(id) ? id : 'tool-media:unavailable'
+}
+
 /** Persistence-safe text projection shared by provider ledgers. */
 export function sanitizeToolTextForPersistence(value: string): string {
   return safePersistedText(value)
@@ -434,6 +713,19 @@ export function sanitizeToolOutputForPersistence(output: ToolOutput): ToolOutput
           })),
         }
       : {}),
+    ...(Array.isArray(output.media)
+      ? {
+          media: output.media.map((item) => ({
+            id: safePersistedMediaId(item.id),
+            kind: item.kind,
+            mediaType: item.mediaType,
+            ...(item.name ? { name: safePersistedText(item.name) } : {}),
+            ...(typeof item.byteSize === 'number' ? { byteSize: item.byteSize } : {}),
+            ...(item.description ? { description: safePersistedText(item.description) } : {}),
+            ...(item.descriptionModel ? { descriptionModel: safePersistedText(item.descriptionModel) } : {}),
+          })),
+        }
+      : {}),
     ...(structuredContent !== undefined ? { structuredContent } : {}),
     ...(output.isError ? { isError: true } : {}),
   }
@@ -441,7 +733,7 @@ export function sanitizeToolOutputForPersistence(output: ToolOutput): ToolOutput
 
 /**
  * Converts a model-facing result into the representation safe for a durable execution checkpoint.
- * Images become opaque ChatToolImage references; ordinary scalar results retain their original shape.
+ * Images and media become opaque handles; ordinary scalar results retain their original shape.
  */
 export function toolOutputForPersistence(output: unknown): unknown {
   const normalized = modelOutputToChatToolOutput(output)
@@ -459,11 +751,13 @@ export function toolOutputForPersistence(output: unknown): unknown {
       candidate.type === 'error-json' ||
       candidate.type === 'error-text' ||
       Array.isArray(candidate.images) ||
+      Array.isArray(candidate.media) ||
       candidate.structuredContent !== undefined ||
       candidate.isError === true ||
       candidate[MAESTRLY_TOOL_OUTPUT_METADATA] !== undefined)
   if (
     toolOutputImages(normalized).length > 0 ||
+    toolOutputMedia(normalized).length > 0 ||
     normalized.structuredContent !== undefined ||
     normalized.isError ||
     modelShaped
@@ -489,12 +783,19 @@ function recordText(entry: Record<string, unknown>): string {
     const description = typeof entry.description === 'string' ? entry.description : ''
     return [description, uri].filter(Boolean).join('\n')
   }
-  if (entry.type === 'audio') return '[audio content returned by tool]'
+  if (entry.type === 'audio') return ''
   if (entry.type === 'resource') {
     const resource = entry.resource
     if (resource && typeof resource === 'object') {
       const raw = resource as Record<string, unknown>
       if (typeof raw.text === 'string') return raw.text
+      if (
+        typeof raw.blob === 'string' &&
+        typeof raw.mimeType === 'string' &&
+        (raw.mimeType.startsWith('image/') || raw.mimeType.startsWith('audio/') || raw.mimeType.startsWith('video/'))
+      ) {
+        return ''
+      }
       if (typeof raw.uri === 'string') return `[resource: ${raw.uri}]`
     }
     return '[binary resource returned by tool]'
@@ -604,6 +905,125 @@ export function toolImageTextForModel(image: ChatToolImage): string {
   return `[image${name} — the selected model cannot see images, so here is a description${by}]\n${description}`
 }
 
+/** Optional interpreter metadata for audio/video tool results. */
+export type DescribeToolMedia = (media: ChatToolMedia) => Promise<{ text: string; model?: string } | null>
+
+/** Adds best-effort interpreter metadata without changing the host-owned media handles. */
+export async function describeToolOutputMedia(
+  output: ToolOutput,
+  describeMedia?: DescribeToolMedia,
+  shouldDescribe?: (media: ChatToolMedia) => boolean
+): Promise<ToolOutput> {
+  if (typeof output === 'string' || !describeMedia || toolOutputMedia(output).length === 0) return output
+
+  let changed = false
+  const media = [...toolOutputMedia(output)]
+  for (const [index, item] of media.entries()) {
+    if (index >= MAX_TOOL_MEDIA_PER_RESULT || item.description?.trim()) continue
+    if (shouldDescribe && !shouldDescribe(item)) continue
+    const described = await describeMedia(item)
+    if (!described?.text?.trim()) continue
+    changed = true
+    media[index] = {
+      ...item,
+      description: described.text.trim(),
+      ...(described.model?.trim() ? { descriptionModel: described.model.trim() } : {}),
+    }
+  }
+  return changed ? { ...output, media } : output
+}
+
+/** Monotonic media-description merge into the authoritative current output. */
+export function mergeToolOutputMediaDescriptions(
+  current: ToolOutput | undefined,
+  enriched: ToolOutput | undefined
+): ToolOutput | undefined {
+  if (typeof current === 'string' || current === undefined) return current
+  if (typeof enriched === 'string' || enriched === undefined) return current
+  const currentMedia = toolOutputMedia(current)
+  const enrichedMedia = toolOutputMedia(enriched)
+  if (currentMedia.length === 0 || enrichedMedia.length === 0) return current
+  const enrichedById = new Map<string, ChatToolMedia>()
+  for (const item of enrichedMedia) enrichedById.set(item.id, item)
+  let changed = false
+  const media = currentMedia.map((item) => {
+    if (item.description?.trim()) return item
+    const described = enrichedById.get(item.id)
+    if (!described?.description?.trim()) return item
+    changed = true
+    return {
+      ...item,
+      description: described.description,
+      ...(described.descriptionModel?.trim() ? { descriptionModel: described.descriptionModel } : {}),
+    }
+  })
+  return changed ? { ...current, media } : current
+}
+
+/** Text used when an audio/video tool handle crosses a model boundary that cannot accept it natively. */
+export function toolMediaTextForModel(media: ChatToolMedia): string {
+  const name = media.name ? ` "${media.name}"` : ''
+  const description = media.description?.trim()
+  if (!description) return `[${media.kind}${name} omitted: the selected model does not accept ${media.kind}]`
+  const by = media.descriptionModel?.trim() ? ` by ${media.descriptionModel.trim()}` : ''
+  return `[${media.kind}${name} — the selected model cannot process ${media.kind} directly, so here is a description${by}]\n${description}`
+}
+
+function mediaFromMcpEntry(entry: Record<string, unknown>): ChatToolMedia | null {
+  if (entry.type === 'audio') {
+    const source =
+      entry.source && typeof entry.source === 'object' ? (entry.source as Record<string, unknown>) : undefined
+    const data = entry.data ?? source?.data
+    const declaredMime =
+      typeof entry.mimeType === 'string'
+        ? entry.mimeType
+        : typeof source?.media_type === 'string'
+          ? source.media_type
+          : undefined
+    const decoded = decodedMediaFromData(data, MAX_ATTACHMENT_AUDIO_BYTES, declaredMime)
+    if (!decoded) return null
+    const sniffed = sniffAudioFormat(Buffer.from(decoded.bytes), { mediaType: decoded.mediaType })
+    if (!sniffed) return null
+    return cacheEphemeralToolMedia(decoded.bytes, 'audio', sniffed.mime)
+  }
+  if (entry.type !== 'resource' || !entry.resource || typeof entry.resource !== 'object') return null
+  const resource = entry.resource as Record<string, unknown>
+  if (typeof resource.blob !== 'string') return null
+  const mimeType = typeof resource.mimeType === 'string' ? resource.mimeType : undefined
+  if (!mimeType) return null
+  const name = typeof resource.uri === 'string' ? path.basename(resource.uri) : undefined
+  if (mimeType.startsWith('audio/')) {
+    const decoded = decodedMediaFromData(resource.blob, MAX_ATTACHMENT_AUDIO_BYTES, mimeType)
+    if (!decoded) return null
+    const sniffed = sniffAudioFormat(Buffer.from(decoded.bytes), { mediaType: mimeType, name })
+    if (!sniffed) return null
+    return cacheEphemeralToolMedia(decoded.bytes, 'audio', sniffed.mime, name ? { name } : {})
+  }
+  if (mimeType.startsWith('video/')) {
+    const decoded = decodedMediaFromData(resource.blob, MAX_ATTACHMENT_VIDEO_BYTES, mimeType)
+    if (!decoded) return null
+    const sniffed = sniffVideoFormat(Buffer.from(decoded.bytes), { mediaType: mimeType, name })
+    if (!sniffed) return null
+    return cacheEphemeralToolMedia(decoded.bytes, 'video', sniffed.mime, name ? { name } : {})
+  }
+  return null
+}
+
+function isMcpMediaEntry(entry: Record<string, unknown>): boolean {
+  if (entry.type === 'audio') return true
+  if (entry.type !== 'resource' || !entry.resource || typeof entry.resource !== 'object') return false
+  const resource = entry.resource as Record<string, unknown>
+  return (
+    typeof resource.blob === 'string' &&
+    typeof resource.mimeType === 'string' &&
+    (resource.mimeType.startsWith('audio/') || resource.mimeType.startsWith('video/'))
+  )
+}
+
+export function toolMediaOmissionNote(count: number): string {
+  return `[${count} tool media item${count === 1 ? '' : 's'} omitted: unsupported format, per-result limit, or cache budget]`
+}
+
 function imageFromMcpEntry(entry: Record<string, unknown>): ChatToolImage | null {
   if (entry.type === 'image') {
     // MCP uses {data,mimeType}; Anthropic's MCP bridge may surface the same block as
@@ -639,13 +1059,16 @@ export function toolImageOmissionNote(count: number): string {
   return `[${count} tool image${count === 1 ? '' : 's'} omitted: per-result image limit or cache budget]`
 }
 
-/** Converts an MCP CallToolResult while preserving text, images, structured content and isError. */
+/** Converts an MCP CallToolResult while preserving text, images, media, structured content and isError. */
 export function mcpResultToChatToolOutput(result: McpToolResultLike): ChatToolOutput {
   const entries = Array.isArray(result.content) ? result.content : []
   const text: string[] = []
   const images: ChatToolImage[] = []
+  const media: ChatToolMedia[] = []
   let imageEntries = 0
   let omittedImages = 0
+  let mediaEntries = 0
+  let omittedMedia = 0
   for (const raw of entries) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
     const entry = raw as Record<string, unknown>
@@ -658,6 +1081,15 @@ export function mcpResultToChatToolOutput(result: McpToolResultLike): ChatToolOu
         if (image) images.push(image)
         else omittedImages++
       }
+    } else if (isMcpMediaEntry(entry)) {
+      if (mediaEntries >= MAX_TOOL_MEDIA_PER_RESULT) {
+        omittedMedia++
+      } else {
+        mediaEntries++
+        const item = mediaFromMcpEntry(entry)
+        if (item) media.push(item)
+        else omittedMedia++
+      }
     }
     const line = recordText(entry)
     if (line) text.push(line)
@@ -667,10 +1099,12 @@ export function mcpResultToChatToolOutput(result: McpToolResultLike): ChatToolOu
   const structuredText = stringifyStructured(structuredContent)
   if (structuredText) text.push(`Structured content:\n${structuredText}`)
   if (omittedImages > 0) text.push(toolImageOmissionNote(omittedImages))
+  if (omittedMedia > 0) text.push(toolMediaOmissionNote(omittedMedia))
   if (result.isError === true && text.length === 0) text.push('Tool reported an error.')
   return {
-    text: text.join('\n') || (images.length ? '(image output)' : '(no output)'),
+    text: text.join('\n') || (images.length ? '(image output)' : media.length ? '(media output)' : '(no output)'),
     ...(images.length ? { images } : {}),
+    ...(media.length ? { media } : {}),
     ...(structuredContent !== undefined ? { structuredContent } : {}),
     ...(result.isError === true ? { isError: true } : {}),
   }
@@ -716,6 +1150,13 @@ export function chatToolOutputToAiSdkOutput(
   if (images.length > MAX_TOOL_IMAGES_PER_RESULT) {
     content.push({ type: 'text', text: toolImageOmissionNote(images.length - MAX_TOOL_IMAGES_PER_RESULT) })
   }
+  const media = toolOutputMedia(output)
+  for (const item of media.slice(0, MAX_TOOL_MEDIA_PER_RESULT)) {
+    content.push({ type: 'text', text: toolMediaTextForModel(item) })
+  }
+  if (media.length > MAX_TOOL_MEDIA_PER_RESULT) {
+    content.push({ type: 'text', text: toolMediaOmissionNote(media.length - MAX_TOOL_MEDIA_PER_RESULT) })
+  }
   const base: ToolResultOutput = output.isError
     ? content.length === 1 && content[0].type === 'text'
       ? { type: 'error-text', value: content[0].text }
@@ -732,7 +1173,8 @@ export function mcpResultToAiSdkOutput(result: McpToolResultLike): ToolResultOut
   const output = mcpResultToChatToolOutput(result)
   const hasStructured = output.structuredContent !== undefined
   const hasImages = toolOutputImages(output).length > 0
-  if (!hasStructured && !hasImages && !output.isError) return output.text
+  const hasMedia = toolOutputMedia(output).length > 0
+  if (!hasStructured && !hasImages && !hasMedia && !output.isError) return output.text
   return chatToolOutputToAiSdkOutput(output)
 }
 
@@ -776,6 +1218,7 @@ export function modelOutputToChatToolOutput(output: unknown): ToolOutput {
   if (typeof candidate.text === 'string') {
     if (
       !Array.isArray(candidate.images) &&
+      !Array.isArray(candidate.media) &&
       candidate.structuredContent === undefined &&
       candidate.isError === undefined
     ) {
@@ -790,10 +1233,21 @@ export function modelOutputToChatToolOutput(output: unknown): ToolOutput {
             typeof (image as { mediaType?: unknown }).mediaType === 'string'
         )
       : []
+    const media = Array.isArray(candidate.media)
+      ? candidate.media.filter(
+          (item): item is ChatToolMedia =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as { id?: unknown }).id === 'string' &&
+            ((item as { kind?: unknown }).kind === 'audio' || (item as { kind?: unknown }).kind === 'video') &&
+            typeof (item as { mediaType?: unknown }).mediaType === 'string'
+        )
+      : []
     const structuredContent = safeStructuredContent(candidate.structuredContent)
     return {
       text: candidate.text,
       ...(images.length ? { images } : {}),
+      ...(media.length ? { media } : {}),
       ...(structuredContent !== undefined ? { structuredContent } : {}),
       ...(candidate.isError === true ? { isError: true } : {}),
     }
@@ -856,11 +1310,15 @@ export interface CodexToolContentImage {
   type: 'inputImage'
   imageUrl: string
 }
-export type CodexToolContentItem = CodexToolContentText | CodexToolContentImage
+export interface CodexToolContentAudio {
+  type: 'inputAudio'
+  audioUrl: string
+}
+export type CodexToolContentItem = CodexToolContentText | CodexToolContentImage | CodexToolContentAudio
 
 export function toolOutputToCodexContentItems(
   output: ToolOutput,
-  options: { dropImages?: boolean } = {}
+  options: { dropImages?: boolean; supportsAudio?: boolean; dropMedia?: boolean } = {}
 ): CodexToolContentItem[] {
   const items: CodexToolContentItem[] = [{ type: 'inputText', text: toolOutputAsText(output) }]
   for (const image of toolOutputImages(output)) {
@@ -871,6 +1329,23 @@ export function toolOutputToCodexContentItems(
     const resolved = resolveEphemeralToolImage(image)
     if (resolved) items.push({ type: 'inputImage', imageUrl: `data:${resolved.mediaType};base64,${resolved.data}` })
   }
+  for (const media of toolOutputMedia(output)) {
+    const canSendAudio =
+      options.supportsAudio === true &&
+      !options.dropMedia &&
+      media.kind === 'audio' &&
+      CODEX_AUDIO_MEDIA_TYPES.has(media.mediaType)
+    if (!canSendAudio) {
+      items.push({ type: 'inputText', text: toolMediaTextForModel(media) })
+      continue
+    }
+    const resolved = resolveEphemeralToolMedia(media)
+    if (resolved) {
+      items.push({ type: 'inputAudio', audioUrl: `data:${resolved.mediaType};base64,${resolved.data}` })
+    } else {
+      items.push({ type: 'inputText', text: `[${media.kind} output unavailable: ${media.name ?? media.id}]` })
+    }
+  }
   return items
 }
 
@@ -878,6 +1353,7 @@ export function codexContentItemsToChatToolOutput(items: unknown, isError = fals
   if (!Array.isArray(items)) return isError ? { text: '(no output)', isError: true } : '(no output)'
   const text: string[] = []
   const images: ChatToolImage[] = []
+  const media: ChatToolMedia[] = []
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') continue
     const item = raw as Record<string, unknown>
@@ -886,11 +1362,24 @@ export function codexContentItemsToChatToolOutput(items: unknown, isError = fals
       const image = cacheImage(item.imageUrl, typeof item.mediaType === 'string' ? item.mediaType : undefined)
       if (image) images.push(image)
     }
+    if (item.type === 'inputAudio') {
+      const decoded = decodedMediaFromData(
+        item.audioUrl,
+        MAX_ATTACHMENT_AUDIO_BYTES,
+        typeof item.mediaType === 'string' ? item.mediaType : undefined
+      )
+      if (decoded) {
+        const sniffed = sniffAudioFormat(Buffer.from(decoded.bytes), { mediaType: decoded.mediaType })
+        const cached = sniffed ? cacheEphemeralToolMedia(decoded.bytes, 'audio', sniffed.mime) : null
+        if (cached) media.push(cached)
+      }
+    }
   }
-  if (!images.length && !isError) return text.join('\n') || '(no output)'
+  if (!images.length && !media.length && !isError) return text.join('\n') || '(no output)'
   return {
-    text: text.join('\n') || (images.length ? '(image output)' : '(no output)'),
+    text: text.join('\n') || (images.length ? '(image output)' : media.length ? '(media output)' : '(no output)'),
     ...(images.length ? { images } : {}),
+    ...(media.length ? { media } : {}),
     ...(isError ? { isError: true } : {}),
   }
 }
@@ -935,6 +1424,15 @@ export function toolOutputToMcpCallResult(
     const resolved = resolveEphemeralToolImage(image)
     if (resolved) content.push({ type: 'image', data: resolved.data, mimeType: resolved.mediaType })
   }
+  for (const media of toolOutputMedia(normalized)) {
+    if (media.kind === 'audio') {
+      const resolved = resolveEphemeralToolMedia(media)
+      if (resolved) content.push({ type: 'audio', data: resolved.data, mimeType: resolved.mediaType })
+      else content.push({ type: 'text', text: `[audio output unavailable: ${media.name ?? media.id}]` })
+    } else {
+      content.push({ type: 'text', text: toolMediaTextForModel(media) })
+    }
+  }
   return {
     content,
     ...(isError ? { isError: true } : {}),
@@ -961,6 +1459,9 @@ export function toolOutputToCursorResult(
     const resolved = resolveEphemeralToolImage(image)
     if (resolved) content.push({ type: 'image', data: resolved.data, mimeType: resolved.mediaType })
   }
+  for (const media of toolOutputMedia(normalized)) {
+    content.push({ type: 'text', text: toolMediaTextForModel(media) })
+  }
   const structured = typeof normalized === 'object' ? normalized.structuredContent : undefined
   return {
     content,
@@ -982,7 +1483,8 @@ export function toolOutputToCopilotResult(
 } {
   const normalized = modelOutputToChatToolOutput(output)
   const isError = options.isError ?? toolOutputIsError(normalized)
-  const text = toolOutputAsText(normalized)
+  const mediaNotes = toolOutputMedia(normalized).map((media) => toolMediaTextForModel(media))
+  const text = [toolOutputAsText(normalized), ...mediaNotes].filter(Boolean).join('\n')
   const binaryResultsForLlm = toolOutputImages(normalized)
     .map((image) => {
       const resolved = resolveEphemeralToolImage(image)
