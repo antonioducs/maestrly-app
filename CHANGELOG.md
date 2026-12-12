@@ -5,6 +5,35 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-12
+
+### Added
+
+- **Native audio and video vision in chat and bots**: adds end-to-end audio
+  (`wav`, `mp3`, `m4a`/`mp4`, `ogg`, `webm`, `flac`) and video (`mp4`, `mov`,
+  `webm`, `mkv`, `avi`) attachment support in desktop chat, `@file` mentions,
+  and Bot Fleet (`media-attachments`), along with the read-only `read_media`
+  tool for agents, subagents, and bots. Antigravity ACP (`1.5.27+`, with the
+  reference CLI updated to `1.5.29`) delivers audio, video, and PDF natively;
+  Codex delivers native audio on audio-capable models; and unsupported runtimes
+  or formats fall back automatically to the multimodal interpreter. Enforces
+  per-file and per-message media budgets with sidecar-only persistence so
+  existing conversations remain backward-compatible. See
+  [Google AI subscription (Antigravity)](docs/antigravity.md).
+
+### Fixed
+
+- **Managed Codex runtime updates during staggered npm releases**: falls back
+  to the platform dist-tag when `@openai/codex@latest` is published ahead of
+  platform-specific packages, keeps an already verified update candidate when a
+  refresh check fails, and matches native sub-agent tool names by identifier
+  boundaries so Codex `0.177.x` (`send_message_to_user_async`) passes
+  compatibility validation.
+- **Plugin Git repository error classification**: requires HTTP status context
+  when detecting `401` and `403` errors in Git output so missing repositories,
+  refs, or local paths containing `401` or `403` are classified as not found
+  rather than authentication required.
+
 ## [0.47.1] - 2026-12-11
 
 ### Fixed
