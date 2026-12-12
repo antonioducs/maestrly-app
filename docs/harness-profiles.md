@@ -266,6 +266,13 @@ The loop guard keeps one state per run: a turn, or a subagent, which guards the 
 again, so a parent and its children count apart. A call is its tool plus canonical arguments; no
 progress means the same result, text and error flag, again.
 
+For `browser_evaluate`, a script can return the same value while scrolling or navigating.
+After a successful evaluation, the guard also compares a private hash of the tab URL and
+document scroll coordinates with the previous observation for that call. A change resets the
+repeat count. If either observation is unavailable, the guard compares results alone. The
+position read has a 250 ms deadline. Neither the observation nor its hash is added to the tool
+output or diagnostics. Scrolling inside an element alone does not change the document position.
+
 | Situation | Note on the result | Refused | Stop |
 |---|---|---|---|
 | Identical call, identical result | 3rd | 5th | Retrying a refused call, or 3 refusals in the turn |
