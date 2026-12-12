@@ -3,6 +3,7 @@
 import {
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -266,11 +267,15 @@ function renderValue(
 
 function focusEditorAtEnd(el: HTMLDivElement): void {
   const document = el.ownerDocument
+  // A delayed focus request may land after the user has already placed the caret.
+  if (document.activeElement === el || !el.isContentEditable) return
   try {
     el.focus({ preventScroll: true })
   } catch {
     el.focus()
   }
+  // A hidden editor cannot take focus. Leave the visible conversation's selection alone.
+  if (document.activeElement !== el) return
   const range = document.createRange()
   range.selectNodeContents(el)
   range.collapse(false)
@@ -306,6 +311,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
   const lastValueRef = useRef<string>('')
   const lastAgentsRef = useRef<string>('')
   const lastPeersRef = useRef<string | null>(null)
+  const [focused, setFocused] = useState(false)
   const composingRef = useRef(false) // IME composition is active.
   const peerMenuRef = useRef<HTMLDivElement>(null)
 
@@ -374,12 +380,16 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     () => (Array.isArray(structuredAgentMentions) ? structuredAgentMentions : []),
     [structuredAgentMentions]
   )
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = editorRef.current
     if (!el) return
     const document = el.ownerDocument
-    if (value === lastValueRef.current && agentsKey === lastAgentsRef.current && peersKey === lastPeersRef.current)
-      return
+    if (value === lastValueRef.current) {
+      if (agentsKey === lastAgentsRef.current && peersKey === lastPeersRef.current) return
+      // Suggestions use the live catalogs. Rebuild existing chips on blur so a refresh
+      // cannot replace the selection, the autocomplete target or an IME composition.
+      if (focused || document.activeElement === el) return
+    }
     renderValue(t, el, value, agents, structuredMentions, peers)
     lastValueRef.current = value
     lastAgentsRef.current = agentsKey
@@ -397,7 +407,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       sel?.removeAllRanges()
       sel?.addRange(range)
     }
-  }, [value, t, agents, agentsKey, structuredMentions, onMentionsChange, peers, peersKey])
+  }, [value, t, agents, agentsKey, structuredMentions, onMentionsChange, peers, peersKey, focused])
 
   const emitChange = () => {
     if (composingRef.current) return
@@ -847,15 +857,20 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         ref={editorRef}
         role="textbox"
         aria-multiline="true"
+        aria-disabled={disabled}
+        // Keep focus through a temporary lock without adding a disabled editor to the tab order.
+        tabIndex={disabled ? -1 : 0}
         contentEditable={!disabled}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         suppressContentEditableWarning
         data-placeholder={placeholder}
         onInput={() => {
           emitChange()
           detectMention()
         }}
-        onKeyUp={detectMention}
-        onClick={onEditorClick}
+        onKeyUp={disabled ? undefined : detectMention}
+        onClick={disabled ? undefined : onEditorClick}
         onMouseDown={(e) => {
           if ((e.target as HTMLElement).closest('[data-mention], [data-agent-mention], [data-peer-mention]'))
             e.preventDefault()
@@ -869,6 +884,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           detectMention()
         }}
         onPaste={(e) => {
+          if (disabled) return
           const files = Array.from(e.clipboardData?.files ?? [])
           if (files.length && onAddFiles) {
             e.preventDefault()
@@ -880,7 +896,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           emitChange()
           detectMention()
         }}
-        onKeyDown={handleKeyDown}
+        onKeyDown={disabled ? undefined : handleKeyDown}
         className={cn(
           'min-h-[3rem] w-full whitespace-pre-wrap break-words px-1 py-0.5 text-[15px] leading-relaxed text-foreground outline-none',
           disabled && 'opacity-60',
