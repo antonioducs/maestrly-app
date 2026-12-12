@@ -176,12 +176,14 @@ export interface GitSourceOptions {
   spawnGit?: SpawnGit
 }
 
+const AUTH_REQUIRED_STDERR =
+  /authentication failed|terminal prompts disabled|could not read username|returned error:\s*40[13]\b|\b(?:http(?:\/\d(?:\.\d)?)?|status(?:\s+code)?|error):?\s*40[13]\b|\b401\s+unauthorized\b|\b403\s+forbidden\b/
+
 function classify(stderr: string): PluginSourceErrorCode {
   const text = stderr.toLowerCase()
   if (/could not resolve host|failed to connect|network is unreachable|connection (timed out|refused|reset)/.test(text))
     return 'network'
-  if (/authentication failed|terminal prompts disabled|could not read username|403|401/.test(text))
-    return 'auth-required'
+  if (AUTH_REQUIRED_STDERR.test(text)) return 'auth-required'
   if (/not found|does not appear to be a git repository|couldn't find remote ref|no such file/.test(text))
     return 'not-found'
   return 'invalid-repository'
