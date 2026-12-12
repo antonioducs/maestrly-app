@@ -9,9 +9,12 @@ const STABLE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 const SHA512_INTEGRITY = /^sha512-([A-Za-z0-9+/]{86}==)$/
 
 export class RuntimeReleaseDiscoveryError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  readonly status?: number
+
+  constructor(message: string, options?: ErrorOptions & { readonly status?: number }) {
     super(message, options)
     this.name = 'RuntimeReleaseDiscoveryError'
+    if (options?.status !== undefined) this.status = options.status
   }
 }
 
@@ -97,7 +100,9 @@ export async function fetchRegistryJson(
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
-      throw new RuntimeReleaseDiscoveryError(`Release metadata request failed (${response.status}): ${current}`)
+      throw new RuntimeReleaseDiscoveryError(`Release metadata request failed (${response.status}): ${current}`, {
+        status: response.status,
+      })
     }
     const body = await readLimitedBody(response, maxBytes, current)
     try {
