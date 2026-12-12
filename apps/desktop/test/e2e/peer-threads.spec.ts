@@ -620,3 +620,52 @@ test('conversations with other bots: a thread works beside the bot conversation 
     await expect.poll(() => cancels).toEqual(['?conversation=t-asked'])
   })
 })
+
+test('a live peer update keeps the editing position in a multiline bot draft', async () => {
+  await withThreads(async ({ page, emit, bot, sent }) => {
+    const editor = page.locator('.chat-input:visible')
+    await editor.click()
+    await page.keyboard.type('first')
+    await page.keyboard.press('Shift+Enter')
+    await page.keyboard.type('second')
+    await page.keyboard.press('Shift+Enter')
+    await page.keyboard.type('third line')
+    await page.keyboard.press('ArrowUp')
+    emit({
+      type: 'bot.updated',
+      at: new Date().toISOString(),
+      bot: { ...bot(), id: 'nina', name: 'Renamed peer', talksTo: ['atlas'] },
+    })
+    await expect(page.getByText('Renamed peer', { exact: true }).first()).toBeVisible()
+    await expect(editor).toBeFocused()
+    await page.keyboard.type('!')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => sent.length).toBe(1)
+    expect(sent[0].text).toBe('first\nsecond!\nthird line')
+  })
+})
+
+test('a temporary bot lock preserves focus and selection without reclaiming focus from another control', async () => {
+  await withThreads(async ({ page, setBot }) => {
+    const editor = page.locator('.chat-input:visible')
+    await editor.click()
+    await page.keyboard.type('ac')
+    await page.keyboard.press('ArrowLeft')
+    setBot({ status: 'paused', paused: true })
+    await expect(editor).toHaveAttribute('contenteditable', 'false')
+    await page.keyboard.type('ignored')
+    setBot({ status: 'idle', paused: false })
+    await expect(editor).toHaveAttribute('contenteditable', 'true')
+    await expect(editor).toBeFocused()
+    await page.keyboard.type('b')
+    await expect(editor).toHaveText('abc')
+
+    setBot({ status: 'paused', paused: true })
+    await expect(editor).toHaveAttribute('contenteditable', 'false')
+    const bots = page.getByRole('tab', { name: /^Bots/ })
+    await bots.focus()
+    setBot({ status: 'idle', paused: false })
+    await expect(editor).toHaveAttribute('contenteditable', 'true')
+    await expect(bots).toBeFocused()
+  })
+})

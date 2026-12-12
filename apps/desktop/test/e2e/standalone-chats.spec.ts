@@ -146,7 +146,18 @@ test('standalone chats: first use, streaming, isolation, persistence and lifecyc
     expect(first.uiPrefs.chat).toMatchObject({ mode: 'ask', permMode: 'ask' })
     await expect(page.locator('.chat-input:visible')).toBeFocused()
     await call('chatSetSelection', first.id, { providerId: provider.id, modelId: 'standalone-fixture' })
-    await send('alpha-private-first-turn')
+    // A late agent catalog must leave the selection in the live draft alone.
+    const editor = page.locator('.chat-input:visible')
+    await editor.fill('alpha-first-turn')
+    await editor.evaluate((el) => el.ownerDocument.getSelection()?.collapse(el.firstChild, 6))
+    await page.evaluate(async (id) => {
+      window.dispatchEvent(new Event('maestrly:subagent-profiles-changed'))
+      await window.api.hostApi('local').chatSubagentProfilesCatalog(id)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    }, first.id)
+    await page.keyboard.type('private-')
+    await expect(editor).toHaveText('alpha-private-first-turn')
+    await page.keyboard.press('Enter')
     // Assert content reaches the UI before the provider finishes the response.
     await expect(page.getByText('Standalone streaming proof:', { exact: false })).toBeVisible()
     expect(held).toBeTruthy()
