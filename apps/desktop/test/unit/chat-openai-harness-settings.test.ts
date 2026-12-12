@@ -622,7 +622,7 @@ describe('OpenAI harness kill switch', () => {
     })
     await expect(
       handlers.get('chat:model-meta')?.(undefined as never, 'gpt-5.6-sol', 'builtin-codex-subscription')
-    ).resolves.toMatchObject({ contextWindow: 285_000, contextLimitEditable: true })
+    ).resolves.toMatchObject({ contextWindow: 285_000, contextLimit: 285_000, contextLimitEditable: true })
 
     await expect(
       handlers.get('chat:context-limit:set')?.(undefined as never, 'builtin-codex-subscription', 'gpt-5.6-sol', null)
@@ -630,6 +630,9 @@ describe('OpenAI harness kill switch', () => {
     await expect(
       handlers.get('chat:context-limit:get')?.(undefined as never, 'builtin-codex-subscription', 'gpt-5.6-sol')
     ).resolves.toMatchObject({ limit: null, providerWindow: 1_000_000, effective: 950_000 })
+    await expect(
+      handlers.get('chat:model-meta')?.(undefined as never, 'gpt-5.6-sol', 'builtin-codex-subscription')
+    ).resolves.not.toHaveProperty('contextLimit')
   })
 
   it('accepts limits for every subscription account', () => {

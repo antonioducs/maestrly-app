@@ -3216,6 +3216,7 @@ export async function effectiveModelMeta(
     const meta: ChatModelMeta = {
       ...canonicalFields,
       ...(effective != null ? { contextWindow: effective } : {}),
+      ...manualContextLimitMeta(resolvedContext.configurable ? limit : undefined, effective),
       ...(reasoningEfforts.length ? { reasoning: true, reasoningEfforts } : {}),
       // Without a runtime-published nominal maximum the existing popover must stay locked; models.dev is
       // informational only for Codex Subscription and cannot authorize a synthetic 1M request.
