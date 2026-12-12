@@ -1875,7 +1875,8 @@ export default {
   },
   maestro: {
     title: 'Maestro',
-    settingsDescription: 'Which agents the orchestrator can call, and the models each one runs.',
+    settingsDescription:
+      'Built-in strategies share the global pool and orchestrator. Save as a new strategy to make an independent copy.',
     openControls: 'Maestro controls',
     chip: 'Maestro · {{strategy}} · {{count}} agents',
     close: 'Close',
@@ -2045,7 +2046,10 @@ export default {
       invalidConfig: 'Invalid Maestro configuration.',
       orchestratorProfile: 'Could not update the orchestrator profile.',
       clearOverride: 'Could not clear the conversation override.',
-      emptyId: 'Every Pool resource needs an ID.',
+      resource: 'Agent {{position}} ({{agent}}) — {{message}}',
+      emptyId: 'Enter an ID with at least one letter (a–z) or digit.',
+      emptyName: 'Name is required.',
+      emptyDescription: 'Description is required.',
       duplicateId: 'Duplicate resource ID: {{id}}',
     },
     configurator: {

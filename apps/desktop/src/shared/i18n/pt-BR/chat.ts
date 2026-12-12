@@ -1893,7 +1893,8 @@ export default {
   },
   maestro: {
     title: 'Maestro',
-    settingsDescription: 'Quais agentes o orquestrador pode chamar e os modelos que cada um usa.',
+    settingsDescription:
+      'As estratégias predefinidas compartilham o pool e o orquestrador globais. Salve como nova estratégia para criar uma cópia independente.',
     openControls: 'Controles do Maestro',
     chip: 'Maestro · {{strategy}} · {{count}} agentes',
     close: 'Fechar',
@@ -2066,7 +2067,10 @@ export default {
       invalidConfig: 'Configuração do Maestro inválida.',
       orchestratorProfile: 'Não foi possível atualizar o perfil do orquestrador.',
       clearOverride: 'Não foi possível limpar o override da conversa.',
-      emptyId: 'Todo recurso do Pool precisa de um ID.',
+      resource: 'Agente {{position}} ({{agent}}) — {{message}}',
+      emptyId: 'Informe um ID com pelo menos uma letra (a–z) ou um número.',
+      emptyName: 'O nome é obrigatório.',
+      emptyDescription: 'A descrição é obrigatória.',
       duplicateId: 'ID de recurso duplicado: {{id}}',
     },
     configurator: {

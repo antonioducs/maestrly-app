@@ -41,6 +41,8 @@ export function placeFixedPanel(input: {
   container: ViewportBox
   width: number
   estimatedHeight: number
+  /** Scrollable panels can shrink to the space available on the roomier side. */
+  constrainHeight?: boolean
   align?: 'start' | 'end'
   gap?: number
   margin?: number
@@ -48,7 +50,11 @@ export function placeFixedPanel(input: {
   const { anchor, viewport, container, width, estimatedHeight } = input
   const gap = input.gap ?? 4
   const margin = input.margin ?? 8
-  const opensUp = anchor.bottom + estimatedHeight > viewport.height && anchor.top > estimatedHeight
+  const above = anchor.top - gap - margin
+  const below = viewport.height - anchor.bottom - gap - margin
+  const opensUp = input.constrainHeight
+    ? below < estimatedHeight && above > below
+    : anchor.bottom + estimatedHeight > viewport.height && anchor.top > estimatedHeight
   const preferred = input.align === 'end' ? anchor.right - width : anchor.left
   const left = Math.max(margin, Math.min(preferred, viewport.width - width - margin))
   return {
@@ -57,6 +63,7 @@ export function placeFixedPanel(input: {
       position: 'fixed',
       left: left - container.left,
       width,
+      ...(input.constrainHeight ? { maxHeight: Math.max(0, Math.min(estimatedHeight, opensUp ? above : below)) } : {}),
       ...(opensUp
         ? { top: undefined, bottom: container.bottom - (anchor.top - gap) }
         : { top: anchor.bottom + gap - container.top, bottom: undefined }),
@@ -67,7 +74,13 @@ export function placeFixedPanel(input: {
 /** Measure `anchor` and the containing block of `host` (the element that will contain the panel) and place it. */
 export function fixedPanelPlacement(
   host: Element,
-  options: { anchor?: Element; width: number; estimatedHeight: number; align?: 'start' | 'end' }
+  options: {
+    anchor?: Element
+    width: number
+    estimatedHeight: number
+    constrainHeight?: boolean
+    align?: 'start' | 'end'
+  }
 ): FixedPanelPlacement {
   const { left, top, right, bottom } = (options.anchor ?? host).getBoundingClientRect()
   const ownerWindow = host.ownerDocument.defaultView ?? window
@@ -77,6 +90,7 @@ export function fixedPanelPlacement(
     container: fixedContainingBlock(host),
     width: options.width,
     estimatedHeight: options.estimatedHeight,
+    constrainHeight: options.constrainHeight,
     align: options.align,
   })
 }

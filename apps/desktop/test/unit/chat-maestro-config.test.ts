@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { closeDb, freshDb } from '../helpers/db'
+import { closeDb, freshDb, restartDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 import { createDefaultMaestroConfig, isMaestroConfigV1 } from '../../src/shared/maestro'
 import { sanitizeMaestroDraftShape } from '../../src/shared/maestro-config-validation'
@@ -257,5 +257,37 @@ describe('Maestro config persistence and snapshots', () => {
         },
       ],
     })
+  })
+
+  it('keeps overrides isolated from other conversations and the global pool after restart', () => {
+    const workspace = makeWorkspace()
+    const create = () => makeConversation(workspace.id, { experience: 'maestro' }).id
+    const a = create()
+    const b = create()
+    const inherited = create()
+    const global = createDefaultMaestroConfig()
+    global.pool[0]!.label = 'Global'
+    const local = createDefaultMaestroConfig()
+    local.pool[0]!.label = 'Local'
+    expect(setGlobalMaestroConfig(global).ok).toBe(true)
+    expect(setConversationMaestroConfig(a, local).ok).toBe(true)
+    expect(setConversationMaestroConfig(b, local).ok).toBe(true)
+    const updated = structuredClone(local)
+    updated.pool[0]!.label = 'Updated'
+    updated.strategy = 'fast'
+    expect(setConversationMaestroConfig(a, updated).ok).toBe(true)
+    restartDb()
+
+    const checkOthers = () => {
+      expect(getConversationMaestroConfig(b)).toMatchObject({ source: 'conversation', config: local })
+      expect(getGlobalMaestroConfig().config).toEqual(global)
+      expect(getConversationMaestroConfig(inherited)).toEqual(getGlobalMaestroConfig())
+    }
+    expect(getConversationMaestroConfig(a).config).toEqual(updated)
+    checkOthers()
+    expect(setConversationMaestroConfig(a, null).ok).toBe(true)
+    restartDb()
+    expect(getConversationMaestroConfig(a)).toEqual(getGlobalMaestroConfig())
+    checkOthers()
   })
 })

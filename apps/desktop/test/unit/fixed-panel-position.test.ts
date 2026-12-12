@@ -48,6 +48,21 @@ describe('placeFixedPanel', () => {
     })
   })
 
+  it('limits a scrollable menu to the larger side of a short viewport, leaving room for the gap and margin', () => {
+    const options = {
+      viewport: { width: 800, height: 460 },
+      container: fullViewport,
+      width: 224,
+      estimatedHeight: 288,
+      constrainHeight: true,
+    }
+    const down = placeFixedPanel({ ...options, anchor: { left: 40, right: 120, top: 180, bottom: 200 } })
+    expect(down.style).toMatchObject({ top: 204, maxHeight: 248 })
+    const up = placeFixedPanel({ ...options, anchor: { left: 40, right: 120, top: 240, bottom: 260 } })
+    expect(up.opensUp).toBe(true)
+    expect(up.style.maxHeight).toBe(228)
+  })
+
   it('clamps inside the viewport and supports end alignment', () => {
     const nearRight = placeFixedPanel({
       anchor: { left: 1100, top: 100, right: 1180, bottom: 120 },

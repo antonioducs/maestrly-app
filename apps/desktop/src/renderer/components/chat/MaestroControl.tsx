@@ -1,6 +1,6 @@
 import { useChatOwnerWindow, useChatDocument } from '@/lib/chat-window-context'
 import { OptionSelect, SelectOption } from '@/components/ui/option-select'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
@@ -26,6 +26,7 @@ import type {
   MaestroToStandardResult,
   SubagentProfileCandidate,
 } from '../../../preload'
+import { normalizeSubagentProfileKey } from '../../../shared/subagent-profiles'
 import { cloneMaestroConfig } from '../../../shared/maestro'
 import { CHAT_SUBSCRIPTION_PROVIDER_KINDS, type ChatConfig } from '../../../shared/chat'
 import { notifyMaestroConfigChanged, subscribeMaestroConfigChanged } from '@/lib/maestro-config-events'
@@ -38,20 +39,31 @@ const STRATEGIES: MaestroStrategy[] = ['balanced', 'best-quality', 'fast', 'econ
 
 type HealthLevel = 'healthy' | 'warning' | 'checking'
 
-export function maestroConfigIdIssues(value: MaestroConfigV1, t: Translate): string[] {
-  const issues: string[] = []
+type ResourceField = 'id' | 'label' | 'description'
+export interface MaestroConfigIssue {
+  index: number
+  errors: Partial<Record<ResourceField, string>>
+  summary: string
+}
+
+export function maestroConfigIssues(value: MaestroConfigV1, t: Translate): MaestroConfigIssue[] {
+  const ids = value.pool.map((resource) => normalizeSubagentProfileKey(resource.id))
   const counts = new Map<string, number>()
-  for (const resource of value.pool) {
-    const id = resource.id.trim()
-    if (!id) {
-      if (!issues.includes(t('maestro.errors.emptyId'))) issues.push(t('maestro.errors.emptyId'))
-      continue
+  for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1)
+  const issues: MaestroConfigIssue[] = []
+  value.pool.forEach((resource, index) => {
+    const errors: MaestroConfigIssue['errors'] = {}
+    const id = ids[index]
+    if (!id) errors.id = t('maestro.errors.emptyId')
+    else if (counts.get(id)! > 1) errors.id = t('maestro.errors.duplicateId', { id })
+    if (!resource.label.trim()) errors.label = t('maestro.errors.emptyName')
+    if (!resource.description.trim()) errors.description = t('maestro.errors.emptyDescription')
+    const message = Object.values(errors).join(' ')
+    if (message) {
+      const agent = resource.label.trim() || resource.id.trim() || t('maestro.newResourceLabel')
+      issues.push({ index, errors, summary: t('maestro.errors.resource', { position: index + 1, agent, message }) })
     }
-    counts.set(id, (counts.get(id) ?? 0) + 1)
-  }
-  for (const [id, count] of counts) {
-    if (count > 1) issues.push(t('maestro.errors.duplicateId', { id }))
-  }
+  })
   return issues
 }
 
@@ -221,6 +233,7 @@ function PoolRow({
 
 export function ResourceDetail({
   resource,
+  errors,
   config,
   catalogRevision,
   readOnly = false,
@@ -228,6 +241,7 @@ export function ResourceDetail({
   onChange,
 }: {
   resource: MaestroResourceV1
+  errors?: MaestroConfigIssue['errors']
   config: ChatConfig
   catalogRevision: number
   readOnly?: boolean
@@ -250,37 +264,40 @@ export function ResourceDetail({
     ;[candidates[index], candidates[target]] = [candidates[target]!, candidates[index]!]
     onChange({ ...resource, candidates })
   }
+  const prefix = useId()
+  const requiredField = (field: ResourceField, label: string) => {
+    const error = errors?.[field]
+    const inputId = `${prefix}-${field}`
+    return (
+      <div className="min-w-0 text-sm text-muted-foreground">
+        <label htmlFor={inputId}>
+          {label} <span aria-hidden="true">*</span>
+        </label>
+        <input
+          id={inputId}
+          required
+          aria-invalid={!!error}
+          aria-describedby={error ? `${inputId}-error` : undefined}
+          value={resource[field]}
+          disabled={readOnly}
+          onChange={(event) => onChange({ ...resource, [field]: event.target.value })}
+          className="mt-1.5 h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm text-foreground aria-invalid:border-red-400"
+        />
+        {error && (
+          <p id={`${inputId}-error`} className="mt-1 text-xs text-red-300">
+            {error}
+          </p>
+        )}
+      </div>
+    )
+  }
   const fields = (
     <>
       <div className="grid grid-cols-2 gap-2">
-        <label className="text-sm text-muted-foreground">
-          {t('maestro.resourceName')}
-          <input
-            value={resource.label}
-            disabled={readOnly}
-            onChange={(event) => onChange({ ...resource, label: event.target.value })}
-            className="mt-1.5 h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm text-foreground"
-          />
-        </label>
-        <label className="text-sm text-muted-foreground">
-          {t('maestro.resourceId')}
-          <input
-            value={resource.id}
-            disabled={readOnly}
-            onChange={(event) => onChange({ ...resource, id: event.target.value })}
-            className="mt-1.5 h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm text-foreground"
-          />
-        </label>
+        {requiredField('label', t('maestro.resourceName'))}
+        {requiredField('id', t('maestro.resourceId'))}
       </div>
-      <label className="block text-sm text-muted-foreground">
-        {t('maestro.resourceDescription')}
-        <input
-          value={resource.description}
-          disabled={readOnly}
-          onChange={(event) => onChange({ ...resource, description: event.target.value })}
-          className="mt-1.5 h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm text-foreground"
-        />
-      </label>
+      {requiredField('description', t('maestro.resourceDescription'))}
       <label className="block text-sm text-muted-foreground">
         {t('maestro.resourceInstructions')}
         <textarea
@@ -433,6 +450,7 @@ export function ResourceDetail({
 /** Controlled, scope-neutral Maestro config editor shared by conversation UI and global Settings. */
 export function MaestroConfigEditor({
   value,
+  configIssues,
   onChange,
   config,
   catalogRevision,
@@ -443,6 +461,7 @@ export function MaestroConfigEditor({
   className,
 }: {
   value: MaestroConfigV1
+  configIssues: MaestroConfigIssue[]
   onChange: (value: MaestroConfigV1) => void
   config: ChatConfig
   catalogRevision: number
@@ -525,7 +544,8 @@ export function MaestroConfigEditor({
               </div>
             ) : (
               <ResourceDetail
-                key={`${editing.index}-${editing.resource.id}`}
+                key={editing.index}
+                errors={configIssues.find((issue) => issue.index === editing.index)?.errors}
                 resource={editing.resource}
                 config={config}
                 catalogRevision={catalogRevision}
@@ -709,8 +729,8 @@ export function MaestroControl({
     () => (draft && payload ? JSON.stringify(draft) !== JSON.stringify(payload.config) : false),
     [draft, payload]
   )
-  const idIssues = useMemo(() => {
-    return draft ? maestroConfigIdIssues(draft, t) : []
+  const configIssues = useMemo(() => {
+    return draft ? maestroConfigIssues(draft, t) : []
   }, [draft, t])
 
   const discard = () => {
@@ -878,6 +898,7 @@ export function MaestroControl({
             </div>
 
             <MaestroConfigEditor
+              configIssues={configIssues}
               value={draft}
               onChange={setDraft}
               config={config}
@@ -888,19 +909,19 @@ export function MaestroControl({
               className="min-h-0 flex-1"
             />
 
-            {(payload.diagnostics.length > 0 || idIssues.length > 0 || error) && (
-              <div className="space-y-1 border-t border-white/[0.08] px-4 py-2">
+            {(payload.diagnostics.length > 0 || configIssues.length > 0 || error) && (
+              <div className="max-h-28 space-y-1 overflow-y-auto border-t border-white/[0.08] px-4 py-2">
                 {payload.diagnostics.length > 0 && (
                   <p className="rounded border border-amber-500/20 bg-amber-500/[0.06] p-2 text-xs text-amber-200">
                     {payload.diagnostics.map((item) => item.message).join(' ')}
                   </p>
                 )}
-                {idIssues.map((issue) => (
+                {configIssues.map((issue) => (
                   <p
-                    key={issue}
+                    key={issue.index}
                     className="rounded border border-red-500/20 bg-red-500/[0.08] p-2 text-xs text-red-300"
                   >
-                    {issue}
+                    {issue.summary}
                   </p>
                 ))}
                 {error && (
@@ -954,7 +975,7 @@ export function MaestroControl({
               <span className="flex-1" />
               <button
                 type="button"
-                disabled={busy || idIssues.length > 0}
+                disabled={busy || configIssues.length > 0}
                 onClick={() => void save('global')}
                 className="rounded-md border border-white/[0.1] px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground disabled:opacity-40"
               >
@@ -962,7 +983,7 @@ export function MaestroControl({
               </button>
               <button
                 type="button"
-                disabled={busy || idIssues.length > 0}
+                disabled={busy || configIssues.length > 0}
                 onClick={() => void save('conversation')}
                 className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
               >
