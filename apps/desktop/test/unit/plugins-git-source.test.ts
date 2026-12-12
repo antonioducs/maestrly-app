@@ -162,6 +162,34 @@ describe('plugin Git source', () => {
     ).rejects.toMatchObject({ code: 'timeout' })
   })
 
+  it('classifies HTTP 401/403 auth errors without matching 401/403 inside paths or repo URLs', async () => {
+    const fetchWithStderr = (stderr: string) =>
+      new PluginGitSource({
+        allowFileRoot: null,
+        spawnGit: async (args) => {
+          if (args.includes('fetch')) return { code: 128, stdout: Buffer.alloc(0), stderr }
+          return { code: 0, stdout: Buffer.alloc(0), stderr: '' }
+        },
+      }).fetch(work(), { url: 'https://example.com/org/repo-403.git', ref: null, sha: null })
+
+    for (const stderr of [
+      "fatal: '/tmp/f35add87bcf24017/missing' does not appear to be a git repository",
+      "fatal: repository 'https://example.com/org/repo-403.git/' not found",
+      "fatal: couldn't find remote ref refs/tags/v401",
+    ]) {
+      await expect(fetchWithStderr(stderr)).rejects.toMatchObject({ code: 'not-found' })
+    }
+
+    for (const stderr of [
+      "fatal: unable to access 'https://example.com/org/private.git/': The requested URL returned error: 403",
+      'error: RPC failed; HTTP 401 curl 22 The requested URL returned error: 401',
+      'remote: 403 Forbidden',
+      "fatal: Authentication failed for 'https://example.com/org/private.git/'",
+    ]) {
+      await expect(fetchWithStderr(stderr)).rejects.toMatchObject({ code: 'auth-required' })
+    }
+  })
+
   it('escapes glob characters in sparse patterns', () => {
     expect(sparsePattern('plugins/a*b', '/')).toBe('/plugins/a\\*b/')
     expect(sparsePattern('!x/#y')).toBe('/\\!x/\\#y')
