@@ -5,6 +5,16 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.48.2] - 2026-12-12
+
+### Fixed
+
+- **Browser evaluation loop guard progress detection**: tracks tab URL and
+  document scroll coordinates after `browser_evaluate` calls so scrolling or
+  navigating between identical return values resets the repeat counter instead
+  of triggering a false loop refusal. See
+  [Harness profiles](docs/harness-profiles.md).
+
 ## [0.48.1] - 2026-12-12
 
 ### Fixed
