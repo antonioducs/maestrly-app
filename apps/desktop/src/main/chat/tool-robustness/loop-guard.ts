@@ -1,6 +1,6 @@
 /**
  * Stops a model that keeps making the same tool call without progress. A call is identified by its tool and its
- * canonical arguments; "no progress" means the same call returned the same result (or failed the same way) again.
+ * canonical arguments. Identical results count as repeats unless we observe the browser making progress.
  * The guard first adds a note to the result, then refuses to run the call, then stops the turn: in the AI SDK loops
  * the runner ends the turn at the step boundary, and in the native runtimes every later tool call of the turn is
  * refused with the instruction to stop.
@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import { modelOutputToChatToolOutput, toolOutputIsError } from '../tool-output'
 import { isHostToolReadOnly, PARALLEL_SAFE_HOST_TOOL_NAMES } from '../tool-policy'
 import type { ToolOutput } from '../../../shared/chat'
+import { browserProgress, type BrowserProgress } from './browser-progress'
 import { isRecord } from './json-schema-utils'
 
 export interface ToolLoopGuardConfig {
@@ -69,6 +70,7 @@ export interface ToolLoopGuardEvent {
 
 interface SignatureState {
   resultHash: string | null
+  progressHash?: string
   repeats: number
   failureHash: string | null
   failures: number
@@ -180,7 +182,7 @@ export class ToolLoopGuard {
   record(
     name: string,
     input: unknown,
-    outcome: { resultHash: string; isError: boolean; readOnly: boolean }
+    outcome: { resultHash: string; isError: boolean; readOnly: boolean; progressHash?: string }
   ): string | null {
     const signature = this.signature(name, input)
     const state = this.state(signature)
@@ -188,10 +190,17 @@ export class ToolLoopGuard {
       state.failures = state.failureHash === outcome.resultHash ? state.failures + 1 : 1
       state.failureHash = outcome.resultHash
       state.resultHash = null
+      state.progressHash = undefined
       state.repeats = 0
     } else {
-      state.repeats = state.resultHash === outcome.resultHash ? state.repeats + 1 : 1
+      // Missing samples must not turn intermittent metadata failures into apparent progress.
+      const moved =
+        state.progressHash !== undefined &&
+        outcome.progressHash !== undefined &&
+        state.progressHash !== outcome.progressHash
+      state.repeats = state.resultHash === outcome.resultHash && !moved ? state.repeats + 1 : 1
       state.resultHash = outcome.resultHash
+      state.progressHash = outcome.progressHash
       state.failureHash = null
       state.failures = 0
       // A change to the world makes earlier identical results stale; the same mutation keeps counting.
@@ -278,9 +287,12 @@ export function guardToolExecute(name: string, execute: Execute, guard: ToolLoop
     const decision = guard.check(name, input)
     if (!decision.run) throw new ToolLoopGuardRefusal(decision.message)
     const innerOptions = options && typeof options === 'object' ? { ...options, [COUNTED_BY_GUARD]: true } : options
+    const progress: BrowserProgress | undefined = name === 'browser_evaluate' ? {} : undefined
     let output: unknown
     try {
-      output = await execute(input, innerOptions)
+      output = progress
+        ? await browserProgress.run(progress, execute, input, innerOptions)
+        : await execute(input, innerOptions)
     } catch (error) {
       const errorName = (error as { name?: unknown } | null)?.name
       if (isAbort(error, options) || (typeof errorName === 'string' && PERMISSION_ERROR_NAMES.has(errorName))) {
@@ -295,6 +307,7 @@ export function guardToolExecute(name: string, execute: Execute, guard: ToolLoop
     const normalized = modelOutputToChatToolOutput(output)
     const note = guard.record(name, input, {
       resultHash: hash(normalized),
+      progressHash: progress?.hash,
       isError: toolOutputIsError(normalized),
       readOnly,
     })

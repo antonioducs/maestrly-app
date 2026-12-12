@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { guardToolExecute, ToolLoopGuard } from '../../src/main/chat/tool-robustness/loop-guard'
+import { tFor } from '../../src/shared/i18n'
 
 const h = vi.hoisted(() => ({
+  evaluate: vi.fn(async () => ({ type: 'undefined', value: 'undefined' })),
+  scrollPosition: vi.fn(async () => ({ x: 0, y: 0, maxX: 0, maxY: 0 })),
   navigate: vi.fn(async (_page: unknown, url: string) => ({ url })),
   screenshot: vi.fn(
     async (
@@ -29,10 +36,11 @@ vi.mock('../../src/main/drawer-manager', () => ({
   touchActiveBrowserActivity: vi.fn(),
 }))
 vi.mock('../../src/main/browser-control', () => ({
+  evaluate: h.evaluate,
   navigate: h.navigate,
   screenshot: h.screenshot,
   mousePosition: vi.fn(() => ({ x: 0, y: 0 })),
-  scrollPosition: vi.fn(async () => ({ x: 0, y: 0, maxX: 0, maxY: 0 })),
+  scrollPosition: h.scrollPosition,
 }))
 
 import { nativeImage } from 'electron'
@@ -62,11 +70,15 @@ function fakeChromium() {
   const tabs: FakeTab[] = []
   const active = new Map<string, string>()
   let seq = 0
-  const pages = new Map<string, { targetId: string; captureScreenshot: () => Promise<Buffer> }>()
+  const pages = new Map<string, { targetId: string; getURL: () => string; captureScreenshot: () => Promise<Buffer> }>()
   const pageOf = (id: string) => {
     let page = pages.get(id)
     if (!page) {
-      page = { targetId: id, captureScreenshot: vi.fn(async () => Buffer.from('png')) }
+      page = {
+        targetId: id,
+        getURL: () => tabs.find((tab) => tab.id === id)!.url,
+        captureScreenshot: vi.fn(async () => Buffer.from('png')),
+      }
       pages.set(id, page)
     }
     return page
@@ -147,6 +159,104 @@ describe('browser tools on a bot’s own Chromium', () => {
   afterEach(() => {
     setBrowserBackendResolver(null)
     vi.clearAllMocks()
+    h.scrollPosition.mockReset()
+  })
+
+  it('keeps the original evaluation result while the bot scrolls through the in-memory MCP server', async () => {
+    const server = new McpServer({ name: 'app-tools', version: '1.0.0' })
+    registerBrowserTools({ server, convId: 'bot-conv', locale: 'en', t: tFor('en', 'mcp') })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'browser-test', version: '1.0.0' })
+    await fake.mock.createTab('bot-conv', 'https://page.test/private')
+    h.scrollPosition.mockImplementation(async () => ({
+      x: 0,
+      y: Math.min(h.evaluate.mock.calls.length * 500, 3000),
+      maxX: 0,
+      maxY: 3000,
+    }))
+    const events = vi.fn()
+    const guard = new ToolLoopGuard(undefined, events)
+    const name = 'browser_evaluate'
+    const input = { expression: 'window.scrollBy(0, 500)' }
+    const execute = async () => {
+      const result = await client.callTool({ name, arguments: input })
+      expect(result.content).toEqual([{ type: 'text', text: 'undefined' }])
+      return (result.content as Array<{ text: string }>)[0].text
+    }
+    const run = guardToolExecute(name, execute, guard, undefined)
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      for (let i = 0; i < 6; i++) {
+        expect(await run(input, {})).toBe('undefined')
+      }
+      expect(events).not.toHaveBeenCalled()
+      expect(h.evaluate).toHaveBeenCalledTimes(6)
+      expect(h.scrollPosition).toHaveBeenCalledWith(fake.pages.get('T1'), {
+        signal: expect.any(AbortSignal),
+        timeoutMs: 250,
+      })
+
+      // The sixth call reached the bottom. Only unchanged positions count from here.
+      expect(await run(input, {})).toBe('undefined')
+      expect(await run(input, {})).toContain('3rd call')
+      expect(await run(input, {})).toContain('4th call')
+      await expect(run(input, {})).rejects.toThrow('did not run this call')
+      await expect(run(input, {})).rejects.toThrow('stopped this turn')
+      expect(h.evaluate).toHaveBeenCalledTimes(9)
+      expect(JSON.stringify(events.mock.calls)).not.toContain('page.test')
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+
+  it('detects URL changes at the same position and skips metadata outside a guarded evaluation', async () => {
+    const { handlers } = register('bot-conv')
+    await fake.mock.createTab('bot-conv', 'https://page.test/')
+    const input = { expression: 'nextPage()' }
+    const execute = async () => (await handlers.browser_evaluate(input)).content[0].text
+    expect(await execute()).toBe('undefined')
+    expect(h.scrollPosition).not.toHaveBeenCalled()
+    const run = guardToolExecute('browser_evaluate', execute, new ToolLoopGuard(), undefined)
+    for (let index = 0; index < 6; index++) {
+      fake.tabs[0].url = `https://page.test/${index}`
+      expect(await run(input, {})).toBe('undefined')
+    }
+  })
+
+  it('falls back to result comparisons across missing or invalid observations', async () => {
+    const { handlers } = register('bot-conv')
+    await fake.mock.createTab('bot-conv', 'https://page.test/')
+    const input = { expression: 'window.scrollBy(0, 500)' }
+    const execute = async () => (await handlers.browser_evaluate(input)).content[0].text
+    const run = guardToolExecute('browser_evaluate', execute, new ToolLoopGuard(), undefined)
+    expect(await run(input, {})).toBe('undefined')
+    h.scrollPosition.mockRejectedValueOnce(new Error('timeout'))
+    expect(await run(input, {})).toBe('undefined')
+    h.scrollPosition.mockResolvedValueOnce({ x: 0, y: 500, maxX: 0, maxY: 500 })
+    expect(await run(input, {})).toContain('3rd call')
+    h.scrollPosition.mockResolvedValueOnce({ x: NaN, y: 500, maxX: 0, maxY: 500 })
+    expect(await run(input, {})).toContain('4th call')
+    await expect(run(input, {})).rejects.toThrow('did not run this call')
+    expect(h.evaluate).toHaveBeenCalledTimes(4)
+  })
+
+  it('propagates cancellation during observation without repeating the script', async () => {
+    const { handlers } = register('bot-conv')
+    await fake.mock.createTab('bot-conv', 'https://page.test/')
+    const input = { expression: 'nextPage()' }
+    const controller = new AbortController()
+    const { signal } = controller
+    h.scrollPosition.mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error('interrupted')
+    })
+    const execute = async () => (await handlers.browser_evaluate(input, { signal })).content[0].text
+    const run = guardToolExecute('browser_evaluate', execute, new ToolLoopGuard(), undefined)
+    await expect(run(input, { abortSignal: signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(h.scrollPosition).toHaveBeenCalledWith(fake.pages.get('T1'), { signal, timeoutMs: 250 })
+    expect(h.evaluate).toHaveBeenCalledTimes(1)
   })
 
   it('drives the conversation’s active tab and describes the bot’s browser', async () => {

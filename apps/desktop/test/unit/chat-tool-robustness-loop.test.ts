@@ -2,12 +2,14 @@ import { tool, type ToolSet } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
+  guardToolExecute,
   guardToolSet,
   MAX_INVALID_TOOL_STEPS,
   ToolLoopGuard,
   ToolLoopGuardRefusal,
   trailingInvalidToolSteps,
 } from '../../src/main/chat/tool-robustness/loop-guard'
+import { browserProgress } from '../../src/main/chat/tool-robustness/browser-progress'
 import { createRepetitionWatch, detectRepetition } from '../../src/main/chat/tool-robustness/repetition-watch'
 import { adaptToolSetForModel } from '../../src/main/chat/tool-capabilities'
 
@@ -51,6 +53,46 @@ function caller(tools: ToolSet) {
 }
 
 describe('ToolLoopGuard', () => {
+  it('isolates concurrent browser evaluations across runs and nested guards', async () => {
+    const input = { expression: 'nextPage()' }
+    const parent = new ToolLoopGuard()
+    const execute = async (_input: unknown, options: unknown) => {
+      const progress = browserProgress.getStore()!
+      progress.hash = (options as { observation: string }).observation
+      await Promise.resolve()
+      expect(browserProgress.getStore()).toBe(progress)
+      return 'undefined'
+    }
+    const parentRun = guardToolExecute('browser_evaluate', execute, parent, undefined)
+    const moving = guardToolExecute('browser_evaluate', parentRun, new ToolLoopGuard(), undefined)
+    const stationary = guardToolExecute('browser_evaluate', parentRun, new ToolLoopGuard(), undefined)
+    for (let i = 1; i <= 4; i++) {
+      const [advanced, still] = await Promise.all([
+        moving(input, { observation: String(i) }),
+        stationary(input, { observation: 'same' }),
+      ])
+      expect(advanced).toBe('undefined')
+      if (i < 3) expect(still).toBe('undefined')
+      else expect(still).toContain('Maestrly:')
+    }
+    expect(browserProgress.getStore()).toBeUndefined()
+    expect(await parentRun(input, { observation: 'same' })).toBe('undefined')
+  })
+
+  it('still blocks identical browser failures even with different observations', async () => {
+    const execute = vi.fn(async () => {
+      browserProgress.getStore()!.hash = String(execute.mock.calls.length)
+      throw new Error('evaluation failed')
+    })
+    const run = guardToolExecute('browser_evaluate', execute, new ToolLoopGuard(), undefined)
+    const input = { expression: 'nextPage()' }
+    await expect(run(input, {})).rejects.toThrow('evaluation failed')
+    await expect(run(input, {})).rejects.toThrow('failed the same way 2 times')
+    await expect(run(input, {})).rejects.toThrow('already failed 2 times')
+    await expect(run(input, {})).rejects.toThrow('stopped this turn')
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
   it('notes, then refuses, then stops identical calls that return the same result', async () => {
     const { tools, calls } = makeTools()
     const events = vi.fn()

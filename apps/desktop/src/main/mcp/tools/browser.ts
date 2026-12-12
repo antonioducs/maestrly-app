@@ -1,9 +1,11 @@
 import { z } from 'zod'
 import * as bc from '../../browser-control'
+import { browserProgress, browserProgressHash } from '../../chat/tool-robustness/browser-progress'
 import { browserBackendFor, type BrowserBackendLease } from './browser-backend'
 import type { McpToolContext } from './context'
 
 const SCREENSHOT_METADATA_TIMEOUT_MS = 1_000
+const EVALUATE_PROGRESS_TIMEOUT_MS = 250
 
 function shortBrowserError(error: unknown): string {
   return String((error as Error)?.message ?? error)
@@ -347,6 +349,16 @@ export function registerBrowserTools(ctx: McpToolContext): void {
     async ({ expression }, extra) => {
       return withBrowserActivity(extra, async (browser, control) => {
         const r = await bc.evaluate(browser, expression, control)
+        const progress = browserProgress.getStore()
+        if (progress) {
+          try {
+            const { x, y } = await bc.scrollPosition(browser, { ...control, timeoutMs: EVALUATE_PROGRESS_TIMEOUT_MS })
+            if (Number.isFinite(x) && Number.isFinite(y)) progress.hash = browserProgressHash(browser.getURL(), x, y)
+          } catch {
+            // The script already ran. A missing observation falls back to comparing its result alone.
+          }
+          control.signal?.throwIfAborted()
+        }
         return { content: [{ type: 'text', text: r.value }] }
       })
     }
