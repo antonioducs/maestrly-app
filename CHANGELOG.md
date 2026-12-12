@@ -5,6 +5,22 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-12
+
+### Fixed
+
+- **Chat composer focus and caret stability**: preserves editor focus, caret
+  position, active IME composition, and mention autocomplete state when agent or
+  peer catalogs refresh or when the composer is temporarily locked.
+- **Saved Codex context limit display**: includes saved manual context limits
+  in effective model metadata so the chat context meter reflects configured
+  Codex context windows.
+- **Maestro settings editing and picker layout**: keeps agent detail fields
+  mounted while editing resource IDs, validates required agent fields with
+  inline error messages, clarifies shared global pool behavior for built-in
+  strategies, and constrains model and reasoning picker height to the available
+  viewport space.
+
 ## [0.48.0] - 2026-12-12
 
 ### Added
