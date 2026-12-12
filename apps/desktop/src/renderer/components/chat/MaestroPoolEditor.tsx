@@ -13,7 +13,7 @@ import { ProviderGlyph } from './accounts/ProviderGlyph'
 import { apiProviderGlyph, subscriptionGlyph, type ProviderGlyphId } from './accounts/provider-glyphs'
 import { effortShortLabel } from './model-settings/model-selection'
 import { modelDisplayName } from './model-search'
-import { createMaestroResource, ResourceDetail, useCandidateHealth } from './MaestroControl'
+import { createMaestroResource, type MaestroConfigIssue, ResourceDetail, useCandidateHealth } from './MaestroControl'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
@@ -284,6 +284,7 @@ const resourceSubtitle = (resource: MaestroResourceV1, t: Translate) =>
  */
 export function MaestroPoolEditor({
   value,
+  configIssues,
   onChange,
   config,
   catalogRevision,
@@ -299,6 +300,7 @@ export function MaestroPoolEditor({
   className,
 }: {
   value: MaestroConfigV1
+  configIssues: MaestroConfigIssue[]
   onChange: (value: MaestroConfigV1) => void
   config: ChatConfig
   catalogRevision: number
@@ -541,7 +543,7 @@ export function MaestroPoolEditor({
               const open = expanded === index
               return (
                 <div
-                  key={`${resource.id}-${index}`}
+                  key={index}
                   className={cn(
                     'rounded-lg transition-colors',
                     open ? 'bg-white/[0.035] ring-1 ring-inset ring-border' : 'hover:bg-white/[0.03]'
@@ -584,7 +586,7 @@ export function MaestroPoolEditor({
                   {open && (
                     <div className="border-t border-border/70 px-3.5 pb-3 pt-3">
                       <ResourceDetail
-                        key={`${index}-${resource.id}`}
+                        errors={configIssues.find((issue) => issue.index === index)?.errors}
                         resource={resource}
                         config={config}
                         catalogRevision={catalogRevision}

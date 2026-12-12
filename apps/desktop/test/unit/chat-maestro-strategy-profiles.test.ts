@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { closeDb, freshDb } from '../helpers/db'
+import { closeDb, freshDb, restartDb } from '../helpers/db'
 import { createDefaultMaestroConfig, type MaestroOrchestratorProfileV1 } from '../../src/shared/maestro'
+import { getGlobalMaestroConfig, setGlobalMaestroConfig } from '../../src/main/chat/maestro-config'
 import {
   createMaestroStrategyProfile,
   deleteMaestroStrategyProfile,
@@ -104,5 +105,36 @@ describe('Maestro strategy profile catalog', () => {
     expect(deleteMaestroStrategyProfile(created.profile.id)).toBe(true)
     expect(listMaestroStrategyProfiles(orchestrator).lastUsedId).toBe('global')
     expect(snapshot.config.pool.length).toBeGreaterThan(0)
+  })
+
+  it('persists an update to one profile without changing its sibling or the global pool', () => {
+    const global = createDefaultMaestroConfig()
+    global.pool[0]!.label = 'Global'
+    expect(setGlobalMaestroConfig(global).ok).toBe(true)
+    const input = (name: string, modelId: string, reasoning: string) => {
+      const config = createDefaultMaestroConfig()
+      config.pool[0]!.label = name
+      config.pool[0]!.candidates = [{ providerId: orchestrator.providerId, modelId, effort: reasoning }]
+      return { name, config, orchestrator: { ...orchestrator, modelId, reasoning } }
+    }
+    const a = createMaestroStrategyProfile(input('Alpha', 'model-a', 'low'), orchestrator)
+    const b = createMaestroStrategyProfile(input('Beta', 'model-b', 'high'), orchestrator)
+    if (!a.ok || !b.ok) throw new Error('Could not create test profiles')
+    const next = input('Updated', 'model-c', 'medium')
+    next.config.strategy = 'fast'
+    const update = updateMaestroStrategyProfile(a.profile.id, next, orchestrator)
+    if (!update.ok) throw new Error(update.error)
+    restartDb()
+
+    expect(getGlobalMaestroConfig().config).toEqual(global)
+    expect(resolveMaestroStrategyProfile('global', orchestrator)).toMatchObject({ config: global, orchestrator })
+    expect(resolveMaestroStrategyProfile(a.profile.id, orchestrator)).toEqual({
+      ...a.profile,
+      ...next,
+      source: 'custom',
+      updatedAt: update.profile.updatedAt,
+    })
+    expect(resolveMaestroStrategyProfile(b.profile.id, orchestrator)).toEqual({ ...b.profile, source: 'custom' })
+    expect(listMaestroStrategyProfiles(orchestrator).items.filter((item) => item.source === 'custom')).toHaveLength(2)
   })
 })

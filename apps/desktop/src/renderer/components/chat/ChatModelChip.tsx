@@ -108,7 +108,8 @@ export const ChatModelChip = forwardRef<ChatModelChipHandle, Props>(function Cha
     setPanelStyle(
       fixedPanelPlacement(root, {
         width: Math.min(320, ownerWindow.innerWidth - 16),
-        estimatedHeight: Math.min(420, ownerWindow.innerHeight * 0.5),
+        estimatedHeight: ownerWindow.innerHeight * 0.5,
+        constrainHeight: true,
       }).style
     )
   }, [ownerWindow, avoidOverflow])
@@ -371,7 +372,7 @@ export const ChatModelChip = forwardRef<ChatModelChipHandle, Props>(function Cha
           style={avoidOverflow ? panelStyle : undefined}
           className={cn(
             'z-[80] max-h-[50vh] overflow-hidden rounded-lg border border-white/[0.1] bg-[#161618] shadow-2xl',
-            avoidOverflow ? 'fixed' : 'absolute bottom-full left-0 mb-1 w-80'
+            avoidOverflow ? 'fixed flex flex-col' : 'absolute bottom-full left-0 mb-1 w-80'
           )}
         >
           <div className="flex items-center gap-2 border-b border-white/[0.08] px-2.5 py-2">
@@ -407,7 +408,7 @@ export const ChatModelChip = forwardRef<ChatModelChipHandle, Props>(function Cha
               className="w-full bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
             />
           </div>
-          <div className="max-h-[40vh] overflow-auto py-1" aria-busy={choosingKey !== null}>
+          <div className="min-h-0 max-h-[40vh] overflow-auto py-1" aria-busy={choosingKey !== null}>
             {connectedProviders.length === 0 && !source?.bot && (
               <div className="px-3 py-3 text-center text-[12px] text-muted-foreground">
                 {t('modelChip.noProviders')}

@@ -37,7 +37,8 @@ export function ChatReasoningPicker({
     setPanelStyle(
       fixedPanelPlacement(root, {
         width: Math.min(224, ownerWindow.innerWidth - 16),
-        estimatedHeight: Math.min(288, ownerWindow.innerHeight * 0.5),
+        estimatedHeight: 288,
+        constrainHeight: true,
       }).style
     )
   }, [ownerWindow, avoidOverflow])

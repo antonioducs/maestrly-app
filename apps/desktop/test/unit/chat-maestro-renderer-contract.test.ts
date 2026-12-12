@@ -141,7 +141,15 @@ describe('Maestro renderer contract', () => {
     expect(view).toContain('panelHostId={maestroPanelHostId}')
     expect(control).toContain("t('maestro.confirmDiscard')")
     expect(control).toContain('triggerRef.current?.focus()')
-    expect(control).toContain('idIssues')
+    expect(control.match(/disabled=\{busy \|\| configIssues.length > 0\}/g)).toHaveLength(2)
+    expect(control).toContain('normalizeSubagentProfileKey(resource.id)')
+    expect(control).toContain('aria-describedby=')
+    expect(control).toContain('key={editing.index}')
+    expect(
+      view
+        .slice(view.indexOf('<MaestroControl'), view.indexOf('<ChatModePicker', view.indexOf('<MaestroControl')))
+        .match(/avoidOverflow/g)
+    ).toHaveLength(2)
   })
 
   it('uses the regular app typography instead of a dense 10px/11px modal scale', () => {

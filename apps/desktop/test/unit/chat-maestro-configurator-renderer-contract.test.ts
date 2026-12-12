@@ -93,7 +93,7 @@ describe('Maestro configurator renderer contract', () => {
     expect(settings).toContain('toggleUnit(MAESTRO_PROPOSAL_STRATEGY_UNIT, event.target.checked)')
     // Nothing else can change the draft while a proposal is under review.
     expect(settings).toContain('disabled={reviewing}')
-    expect(settings).toContain('disabled={busy || reviewing || !dirty || idIssues.length > 0}')
+    expect(settings).toContain('disabled={busy || reviewing || !dirty || configIssues.length > 0}')
     expect(pool).toContain('data-maestro-review-bar')
     expect(pool).toContain("t('maestro.poolEditor.review.includeLabel', { label })")
     expect(pool).toContain('disabled={selectedCount === 0}')
@@ -103,6 +103,9 @@ describe('Maestro configurator renderer contract', () => {
     const settings = source('src/renderer/components/chat/MaestroSettings.tsx')
     // Built-in strategies are the Global default with another strategy, so the editor never opens one.
     expect(settings).toContain("strategies.items.filter((item) => item.source !== 'builtin')")
+    expect(settings).toContain('!!orchestratorDraft && configIssues.length === 0')
+    expect(settings).toContain('!orchestratorDraft || configIssues.length > 0')
+    expect(settings).toContain('key={selectedProfileId}')
     expect(settings).toContain('role="radiogroup"')
     expect(settings).toContain('setDraft({ ...draft, strategy })')
     expect(settings).not.toContain('editInGlobal')

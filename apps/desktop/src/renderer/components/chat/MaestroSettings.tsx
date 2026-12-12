@@ -34,7 +34,7 @@ import {
 import { useHostApi } from '@/lib/hosts/host-context'
 import { notifyMaestroConfigChanged } from '@/lib/maestro-config-events'
 import { cn } from '@/lib/utils'
-import { createMaestroResource, maestroConfigIdIssues } from './MaestroControl'
+import { createMaestroResource, maestroConfigIssues } from './MaestroControl'
 import { MaestroPoolEditor } from './MaestroPoolEditor'
 import { MaestroConfigurator } from './MaestroConfigurator'
 import { ChatModelChip } from './ChatModelChip'
@@ -286,7 +286,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
   const [profileCatalog, setProfileCatalog] = useState<MaestroStrategyProfileCatalog | null>(null)
   const [selectedProfileId, setSelectedProfileId] = useState<string>(GLOBAL_MAESTRO_STRATEGY_PROFILE_ID)
   const [profileName, setProfileName] = useState('')
-  const [orchestratorDraft, setOrchestratorDraft] = useState<MaestroOrchestratorProfileV1 | null>(null)
+  const [customOrchestrator, setCustomOrchestrator] = useState<MaestroOrchestratorProfileV1 | null>(null)
   const [catalogRevision, setCatalogRevision] = useState(0)
 
   const [assistantOpen, setAssistantOpen] = useState(() => readStored(ASSISTANT_OPEN_KEY) === 'true')
@@ -320,9 +320,10 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
   }
 
   const loadProfile = (selected: MaestroStrategyProfileCatalogItem) => {
+    setSaved(false)
     setSelectedProfileId(selected.id)
     setDraft(cloneMaestroConfig(selected.config))
-    setOrchestratorDraft(selected.orchestrator ? { ...selected.orchestrator } : null)
+    setCustomOrchestrator(selected.source === 'custom' && selected.orchestrator ? { ...selected.orchestrator } : null)
     setProfileName(selected.source === 'custom' ? selected.name : '')
     setError(null)
   }
@@ -342,7 +343,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
     if (session && kept && hasUnsavedSessionWork(session, kept)) {
       setSelectedProfileId(kept.id)
       setDraft(cloneMaestroConfig(session.draft))
-      setOrchestratorDraft(session.orchestrator ? { ...session.orchestrator } : null)
+      setCustomOrchestrator(kept.source === 'custom' && session.orchestrator ? { ...session.orchestrator } : null)
       setProfileName(session.profileName)
     } else if (selected) {
       loadProfile(selected)
@@ -399,6 +400,8 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
     [profileCatalog?.items]
   )
   const selectedProfile = editableProfiles.find((item) => item.id === selectedProfileId) ?? null
+  // Global changes save immediately. Only a custom profile owns an editable orchestrator draft.
+  const orchestratorDraft = selectedProfile?.source === 'global' ? selectedProfile.orchestrator : customOrchestrator
   const savedHash = useMemo(() => (selectedProfile ? hashMaestroConfig(selectedProfile.config) : ''), [selectedProfile])
   const scopeLabel = selectedProfile ? maestroStrategyProfileLabel(selectedProfile, t) : ''
 
@@ -436,7 +439,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
       (JSON.stringify(orchestratorDraft) !== JSON.stringify(selectedProfile.orchestrator) ? 1 : 0)
     )
   }, [dirty, draft, orchestratorDraft, profileName, savedConfig, selectedProfile])
-  const idIssues = useMemo(() => (draft ? maestroConfigIdIssues(draft, t) : []), [draft, t])
+  const configIssues = useMemo(() => (draft ? maestroConfigIssues(draft, t) : []), [draft, t])
 
   const importAgents = async () => {
     if (!draft) return
@@ -454,7 +457,8 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
           specialties: [agent.category ?? 'general'],
         })
       )
-    setDraft({ ...draft, pool: [...draft.pool, ...imported] })
+    // A profile switch, discard or subsequent edit replaces the draft while the catalog loads.
+    setDraft((current) => (current === draft ? { ...draft, pool: [...draft.pool, ...imported] } : current))
   }
 
   const selectProfile = (id: string) => {
@@ -571,7 +575,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
       setSelectedProfileId(result.profile.id)
       setProfileName(result.profile.name)
       setDraft(cloneMaestroConfig(result.profile.config))
-      setOrchestratorDraft({ ...result.profile.orchestrator })
+      setCustomOrchestrator({ ...result.profile.orchestrator })
       markSaved()
       recordEvent({ kind: 'saved', target: 'new-custom', profileName: result.profile.name })
       return null
@@ -603,7 +607,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
       setProfileCatalog(result.catalog)
       setProfileName(result.profile.name)
       setDraft(cloneMaestroConfig(result.profile.config))
-      setOrchestratorDraft({ ...result.profile.orchestrator })
+      setCustomOrchestrator({ ...result.profile.orchestrator })
       markSaved()
       recordEvent({ kind: 'saved', target: 'custom', profileName: result.profile.name })
     } catch (reason) {
@@ -652,8 +656,8 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
   }
 
   const changeOrchestrator = (next: MaestroOrchestratorProfileV1) => {
-    setOrchestratorDraft(next)
-    if (selectedProfile?.source !== 'global') return
+    if (selectedProfile?.source !== 'global') return setCustomOrchestrator(next)
+    // A global save can finish while a custom profile is open. Update only the catalog.
     setProfileCatalog((current) =>
       current
         ? {
@@ -674,7 +678,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
   const proposedStrategy = review?.units.some((unit) => unit.key === MAESTRO_PROPOSAL_STRATEGY_UNIT)
     ? review.proposal.config.strategy
     : null
-  const canSaveAs = !busy && !reviewing && !!orchestratorDraft && idIssues.length === 0
+  const canSaveAs = !busy && !reviewing && !!orchestratorDraft && configIssues.length === 0
 
   return (
     <div className="flex flex-col gap-2.5">
@@ -824,6 +828,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
         )}
         <div className="ml-auto min-w-0">
           <OrchestratorProfileEditor
+            key={JSON.stringify([selectedProfileId, orchestratorDraft?.providerId, orchestratorDraft?.modelId])}
             value={orchestratorDraft}
             persistGlobal={selectedProfile?.source === 'global'}
             disabled={reviewing}
@@ -837,6 +842,8 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
         className="relative flex h-[min(760px,calc(100vh-230px))] min-h-[520px] overflow-hidden rounded-lg border border-border bg-white/[0.02]"
       >
         <MaestroPoolEditor
+          key={selectedProfileId}
+          configIssues={configIssues}
           value={draft}
           onChange={setDraft}
           config={config}
@@ -907,7 +914,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
         )}
       </div>
 
-      {(payload.diagnostics.length > 0 || idIssues.length > 0 || error) && (
+      {(payload.diagnostics.length > 0 || configIssues.length > 0 || error) && (
         <div className="space-y-1">
           {payload.diagnostics.map((diagnostic, index) => (
             <p
@@ -917,9 +924,12 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
               {diagnostic.message}
             </p>
           ))}
-          {idIssues.map((issue) => (
-            <p key={issue} className="rounded border border-red-500/20 bg-red-500/[0.08] p-2 text-xs text-red-300">
-              {issue}
+          {configIssues.map((issue) => (
+            <p
+              key={issue.index}
+              className="rounded border border-red-500/20 bg-red-500/[0.08] p-2 text-xs text-red-300"
+            >
+              {issue.summary}
             </p>
           ))}
           {error && (
@@ -961,7 +971,9 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
           {selectedProfile?.source === 'custom' ? (
             <button
               type="button"
-              disabled={busy || reviewing || !dirty || !profileName.trim() || !orchestratorDraft || idIssues.length > 0}
+              disabled={
+                busy || reviewing || !dirty || !profileName.trim() || !orchestratorDraft || configIssues.length > 0
+              }
               onClick={() => void updateProfile()}
               className="max-w-[20rem] truncate rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
             >
@@ -970,7 +982,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
           ) : (
             <button
               type="button"
-              disabled={busy || reviewing || !dirty || idIssues.length > 0}
+              disabled={busy || reviewing || !dirty || configIssues.length > 0}
               onClick={() => void saveGlobal()}
               className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
             >

@@ -2503,6 +2503,7 @@ export function ChatView({
                             <>
                               {(modelMeta?.reasoning || maestrlyUltraActive) && (
                                 <ChatReasoningPicker
+                                  avoidOverflow
                                   value={reasoning}
                                   onChange={applyReasoning}
                                   efforts={reasoningEfforts}
@@ -2513,6 +2514,7 @@ export function ChatView({
                                 <ChatFastModeToggle conversationId={conversationId} />
                               )}
                               <ChatModelChip
+                                avoidOverflow
                                 ref={modelChipRef}
                                 conversationId={conversationId}
                                 refreshToken={modelRefresh}
