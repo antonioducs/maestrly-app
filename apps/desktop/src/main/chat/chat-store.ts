@@ -384,12 +384,35 @@ function parsePeerOrigin(raw: unknown): ChatMessage['peer'] | undefined {
   const messageId = text('messageId', 200)
   const fromConversationId = text('fromConversationId', 300)
   const kind = value.kind
+  const batch =
+    kind === 'result' && Array.isArray(value.batch)
+      ? value.batch.slice(0, 20).flatMap((item) => {
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof item.messageId !== 'string' ||
+            typeof item.fromConversationId !== 'string' ||
+            typeof item.fromConversationName !== 'string' ||
+            typeof item.taskKey !== 'string'
+          )
+            return []
+          return [
+            {
+              messageId: item.messageId.slice(0, 200),
+              fromConversationId: item.fromConversationId.slice(0, 300),
+              fromConversationName: item.fromConversationName.slice(0, 200),
+              taskKey: item.taskKey.slice(0, 300),
+            },
+          ]
+        })
+      : []
   if (!messageId || !fromConversationId || (kind !== 'message' && kind !== 'report' && kind !== 'result'))
     return undefined
   return {
     messageId,
     fromConversationId,
     fromConversationName: text('fromConversationName', 200) ?? '',
+    ...(batch.length > 1 ? { batch } : {}),
     kind,
   }
 }

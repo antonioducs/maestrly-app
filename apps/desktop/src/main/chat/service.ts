@@ -28,7 +28,8 @@ import {
 import { clearLinkedTurnOrigin, recordLinkedTurnOrigin } from './conversation-link-authorization'
 import { assistantActionBudget } from '../assistant/action-budget'
 import type { ConversationDispatchSettings } from '../../shared/conversation-dispatch'
-import type { ConversationPeerMessageKind, ConversationTurnResultStatus } from '../../shared/conversation-link'
+import { admitMaestroReturns } from '../store/maestro-queue'
+import type { ConversationPeerMessageKind, ConversationTurnResultStatus, MaestroReturnOrigin } from '../../shared/conversation-link'
 import {
   assertBotTurnAdmission,
   botBlocksManualSend,
@@ -4066,6 +4067,7 @@ interface StartSendOpts {
    * linked (never human) turn. Framing for the model travels in hiddenParts.
    */
   peerMessage?: {
+    maestroReturns?: MaestroReturnOrigin[]
     messageId: string
     fromConversationId: string
     fromConversationName: string
@@ -5214,7 +5216,7 @@ async function startSendAttempt(
     }
     // Persist the user message BEFORE running (include it in the next turn's history).
     const userMessageId = operation.pendingMessage?.id ?? randomUUID()
-    upsertChatMessage({
+    const admittedMessage: StoredChatMessage = {
       id: userMessageId,
       conversationId,
       role: 'user',
@@ -5231,12 +5233,27 @@ async function startSendAttempt(
               fromConversationId: opts.peerMessage.fromConversationId,
               fromConversationName: opts.peerMessage.fromConversationName,
               kind: opts.peerMessage.kind,
+              ...(opts.peerMessage.maestroReturns && opts.peerMessage.maestroReturns.length > 1
+                ? { batch: opts.peerMessage.maestroReturns }
+                : {}),
             },
           }
         : {}),
       ...(turnMemory?.memoryContext ? { memoryContext: turnMemory.memoryContext } : {}),
       createdAt: Date.now(),
-    })
+    }
+    const returns = opts?.peerMessage?.maestroReturns
+    if (returns?.length) {
+      transaction(() => {
+        upsertChatMessage(admittedMessage)
+        admitMaestroReturns(
+          returns.map((item) => item.messageId),
+          userMessageId
+        )
+      })
+    } else {
+      upsertChatMessage(admittedMessage)
+    }
     turnMemory?.commit()
     // Sidecars now have an owner row — finally no longer touches them.
     messageDurable = true
@@ -5261,7 +5278,12 @@ async function startSendAttempt(
         token: run,
         conversationId,
         messageId: userMessageId,
-        peerConversationId: opts.peerMessage?.fromConversationId ?? opts.dispatchSeed!.sourceConversationId,
+        peerConversationId: admittedMessage.peer?.batch
+          ? null
+          : (opts.peerMessage?.fromConversationId ?? opts.dispatchSeed!.sourceConversationId),
+        ...(admittedMessage.peer?.batch
+          ? { peerConversationIds: admittedMessage.peer.batch.map((item) => item.fromConversationId) }
+          : {}),
         hop: opts.peerMessage?.hop ?? 1,
         reportBack: opts.peerMessage?.reportBack ?? opts.dispatchSeed?.reportBack ?? false,
         signal: controller.signal,
@@ -12049,6 +12071,8 @@ function conversationLinkFramingPart(text: string): MessagePart {
 }
 
 export interface ConversationPeerTurnInput {
+  maestroManifest?: string
+  maestroReturns?: MaestroReturnOrigin[]
   conversationId: string
   /** Journal id of the message being delivered. */
   messageId: string
@@ -12077,18 +12101,21 @@ export async function startConversationPeerTurn(
   const t = tFor(getLocale(), 'prompts')
   const params = { from: input.fromConversationName, fromId: input.fromConversationId }
   const framing =
-    input.kind === 'message'
-      ? t('conversationLink.message', {
-          ...params,
-          reply: t(input.reportBack ? 'conversationLink.replyAutomatic' : 'conversationLink.replyManual'),
-        })
-      : input.kind === 'report'
-        ? t('conversationLink.report', params)
-        : t('conversationLink.result', { ...params, status: input.resultStatus ?? 'success' })
+    input.maestroReturns && input.maestroReturns.length > 1
+      ? t('conversationLink.batch') + '\n' + input.maestroManifest
+      : input.kind === 'message'
+        ? t('conversationLink.message', {
+            ...params,
+            reply: t(input.reportBack ? 'conversationLink.replyAutomatic' : 'conversationLink.replyManual'),
+          })
+        : input.kind === 'report'
+          ? t('conversationLink.report', params)
+          : t('conversationLink.result', { ...params, status: input.resultStatus ?? 'success' })
   try {
     const result = await startSend(savedDeps, wc, input.conversationId, input.body, undefined, {
       hiddenParts: [conversationLinkFramingPart(framing)],
       peerMessage: {
+        maestroReturns: input.maestroReturns,
         messageId: input.messageId,
         fromConversationId: input.fromConversationId,
         fromConversationName: input.fromConversationName,

@@ -122,6 +122,9 @@ export function conversationLinkRuntimeFor(
     kind: provenance.kind,
     hop: provenance.hop,
     peerConversationId: provenance.kind === 'linked' ? provenance.peerConversationId : null,
+    ...(provenance.kind === 'linked' && provenance.peerConversationIds
+      ? { peerConversationIds: provenance.peerConversationIds }
+      : {}),
     reportBack: provenance.kind === 'linked' ? provenance.reportBack : false,
     isAssistant: isAssistantRoleConversation(conversationId),
     assertCurrent: () => assertConversationTurnProvenanceCurrent(provenance),

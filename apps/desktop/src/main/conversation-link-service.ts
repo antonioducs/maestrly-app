@@ -9,6 +9,11 @@
  * turn ends, and queued messages survive a restart. A target never runs two turns at once: one drain per target.
  */
 import { createHash, randomUUID } from 'node:crypto'
+import { selectMaestroResultBatch } from './chat/maestro-result-batch'
+import { notifyMaestroSwarmChanged } from './chat/maestro-swarm'
+import { findMaestroSwarmTaskByConversation } from './store/maestro-swarm'
+import * as queue from './store/maestro-queue'
+import type { MaestroQueueAction } from '../shared/maestro-swarm'
 import type { InternalTurnOutcome } from '../shared/chat'
 import type { Conversation } from '../shared/conversation'
 import {
@@ -33,7 +38,8 @@ import {
   type WaitConversationInput,
 } from '../shared/conversation-link'
 import type { SequencedChatMessage, StoredChatMessage } from './chat/chat-store'
-import { isConversationContextMessage } from './chat/chat-store'
+import { portableContextOutputReserveTokens } from './chat/portable-context'
+import { latestMeasuredContextSnapshot, isConversationContextMessage } from './chat/chat-store'
 import type { ConversationPeerTurnInput } from './chat/service'
 import { getConversationDispatchByDestination } from './conversation-dispatch-store'
 import {
@@ -59,6 +65,7 @@ export interface ConversationLinkCaller {
   hop: number
   /** Linked turns: the conversation whose message or dispatch started this turn. */
   peerConversationId: string | null
+  peerConversationIds?: string[]
   /** Linked turns: the sender asked for this turn's final answer. */
   reportBack: boolean
   /** The Maestrly assistant conversation: its sends go through the per-turn action budget instead. */
@@ -175,6 +182,7 @@ export function transcriptFromMessages(
 
 export function createConversationLinkService(deps: ConversationLinkServiceDeps) {
   const draining = new Map<string, Promise<void>>()
+  const wakeDrain = new Map<string, () => void>()
 
   function summarize(conversation: Conversation, relation: ConversationRelation | null): ConversationSummary {
     return {
@@ -226,10 +234,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
         const haystack = fold(`${summary.name} ${summary.workspaceName ?? ''}`)
         return words.every((word) => haystack.includes(word))
       })
-      .sort(
-        (a, b) =>
-          (a.relation ? 0 : 1) - (b.relation ? 0 : 1) || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
-      )
+      .sort((a, b) => (a.relation ? 0 : 1) - (b.relation ? 0 : 1) || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
       .slice(0, input.limit ?? CONVERSATION_LIST_DEFAULT_LIMIT)
   }
 
@@ -256,7 +261,10 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     return { entries: scan.entries, lastReply: scan.lastReply, hasMore: true }
   }
 
-  function read(caller: ConversationLinkCaller, input: ReadConversationInput): ConversationReadResult | ConversationLinkError {
+  function read(
+    caller: ConversationLinkCaller,
+    input: ReadConversationInput
+  ): ConversationReadResult | ConversationLinkError {
     const target = readable(caller, input.conversationId)
     if ('ok' in target) return target
     const { entries, lastReply, hasMore } = transcript(target.conversation.id, {
@@ -281,7 +289,10 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     if ('ok' in target) return target
     const id = target.conversation.id
     const deadline = deps.now() + (input.timeoutSeconds ?? CONVERSATION_WAIT_DEFAULT_SECONDS) * 1000
-    const busy = () => deps.isRunning(id) || hasQueuedPeerMessage(caller.conversationId, id)
+    const busy = () =>
+      deps.isRunning(id) ||
+      (hasQueuedPeerMessage(caller.conversationId, id) &&
+        ready(id).some((record) => record.fromConversationId === caller.conversationId))
     const result = () => read(caller, { conversationId: id }) as ConversationReadResult
     let stalledSlot = false
     while (busy()) {
@@ -336,8 +347,13 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
   }
 
   function replayed(record: ConversationPeerMessageRecord): ConversationSendResult {
+    if (record.phase === 'cancelled' || record.phase === 'dismissed')
+      return fail('delivery-failed', `This return was ${record.phase}. Do not resend it.`)
     if (record.phase === 'failed')
-      return fail('delivery-failed', `This message was already sent in this turn and could not be delivered: ${record.error ?? 'unknown error'}.`)
+      return fail(
+        'delivery-failed',
+        `This message was already sent in this turn and could not be delivered: ${record.error ?? 'unknown error'}.`
+      )
     return sent(record, record.phase === 'queued' ? 'queued' : 'delivered', { replayed: true })
   }
 
@@ -358,20 +374,92 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     }
   }
 
+  function swarmTask(record: ConversationPeerMessageRecord) {
+    return record.kind === 'message' || deps.getConversation(record.toConversationId)?.experience !== 'maestro'
+      ? null
+      : findMaestroSwarmTaskByConversation(record.fromConversationId, record.toConversationId)
+  }
+
+  function ready(to: string) {
+    const waiting = listQueuedPeerMessagesTo(to)
+    return waiting.length && queue.isMaestroQueuePaused(to) ? waiting.filter((r) => !swarmTask(r)) : waiting
+  }
+
+  function maestroInput(waiting: ConversationPeerMessageRecord[]) {
+    const first = waiting[0]!
+    const results = []
+    for (const record of waiting.slice(0, 20)) {
+      if (record !== first && (first.kind !== 'result' || record.kind !== 'result' || record.reportBack)) break
+      const task = swarmTask(record)
+      if (!task) break
+      const { messageId, fromConversationId, body, resultStatus, hop } = record
+      results.push({
+        messageId,
+        fromConversationId,
+        body,
+        resultStatus,
+        hop,
+        taskKey: task.key,
+        fromConversationName: deps.getConversation(fromConversationId)?.name ?? fromConversationId,
+      })
+    }
+    // The last provider measurement includes prior system/tool overhead. Leave room for the next answer.
+    const snapshot = results.length > 1 ? latestMeasuredContextSnapshot(first.toConversationId) : null
+    const window = snapshot?.modelContextWindow
+    const available =
+      snapshot && window ? window - snapshot.usedTokens - portableContextOutputReserveTokens(window) : undefined
+    const { items, body, manifest } = selectMaestroResultBatch(results, CONVERSATION_RESULT_MAX_BODY, available)
+    return {
+      ...peerInput(first),
+      maestroManifest: manifest,
+      body,
+      hop: Math.max(...items.map((item) => item.hop)),
+      maestroReturns: items.map(({ messageId, fromConversationId, fromConversationName, taskKey }) => ({
+        messageId,
+        fromConversationId,
+        fromConversationName,
+        taskKey,
+      })),
+    }
+  }
+
   /** One delivery attempt of a queued record. */
   async function attempt(
-    record: ConversationPeerMessageRecord
+    record: ConversationPeerMessageRecord,
+    waiting?: ConversationPeerMessageRecord[]
   ): Promise<'delivered' | 'busy' | 'unavailable' | 'failed'> {
     if (getPeerMessage(record.messageId)?.phase !== 'queued') return 'delivered'
     if (!deps.getConversation(record.toConversationId)) {
       transitionPeerMessage(record.messageId, ['queued'], 'failed', 'target-deleted')
       return 'failed'
     }
+    const input = waiting && swarmTask(record) ? maestroInput(waiting) : peerInput(record)
+    const ids = input.maestroReturns?.map((item) => item.messageId)
+    if (ids) {
+      queue.beginMaestroAttempt(ids, ids.length > 1 ? randomUUID() : null)
+      notifyMaestroSwarmChanged(record.toConversationId)
+    }
     let result: { ok: true } | { ok: false; error: string }
     try {
-      result = await deps.startPeerTurn(peerInput(record))
+      result = await deps.startPeerTurn(input)
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    if (ids) {
+      // The real chat engine commits admission with the visible user message, before startPeerTurn returns.
+      const admitted = result.ok || getPeerMessage(record.messageId)?.phase === 'delivered'
+      const reason = result.ok || admitted ? null : result.error
+      const retryable =
+        reason !== null && (reason === 'busy' || reason === 'review-active' || UNAVAILABLE_ERRORS.has(reason))
+      for (const id of ids) {
+        if (admitted) transitionPeerMessage(id, ['queued'], 'delivered')
+        else if (!retryable) transitionPeerMessage(id, ['queued'], 'failed', reason)
+      }
+      queue.finishMaestroAttempt(ids, reason)
+      notifyMaestroSwarmChanged(record.toConversationId)
+      if (admitted) return 'delivered'
+      if (!retryable) return 'failed'
+      return reason && UNAVAILABLE_ERRORS.has(reason) ? 'unavailable' : 'busy'
     }
     if (result.ok) {
       const transitioned = transitionPeerMessage(record.messageId, ['queued'], 'delivered')
@@ -397,18 +485,27 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
   /** Deliver queued messages to `to` in order, each once its current turn has ended. */
   function enqueue(to: string): void {
     if (draining.has(to)) return
-    const run = (async () => {
+    const run = Promise.resolve().then(async () => {
       try {
         let unavailable = 0
         for (;;) {
-          if (!listQueuedPeerMessagesTo(to)[0]) return
-          await deps.waitForSlot(to)
-          await deps.sleep(DRAIN_SETTLE_MS)
+          if (!ready(to)[0]) return
+          const changed = new Promise<boolean>((resolve) => wakeDrain.set(to, () => resolve(true)))
+          try {
+            if (await Promise.race([deps.waitForSlot(to), changed])) continue
+            if (await Promise.race([deps.sleep(DRAIN_SETTLE_MS), changed])) continue
+          } finally {
+            wakeDrain.delete(to)
+          }
           // Read the head after waiting: a direct delivery may have taken it meanwhile, and attempting a stale record
           // would start the same turn twice.
-          const next = listQueuedPeerMessagesTo(to)[0]
+          const waiting = ready(to)
+          const next = waiting[0]
           if (!next) return
-          if ((await attempt(next)) !== 'unavailable') continue
+          if ((await attempt(next, waiting)) !== 'unavailable') {
+            unavailable = 0
+            continue
+          }
           if (++unavailable > UNAVAILABLE_MAX_RETRIES) return
           await deps.sleep(UNAVAILABLE_RETRY_MS)
         }
@@ -417,13 +514,18 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
       } finally {
         draining.delete(to)
       }
-    })()
+    })
     draining.set(to, run)
   }
 
   /** Try a newly recorded message now, unless older messages are already waiting for the same target. */
   async function deliver(record: ConversationPeerMessageRecord): Promise<ConversationSendResult> {
-    const waiting = listQueuedPeerMessagesTo(record.toConversationId)
+    if (swarmTask(record)) {
+      notifyMaestroSwarmChanged(record.toConversationId)
+      if (!queue.isMaestroQueuePaused(record.toConversationId)) enqueue(record.toConversationId)
+      return sent(record, 'queued')
+    }
+    const waiting = ready(record.toConversationId)
     if (draining.has(record.toConversationId) || waiting[0]?.messageId !== record.messageId) {
       enqueue(record.toConversationId)
       return sent(record, 'queued', { note: 'The conversation is busy; it receives the message when its turn ends.' })
@@ -511,9 +613,13 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
   }
 
   async function report(caller: ConversationLinkCaller, input: ReportToSourceInput): Promise<ConversationSendResult> {
+    if (caller.peerConversationIds?.length)
+      return fail(
+        'no-source',
+        'A batch has no single recipient. Use send_to_conversation with an explicit conversationId.'
+      )
     const target = reportTarget(caller)
-    if (!target)
-      return fail('no-source', 'No conversation gave this conversation work: there is nobody to report to.')
+    if (!target) return fail('no-source', 'No conversation gave this conversation work: there is nobody to report to.')
     if (caller.kind === 'linked' && caller.reportBack && target.id === caller.peerConversationId)
       return {
         ok: true,
@@ -555,7 +661,10 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
       return { body: deps.text('conversationLink.resultEmpty', { status: 'success', error: '' }), status: 'success' }
     }
     const error = outcome.status === 'error' ? `; error: ${outcome.error}` : ''
-    return { body: deps.text('conversationLink.resultEmpty', { status: outcome.status, error }), status: outcome.status }
+    return {
+      body: deps.text('conversationLink.resultEmpty', { status: outcome.status, error }),
+      status: outcome.status,
+    }
   }
 
   /** Bring the final answer of a turn started by a message back to its sender, once. */
@@ -626,10 +735,26 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     }
   }
 
-  /** After a restart: drain queued messages; a result whose turn died with the app is never delivered. */
+  function setMaestroQueuePaused(id: string, paused: boolean) {
+    queue.setMaestroQueuePaused(id, paused)
+    notifyMaestroSwarmChanged(id)
+    if (paused) wakeDrain.get(id)?.()
+    else enqueue(id)
+  }
+
+  function resolveMaestroReturns(id: string, messageIds: string[], action: MaestroQueueAction) {
+    const resolution = queue.resolveMaestroReturns(id, messageIds, action)
+    if (resolution.resolved.length) wakeDrain.get(id)?.()
+    notifyMaestroSwarmChanged(id)
+    return resolution
+  }
+
+  /** Recover before scheduling any turn so an admitted return is never retried. */
   async function reconcile(): Promise<void> {
+    queue.recoverMaestroAttempts()
     for (const record of listPeerMessagesInPhases(['delivered']))
-      if (record.reportBack) transitionPeerMessage(record.messageId, ['delivered'], 'failed', 'interrupted-before-result')
+      if (record.reportBack)
+        transitionPeerMessage(record.messageId, ['delivered'], 'failed', 'interrupted-before-result')
     const targets = new Set(listPeerMessagesInPhases(['queued']).map((record) => record.toConversationId))
     for (const target of targets) enqueue(target)
   }
@@ -639,7 +764,18 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     while (draining.size) await Promise.all([...draining.values()])
   }
 
-  return { list, read, wait, send, report, relayDispatchResult, reconcile, idle }
+  return {
+    list,
+    read,
+    wait,
+    send,
+    report,
+    relayDispatchResult,
+    reconcile,
+    idle,
+    setMaestroQueuePaused,
+    resolveMaestroReturns,
+  }
 }
 
 export type ConversationLinkService = ReturnType<typeof createConversationLinkService>

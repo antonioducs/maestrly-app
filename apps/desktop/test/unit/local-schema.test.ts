@@ -61,6 +61,8 @@ const LOCAL_TABLES = [
   'local_routine_proposals',
   'local_routine_runs',
   'local_routines',
+  'maestro_queue_metadata',
+  'maestro_queue_state',
   'maestro_swarm_tasks',
   'memory_consolidation_state',
   'memory_extraction_state',
@@ -264,5 +266,94 @@ describe('local-only SQLite schema', () => {
 
   it('does not export retired diagnostics or telemetry helpers', () => {
     expect(Object.keys(store).filter((name) => /telemetry|diagnostics/i.test(name))).toEqual([])
+  })
+
+  it("transactionally migrates legacy conversation_peer_messages phase CHECK preserving IDs, rowids, indexes and unique dedupe", () => {
+    const db = store.getDb()
+    const workspace = makeWorkspace()
+    const a = makeConversation(workspace.id, { name: "Orchestrator" }).id
+    const b = makeConversation(workspace.id, { name: "Worker" }).id
+
+    db.exec(`
+      DROP TABLE IF EXISTS maestro_queue_metadata;
+      DROP TABLE IF EXISTS maestro_queue_state;
+      DROP TABLE conversation_peer_messages;
+      CREATE TABLE conversation_peer_messages (
+        message_id TEXT PRIMARY KEY,
+        from_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        to_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        origin_key TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('message','report','result')),
+        body TEXT NOT NULL,
+        hop INTEGER NOT NULL,
+        report_back INTEGER NOT NULL DEFAULT 0,
+        result_status TEXT CHECK(result_status IN ('success','error','cancelled')),
+        phase TEXT NOT NULL CHECK(phase IN ('queued','delivered','reported','failed')),
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(from_conversation_id, origin_key, dedupe_key)
+      );
+      CREATE INDEX idx_peer_messages_to ON conversation_peer_messages(to_conversation_id, phase, created_at);
+      CREATE INDEX idx_peer_messages_from ON conversation_peer_messages(from_conversation_id, to_conversation_id);
+    `)
+
+    const insert = db.prepare(`
+      INSERT INTO conversation_peer_messages
+        (rowid, message_id, from_conversation_id, to_conversation_id, origin_key, dedupe_key,
+         kind, body, hop, report_back, result_status, phase, error, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    insert.run(2, "m-2", b, a, "o-2", "d-2", "result", "first", 2, 0, "success", "queued", null, 1000, 1000)
+    insert.run(7, "m-7", b, a, "o-7", "d-7", "report", "second", 2, 0, null, "delivered", null, 1000, 1500)
+    insert.run(15, "m-15", b, a, "o-15", "d-15", "result", "third", 2, 0, "error", "failed", "boom", 2000, 2100)
+
+    restartDb()
+
+    const migratedDb = store.getDb()
+    expect(
+      readSchema()
+        .filter((entry) => entry.type === "table")
+        .map((entry) => entry.name)
+    ).toEqual(LOCAL_TABLES)
+
+    const rows = migratedDb
+      .prepare("SELECT rowid, message_id, phase, error, created_at, updated_at FROM conversation_peer_messages ORDER BY rowid ASC")
+      .all()
+    expect(rows).toEqual([
+      { rowid: 2, message_id: "m-2", phase: "queued", error: null, created_at: 1000, updated_at: 1000 },
+      { rowid: 7, message_id: "m-7", phase: "delivered", error: null, created_at: 1000, updated_at: 1500 },
+      { rowid: 15, message_id: "m-15", phase: "failed", error: "boom", created_at: 2000, updated_at: 2100 },
+    ])
+
+    const indexes = migratedDb
+      .prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='conversation_peer_messages' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+      .all() as Array<{ name: string }>
+    expect(indexes.map((i) => i.name)).toEqual(["idx_peer_messages_from", "idx_peer_messages_to"])
+
+    // New phases are accepted, invalid phases are rejected, and UNIQUE dedupe still holds.
+    migratedDb.prepare("UPDATE conversation_peer_messages SET phase = 'cancelled' WHERE message_id = 'm-2'").run()
+    migratedDb.prepare("UPDATE conversation_peer_messages SET phase = 'dismissed' WHERE message_id = 'm-7'").run()
+    expect(() =>
+      migratedDb.prepare("UPDATE conversation_peer_messages SET phase = 'invalid' WHERE message_id = 'm-2'").run()
+    ).toThrow()
+    expect(() =>
+      migratedDb
+        .prepare(`
+          INSERT INTO conversation_peer_messages
+            (message_id, from_conversation_id, to_conversation_id, origin_key, dedupe_key,
+             kind, body, hop, report_back, result_status, phase, error, created_at, updated_at)
+          VALUES ('m-dup', ?, ?, 'o-2', 'd-2', 'result', 'dup', 2, 0, 'success', 'queued', NULL, 3000, 3000)
+        `)
+        .run(b, a)
+    ).toThrow()
+
+    expect(migratedDb.prepare("PRAGMA foreign_key_check").all()).toEqual([])
+    expect(migratedDb.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" })
+
+    const schemaAfterFirstRestart = readSchema()
+    restartDb()
+    expect(readSchema()).toEqual(schemaAfterFirstRestart)
   })
 })

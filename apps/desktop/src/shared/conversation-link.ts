@@ -168,3 +168,11 @@ export type ConversationSendResult =
 export type ConversationWaitResult =
   | { ok: true; status: 'idle' | 'timeout'; result: ConversationReadResult }
   | ConversationLinkError
+
+/** Individual author retained even when several results start one turn. */
+export interface MaestroReturnOrigin {
+  messageId: string
+  fromConversationId: string
+  fromConversationName: string
+  taskKey: string
+}

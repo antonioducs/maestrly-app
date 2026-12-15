@@ -154,4 +154,81 @@ describe('conversation peer message journal', () => {
     expect(getPeerMessage('peer-1')).toBeNull()
     expect(getPeerMessage('peer-2')).not.toBeNull()
   })
+
+  it("excludes cancelled and dismissed peer messages from relation grants while keeping result dedupe", () => {
+    const first = reservePeerMessage(
+      message({
+        messageId: "res-cancelled",
+        fromConversationId: c,
+        toConversationId: a,
+        originKey: "dispatch-result:d1",
+        dedupeKey: "result",
+        kind: "result",
+        resultStatus: "success",
+      })
+    )
+    expect(first.created).toBe(true)
+    expect(relationBetween(a, c)).toBe("linked")
+    expect(conversationRelations(a)).toEqual(new Map([[c, "linked"]]))
+
+    expect(transitionPeerMessage("res-cancelled", ["queued"], "cancelled")).toBe(true)
+    expect(getPeerMessage("res-cancelled")).toMatchObject({ phase: "cancelled" })
+    expect(relationBetween(a, c)).toBeNull()
+    expect(relationBetween(c, a)).toBeNull()
+    expect(conversationRelations(a).size).toBe(0)
+    expect(listQueuedPeerMessagesTo(a)).toEqual([])
+    expect(hasQueuedPeerMessage(c, a)).toBe(false)
+
+    // Automatic result dedupe still replays the cancelled row instead of creating a duplicate.
+    const replayedCancelled = reservePeerMessage(
+      message({
+        messageId: "res-cancelled-dup",
+        fromConversationId: c,
+        toConversationId: a,
+        originKey: "dispatch-result:d1",
+        dedupeKey: "result",
+        kind: "result",
+        resultStatus: "success",
+      })
+    )
+    expect(replayedCancelled).toMatchObject({
+      created: false,
+      record: { messageId: "res-cancelled", phase: "cancelled" },
+    })
+
+    const second = reservePeerMessage(
+      message({
+        messageId: "res-dismissed",
+        fromConversationId: b,
+        toConversationId: a,
+        originKey: "dispatch-result:d2",
+        dedupeKey: "result",
+        kind: "result",
+        resultStatus: "success",
+      })
+    )
+    expect(second.created).toBe(true)
+    expect(relationBetween(a, b)).toBe("linked")
+    expect(transitionPeerMessage("res-dismissed", ["queued"], "dismissed")).toBe(true)
+    expect(getPeerMessage("res-dismissed")).toMatchObject({ phase: "dismissed" })
+    expect(relationBetween(a, b)).toBeNull()
+    expect(conversationRelations(a).size).toBe(0)
+    expect(latestPeerSender(a)).toBeNull()
+
+    const replayedDismissed = reservePeerMessage(
+      message({
+        messageId: "res-dismissed-dup",
+        fromConversationId: b,
+        toConversationId: a,
+        originKey: "dispatch-result:d2",
+        dedupeKey: "result",
+        kind: "result",
+        resultStatus: "success",
+      })
+    )
+    expect(replayedDismissed).toMatchObject({
+      created: false,
+      record: { messageId: "res-dismissed", phase: "dismissed" },
+    })
+  })
 })

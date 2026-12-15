@@ -101,3 +101,13 @@ describe('linked turn provenance', () => {
     expect('hopAllowed' in mod).toBe(false)
   })
 })
+
+it('keeps a multi-worker result linked without an implicit reply destination', () => {
+  linkedTurn({ peerConversationId: null, peerConversationIds: ['worker1', 'worker2'], hop: 4 })
+  expect(currentConversationTurnProvenance('child')).toMatchObject({
+    kind: 'linked',
+    peerConversationId: null,
+    peerConversationIds: ['worker1', 'worker2'],
+    hop: 4,
+  })
+})

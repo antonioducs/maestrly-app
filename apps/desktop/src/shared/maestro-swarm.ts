@@ -84,3 +84,39 @@ export function renderMaestroSwarmState(tasks: MaestroSwarmTask[]): string {
     'Host-owned phases: implementing, delivered, merged, failed. Update the others with swarm_update.',
   ].join('\n')
 }
+
+export type MaestroQueueView = 'summary' | 'queue' | 'history'
+export type MaestroQueueAction = 'cancel' | 'dismiss'
+export interface MaestroQueueItem {
+  messageId: string
+  fromConversationId: string
+  agent: string
+  taskKey: string
+  title: string
+  taskPhase: MaestroSwarmPhase
+  kind: 'result' | 'report'
+  phase: 'queued' | 'delivered' | 'reported' | 'failed' | 'cancelled' | 'dismissed'
+  resultStatus: 'success' | 'error' | 'cancelled' | null
+  attempts: number | null
+  lastAttemptAt: number | null
+  createdAt: number
+  updatedAt: number
+  admittedAt: number | null
+  turnId: string | null
+  batchId: string | null
+  reason: string | null
+  preview: string
+  inFlight: boolean
+}
+export interface MaestroQueuePage {
+  items: MaestroQueueItem[]
+  nextCursor: string | null
+  paused: boolean
+  pending: number
+  history: number
+  mergedPending: number
+}
+export interface MaestroQueueResolution {
+  resolved: string[]
+  unavailable: string[]
+}
