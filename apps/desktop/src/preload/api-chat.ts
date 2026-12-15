@@ -75,7 +75,7 @@ import type {
 } from '../shared/review'
 import type { SubagentProfileModelMetaResult } from '../shared/subagent-profile-effort'
 import type { StructuredAgentMentionDraft } from '../shared/chat-agent-mentions'
-import type { MaestroSwarmTask } from '../shared/maestro-swarm'
+import type { MaestroQueueAction, MaestroQueuePage, MaestroQueueResolution, MaestroQueueView, MaestroSwarmTask } from '../shared/maestro-swarm'
 import type { UnifiedUsageStats } from '../shared/usage'
 import type {
   MaestroConfigPayload,
@@ -399,6 +399,19 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
       ipcRenderer.on(MAESTRO_CONFIGURATOR_EVENT_CHANNEL, listener)
       return () => ipcRenderer.removeListener(MAESTRO_CONFIGURATOR_EVENT_CHANNEL, listener)
     },
+    chatMaestroQueueGet: (
+      id: string,
+      view: MaestroQueueView,
+      cursor?: string | null,
+      limit?: number
+    ): Promise<MaestroQueuePage> => ipcRenderer.invoke('chat:maestro:queue:get', id, view, cursor, limit),
+    chatMaestroQueuePause: (id: string, paused: boolean): Promise<void> =>
+      ipcRenderer.invoke('chat:maestro:queue:pause', id, paused),
+    chatMaestroQueueResolve: (
+      id: string,
+      messageIds: string[],
+      action: MaestroQueueAction
+    ): Promise<MaestroQueueResolution> => ipcRenderer.invoke('chat:maestro:queue:resolve', id, messageIds, action),
     chatMaestroSwarmGet: (conversationId: string): Promise<MaestroSwarmTask[]> =>
       ipcRenderer.invoke('chat:maestro:swarm:get', conversationId),
     chatMaestroSwarmStop: (

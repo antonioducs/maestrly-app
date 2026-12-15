@@ -27,6 +27,8 @@ export function setMaestroSwarmListener(listener: ((orchestratorId: string) => v
   swarmListener = listener
 }
 
+export { notify as notifyMaestroSwarmChanged }
+
 function notify(orchestratorId: string): void {
   if (!swarmListener) return
   try {

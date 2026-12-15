@@ -1033,6 +1033,8 @@ export interface ChatRoutineRunMeta {
 
 /** Sender of a message that came from another conversation; the name is captured when it was delivered. */
 export interface ChatMessagePeerOrigin {
+  /** For batched results these are all authors, including the first journal entry. */
+  batch?: import('./conversation-link').MaestroReturnOrigin[]
   /** Journal id of the delivered message. */
   messageId: string
   fromConversationId: string

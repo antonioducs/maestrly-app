@@ -1245,26 +1245,29 @@ function initializeSchema(): void {
   // Messages between conversations: sent by an agent, reported back to the conversation that gave the work, or a
   // final answer brought back on request. The journal makes a repeated send replay instead of delivering twice, keeps
   // queued deliveries across restarts, and links the two conversations for later turns.
+  ensureConversationPeerMessages()
   db.exec(`
-    CREATE TABLE IF NOT EXISTS conversation_peer_messages (
-      message_id TEXT PRIMARY KEY,
-      from_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-      to_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-      origin_key TEXT NOT NULL,
-      dedupe_key TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK(kind IN ('message','report','result')),
-      body TEXT NOT NULL,
-      hop INTEGER NOT NULL,
-      report_back INTEGER NOT NULL DEFAULT 0,
-      result_status TEXT CHECK(result_status IN ('success','error','cancelled')),
-      phase TEXT NOT NULL CHECK(phase IN ('queued','delivered','reported','failed')),
-      error TEXT,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL,
-      UNIQUE(from_conversation_id, origin_key, dedupe_key)
-    );
     CREATE INDEX IF NOT EXISTS idx_peer_messages_to ON conversation_peer_messages(to_conversation_id, phase, created_at);
     CREATE INDEX IF NOT EXISTS idx_peer_messages_from ON conversation_peer_messages(from_conversation_id, to_conversation_id);
+    -- Per-root Maestro return queue pause control and delivery-attempt metadata; cascades with root/messages.
+    CREATE TABLE IF NOT EXISTS maestro_queue_state (
+      orchestrator_conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+      paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1)),
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS maestro_queue_metadata (
+      message_id TEXT PRIMARY KEY REFERENCES conversation_peer_messages(message_id) ON DELETE CASCADE,
+      attempts INTEGER,
+      last_attempt_at INTEGER,
+      admitted_at INTEGER,
+      turn_id TEXT,
+      batch_id TEXT,
+      reason TEXT,
+      in_flight INTEGER NOT NULL DEFAULT 0 CHECK(in_flight IN (0, 1)),
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_maestro_queue_metadata_in_flight
+      ON maestro_queue_metadata(in_flight) WHERE in_flight = 1;
   `)
   // Projects created or cloned from a chat turn. Keyed like conversation dispatches so a repeated call replays the
   // registered workspace instead of cloning again; a failed attempt can be retried with the same key.
@@ -1419,6 +1422,51 @@ function initializeSchema(): void {
   initializeTurnSnapshotSchema(db)
   initializePlanSchema(db)
   initializeRoutineSchema(db)
+}
+
+/** The phase CHECK requires a rebuild on upgrade. Keep rowids for FIFO ties and history cursors.
+ * initializeSchema runs inside a transaction and creates both indexes immediately afterwards.
+ */
+function ensureConversationPeerMessages(): void {
+  const columns = `(
+      message_id TEXT PRIMARY KEY,
+      from_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      to_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      origin_key TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('message','report','result')),
+      body TEXT NOT NULL,
+      hop INTEGER NOT NULL,
+      report_back INTEGER NOT NULL DEFAULT 0,
+      result_status TEXT CHECK(result_status IN ('success','error','cancelled')),
+      phase TEXT NOT NULL CHECK(phase IN ('queued','delivered','reported','failed','cancelled','dismissed')),
+      error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(from_conversation_id, origin_key, dedupe_key)
+    )`
+  const table = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'conversation_peer_messages'")
+    .get() as { sql: string } | undefined
+  if (!table) {
+    db.exec(`CREATE TABLE conversation_peer_messages ${columns}`)
+    return
+  }
+  if (table.sql.includes("'dismissed'")) return
+  db.exec(`
+      CREATE TABLE conversation_peer_messages_new ${columns};
+      INSERT INTO conversation_peer_messages_new (
+        rowid, message_id, from_conversation_id, to_conversation_id, origin_key, dedupe_key,
+        kind, body, hop, report_back, result_status, phase, error, created_at, updated_at
+      )
+      SELECT
+        rowid, message_id, from_conversation_id, to_conversation_id, origin_key, dedupe_key,
+        kind, body, hop, report_back, result_status, phase, error, created_at, updated_at
+      FROM conversation_peer_messages
+      ORDER BY rowid ASC;
+      DROP TABLE conversation_peer_messages;
+      ALTER TABLE conversation_peer_messages_new RENAME TO conversation_peer_messages;
+  `)
 }
 
 /**

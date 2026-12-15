@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
-import { declareSwarmTasks, listSwarm, onSwarmDispatchStarted, onSwarmWorkerResult } from '../../src/main/chat/maestro-swarm'
+import {
+  declareSwarmTasks,
+  listSwarm,
+  onSwarmDispatchStarted,
+  onSwarmWorkerResult,
+} from '../../src/main/chat/maestro-swarm'
+import { reservePeerMessage, transitionPeerMessage, getPeerMessage } from '../../src/main/conversation-link-store'
 import { registerMaestroSwarmIpc } from '../../src/main/chat/maestro-swarm-ipc'
 
 describe('Maestro swarm IPC', () => {
@@ -26,7 +32,13 @@ describe('Maestro swarm IPC', () => {
     const handlers = new Map<string, (...args: any[]) => any>()
     registerMaestroSwarmIpc({ mhandle: (channel, handler) => handlers.set(channel, handler) })
 
-    expect([...handlers.keys()].sort()).toEqual(['chat:maestro:swarm:get', 'chat:maestro:swarm:stop'])
+    expect([...handlers.keys()].sort()).toEqual([
+      'chat:maestro:queue:get',
+      'chat:maestro:queue:pause',
+      'chat:maestro:queue:resolve',
+      'chat:maestro:swarm:get',
+      'chat:maestro:swarm:stop',
+    ])
 
     declareSwarmTasks(orchId, [
       { key: 'api', title: 'API', agent: 'neon' },
@@ -40,6 +52,46 @@ describe('Maestro swarm IPC', () => {
     expect(handlers.get('chat:maestro:swarm:get')!({}, '')).toEqual([])
     expect(handlers.get('chat:maestro:swarm:get')!({}, '   ')).toEqual([])
     expect(handlers.get('chat:maestro:swarm:get')!({}, null)).toEqual([])
+  })
+
+  it('rejects non-Maestro roots, invalid actions and stale or foreign IDs', async () => {
+    const handlers = new Map<string, (...args: any[]) => any>()
+    registerMaestroSwarmIpc({ mhandle: (channel, fn) => handlers.set(channel, fn) })
+    const get = handlers.get('chat:maestro:queue:get')!
+    const pause = handlers.get('chat:maestro:queue:pause')!
+    const resolve = handlers.get('chat:maestro:queue:resolve')!
+    const other = makeConversation(workspaceId, { name: 'Other', experience: 'maestro' }).id
+    for (const [root, id, worker] of [
+      [orchId, 'a', worker1],
+      [orchId, 'b', worker2],
+      [other, 'c', worker3],
+    ] as const) {
+      declareSwarmTasks(root, [{ key: id, title: id }])
+      onSwarmDispatchStarted({ orchestratorId: root, requestKey: id, conversationId: worker, branch: id, title: id })
+      reservePeerMessage({
+        fromConversationId: worker,
+        toConversationId: root,
+        messageId: id,
+        kind: 'result',
+        body: 'test',
+        hop: 2,
+        originKey: id,
+        dedupeKey: 'result',
+        reportBack: false,
+        resultStatus: 'success',
+      })
+    }
+    transitionPeerMessage('b', ['queued'], 'delivered')
+    expect(() => get({}, worker1, 'queue')).toThrow()
+    expect(() => get({}, orchId, 'history', null, 500)).toThrow()
+    await expect(pause({}, orchId, 1)).rejects.toThrow()
+    await expect(resolve({}, orchId, ['a'], 'delete')).rejects.toThrow()
+    await pause({}, orchId, true)
+    expect(get({}, orchId, 'summary')).toMatchObject({ paused: true, pending: 1, history: 1 })
+    expect(await resolve({}, orchId, ['a', 'b', 'c'], 'cancel')).toEqual({ resolved: ['a'], unavailable: ['b', 'c'] })
+    expect(await resolve({}, orchId, ['a'], 'cancel')).toEqual({ resolved: [], unavailable: ['a'] })
+    expect(getPeerMessage('c')?.phase).toBe('queued')
+    expect(get({}, other, 'summary')).toMatchObject({ paused: false, pending: 1 })
   })
 
   it('stops the orchestrator and implementing workers via chat:maestro:swarm:stop', async () => {

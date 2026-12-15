@@ -654,6 +654,27 @@ and subagents. Messages between conversations are stored in the local database
 and removed by a local data reset. A result whose turn was interrupted because
 the app closed is not delivered; ask again to continue.
 
+### Maestro worker returns
+
+Open the swarm activity panel to switch between **Agents**, **Queue** and
+**History**. Queue shows pending worker reports and automatic results in
+arrival order. A task can already be merged while its report is waiting.
+Pause holds incoming and queued returns across restarts. It leaves running
+turns, workers, direct messages and your own messages alone. Resume releases
+the queue without another message.
+
+Cancel a pending return individually or select several. Dismiss merged
+returns only after checking for warnings or unresolved issues. Neither action
+removes the worker conversation or changes its work. Once admission starts,
+the return can no longer be cancelled. History distinguishes admission to chat
+from completion of a task. Older entries may lack attempt or timing data.
+
+Consecutive automatic results may share a turn (up to 20 reports and 20,000
+characters including headers). Large reports travel alone. Each report keeps
+its own sender, task and status. Manual reports travel separately. Retries of
+the same result reuse its journal ID. Identical text from different requests
+remains distinct. For a batch, use an explicit conversation ID for follow-ups.
+
 ### Limits
 
 Up to 20 conversations can be started per request; ask again for more.

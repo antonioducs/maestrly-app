@@ -5,7 +5,7 @@ import type {
   ConversationTurnResultStatus,
 } from '../shared/conversation-link'
 
-export type ConversationPeerMessagePhase = 'queued' | 'delivered' | 'reported' | 'failed'
+export type ConversationPeerMessagePhase = 'queued' | 'delivered' | 'reported' | 'failed' | 'cancelled' | 'dismissed'
 
 /**
  * Durable journal entry for one message between conversations. `queued` waits for the target to be free;
@@ -101,6 +101,16 @@ export function reservePeerMessage(value: NewConversationPeerMessage): {
         now,
         now
       )
+    if (value.kind !== 'message') {
+      // Distinguish an unattempted new return from legacy rows whose attempt counts were never recorded.
+      getDb()
+        .prepare(
+          `INSERT INTO maestro_queue_metadata (message_id, attempts, updated_at)
+        SELECT ?, 0, ? WHERE EXISTS (SELECT 1 FROM maestro_swarm_tasks
+          WHERE orchestrator_conversation_id = ? AND conversation_id = ?)`
+        )
+        .run(value.messageId, now, value.toConversationId, value.fromConversationId)
+    }
     result = { record: getPeerMessage(value.messageId)!, created: true }
   })
   return result!
@@ -166,7 +176,7 @@ export function conversationRelations(conversationId: string): Map<string, Conve
     .prepare(
       `SELECT DISTINCT CASE WHEN from_conversation_id=? THEN to_conversation_id ELSE from_conversation_id END AS id
        FROM conversation_peer_messages
-       WHERE (from_conversation_id=? OR to_conversation_id=?) AND phase <> 'failed'`
+       WHERE (from_conversation_id=? OR to_conversation_id=?) AND phase NOT IN ('failed','cancelled','dismissed')`
     )
     .all(conversationId, conversationId, conversationId) as Array<{ id: string }>
   for (const peer of peers) relations.set(peer.id, 'linked')
@@ -205,7 +215,7 @@ export function relationBetween(conversationId: string, other: string): Conversa
     .prepare(
       `SELECT 1 FROM conversation_peer_messages
        WHERE ((from_conversation_id=? AND to_conversation_id=?) OR (from_conversation_id=? AND to_conversation_id=?))
-         AND phase <> 'failed' LIMIT 1`
+         AND phase NOT IN ('failed','cancelled','dismissed') LIMIT 1`
     )
     .get(conversationId, other, other, conversationId)
   return linked ? 'linked' : null

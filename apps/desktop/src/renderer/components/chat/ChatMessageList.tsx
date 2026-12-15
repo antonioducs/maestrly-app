@@ -102,6 +102,15 @@ function PeerMessageOrigin({ peer }: { peer: NonNullable<ChatMessage['peer']> })
   const hostId = useHostId()
   const key =
     peer.kind === 'report' ? 'link.reportFrom' : peer.kind === 'result' ? 'link.resultFrom' : 'link.messageFrom'
+  if (peer.batch?.length) {
+    return (
+      <div className="flex flex-wrap gap-1" data-testid="maestro-result-batch">
+        {peer.batch.map((origin) => (
+          <PeerMessageOrigin key={origin.messageId} peer={{ ...origin, kind: 'result' }} />
+        ))}
+      </div>
+    )
+  }
   const label = t(key, { name: peer.fromConversationName })
   return (
     <button

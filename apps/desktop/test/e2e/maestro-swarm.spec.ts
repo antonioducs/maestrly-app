@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
+import type { MaestroQueueItem, MaestroQueuePage, MaestroQueueView } from '../../src/shared/maestro-swarm'
 import { removeTempDirEventually } from './helpers/temp-cleanup'
 
 const desktop = fileURLToPath(new URL('../..', import.meta.url))
@@ -208,38 +209,37 @@ test('runs a Maestro swarm end to end through dispatch, worker commits, review, 
       return end(res, `${REPORT_B_MARKER}: created hydro.txt and committed on branch.`)
     }
 
-    // Orchestrator wake-up turn for Worker A's report.
-    if (lastUser.includes(REPORT_A_MARKER)) {
-      if (!did('review-a')) {
-        return call(res, 'review-a', 'swarm_update', {
-          tasks: [{ key: 'a', phase: 'reviewing' }],
-        })
+    // Orchestrator wake-up turn(s) for Worker A and/or Worker B reports (individual or batched).
+    if (lastUser.includes(REPORT_A_MARKER) || lastUser.includes(REPORT_B_MARKER)) {
+      if (lastUser.includes(REPORT_A_MARKER)) {
+        if (!did('review-a')) {
+          return call(res, 'review-a', 'swarm_update', {
+            tasks: [{ key: 'a', phase: 'reviewing' }],
+          })
+        }
+        if (!did('merge-a')) {
+          const branchA = branchByKey.get('a')
+          if (!branchA) throw new Error('Missing branch for task a in start_conversations tool result')
+          return call(res, 'merge-a', 'bash', {
+            command: `git -c user.name=E2E -c user.email=e2e@example.test merge --no-ff ${branchA} -m 'merge: task a'`,
+          })
+        }
       }
-      if (!did('merge-a')) {
-        const branchA = branchByKey.get('a')
-        if (!branchA) throw new Error('Missing branch for task a in start_conversations tool result')
-        return call(res, 'merge-a', 'bash', {
-          command: `git -c user.name=E2E -c user.email=e2e@example.test merge --no-ff ${branchA} -m 'merge: task a'`,
-        })
+      if (lastUser.includes(REPORT_B_MARKER)) {
+        if (!did('review-b')) {
+          return call(res, 'review-b', 'swarm_update', {
+            tasks: [{ key: 'b', phase: 'reviewing' }],
+          })
+        }
+        if (!did('merge-b')) {
+          const branchB = branchByKey.get('b')
+          if (!branchB) throw new Error('Missing branch for task b in start_conversations tool result')
+          return call(res, 'merge-b', 'bash', {
+            command: `git -c user.name=E2E -c user.email=e2e@example.test merge --no-ff ${branchB} -m 'merge: task b'`,
+          })
+        }
       }
-      return end(res, 'Reviewed and merged task a.')
-    }
-
-    // Orchestrator wake-up turn for Worker B's report.
-    if (lastUser.includes(REPORT_B_MARKER)) {
-      if (!did('review-b')) {
-        return call(res, 'review-b', 'swarm_update', {
-          tasks: [{ key: 'b', phase: 'reviewing' }],
-        })
-      }
-      if (!did('merge-b')) {
-        const branchB = branchByKey.get('b')
-        if (!branchB) throw new Error('Missing branch for task b in start_conversations tool result')
-        return call(res, 'merge-b', 'bash', {
-          command: `git -c user.name=E2E -c user.email=e2e@example.test merge --no-ff ${branchB} -m 'merge: task b'`,
-        })
-      }
-      return end(res, 'Reviewed and merged task b.')
+      return end(res, 'Reviewed and merged reported task(s).')
     }
 
     end(res, 'OK')
@@ -426,10 +426,20 @@ test('runs a Maestro swarm end to end through dispatch, worker commits, review, 
       expect(requests.some((request) => 'merge-a' in request.toolResults)).toBe(true)
       expect(requests.some((request) => 'merge-b' in request.toolResults)).toBe(true)
 
-      // Each report wakes exactly one orchestrator turn: review call, merge call, final answer. A result delivered
-      // twice would add a fourth request whose history already holds both tool results.
-      for (const marker of [REPORT_A_MARKER, REPORT_B_MARKER]) {
-        expect(requests.filter((request) => request.lastUser.includes(marker))).toHaveLength(3)
+      // Each report wakes at most one orchestrator turn (individually: 3 requests each; batched: 5 requests total).
+      // A result delivered twice would add an extra turn.
+      const reportARequests = requests.filter((request) => request.lastUser.includes(REPORT_A_MARKER))
+      const reportBRequests = requests.filter((request) => request.lastUser.includes(REPORT_B_MARKER))
+      const batchedRequests = requests.filter(
+        (request) => request.lastUser.includes(REPORT_A_MARKER) && request.lastUser.includes(REPORT_B_MARKER)
+      )
+      if (batchedRequests.length > 0) {
+        expect(batchedRequests).toHaveLength(5)
+        expect(reportARequests).toHaveLength(5)
+        expect(reportBRequests).toHaveLength(5)
+      } else {
+        expect(reportARequests).toHaveLength(3)
+        expect(reportBRequests).toHaveLength(3)
       }
 
       // Verify both worker commits actually merged into the Maestro feature branch worktree.
@@ -464,6 +474,587 @@ test('runs a Maestro swarm end to end through dispatch, worker commits, review, 
   } finally {
     releaseWorkers()
     await app?.close().catch(() => undefined)
+    await new Promise<void>((resolve) => model.close(() => resolve()))
+    await removeTempDirEventually(root)
+  }
+})
+
+const QUEUE_DISPATCH_PROMPT = 'Dispatch queue tasks a, b, c, and d.'
+const QUEUE_BUSY_PROMPT = 'Hold the orchestrator busy while workers return and merge task a.'
+const QUEUE_WORKER_A = 'QUEUE-WORKER-A'
+const QUEUE_WORKER_B = 'QUEUE-WORKER-B'
+const QUEUE_WORKER_C = 'QUEUE-WORKER-C'
+const QUEUE_WORKER_D = 'QUEUE-WORKER-D'
+const QUEUE_REPORT_A = 'Task A · Merged — QUEUE-REPORT-A: committed task-a.txt on branch.'
+const QUEUE_REPORT_B = 'Task B · Cancel — QUEUE-REPORT-B: cancelled return must never start.'
+const QUEUE_REPORT_C = 'Task C · Batch 1 — QUEUE-REPORT-C: first return for resumed batch.'
+const QUEUE_REPORT_D = 'Task D · Batch 2 — QUEUE-REPORT-D: second return for resumed batch.'
+
+/**
+ * Isolated end-to-end coverage for the Maestro return queue:
+ * - A busy Maestro orchestrator receives four worker returns (tasks a, b, c, d) while holding a live turn.
+ * - While busy, the queue is paused via the UI; the busy turn then merges task a so task a becomes `mergedPending`.
+ * - Task b is selected via its queue item checkbox and cancelled; merged task a is dismissed via the queue UI.
+ * - Electron restarts against the same isolated profile: pause state, pending queue (c, d), and history (a, b) survive
+ *   restart with zero premature deliveries.
+ * - Resuming via the UI delivers remaining tasks c and d exactly once in a single batched turn; cancelled and dismissed
+ *   returns never start an orchestrator turn; final history reflects dismissed, cancelled, and batched delivered items.
+ */
+test('queues Maestro returns while busy, pauses, cancels, dismisses merged, survives restart, and delivers remaining once as a batch', async () => {
+  test.setTimeout(240_000)
+  await access(path.join(desktop, 'out/main/index.js'))
+  mkdirSync(shotsDir, { recursive: true })
+
+  const root = mkdtempSync(path.join(os.tmpdir(), 'maestrly-maestro-queue-'))
+  const profileDir = path.join(root, 'profile')
+  const repository = path.join(root, 'repo')
+  mkdirSync(repository)
+  const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim()
+  git(repository, ['init', '-q', '-b', 'main'])
+  git(repository, ['config', 'user.name', 'E2E'])
+  git(repository, ['config', 'user.email', 'e2e@example.test'])
+  writeFileSync(path.join(repository, 'README.md'), '# maestro queue fixture\n')
+  git(repository, ['add', '-A'])
+  git(repository, ['commit', '-q', '-m', 'fixture'])
+
+  const runTag = Date.now().toString(36)
+  const requests: ModelRequest[] = []
+  const branchByKey = new Map<string, string>()
+  let app: ElectronApplication | undefined
+  let page!: Page
+
+  let releaseWorkers!: () => void
+  const workersReleased = new Promise<void>((resolve) => {
+    releaseWorkers = resolve
+  })
+
+  let markBusyStarted!: () => void
+  const busyTurnStarted = new Promise<void>((resolve) => {
+    markBusyStarted = resolve
+  })
+
+  let releaseMergeA!: () => void
+  const readyToMergeA = new Promise<void>((resolve) => {
+    releaseMergeA = resolve
+  })
+
+  const chunk = (res: ServerResponse, delta: unknown, finish: string | null = null) =>
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'maestro-queue-fixture',
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: 'queue-model',
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`
+    )
+  const end = (res: ServerResponse, text: string) => {
+    chunk(res, { role: 'assistant', content: text })
+    chunk(res, {}, 'stop')
+    res.end('data: [DONE]\n\n')
+  }
+  const call = (res: ServerResponse, id: string, name: string, args: unknown) => {
+    chunk(res, {
+      role: 'assistant',
+      tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+    })
+    chunk(res, {}, 'tool_calls')
+    res.end('data: [DONE]\n\n')
+  }
+  const text = (content: unknown): string =>
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('\n')
+        : ''
+
+  const captureDispatch = (toolResults: Record<string, string>) => {
+    const raw = toolResults['dispatch-queue']
+    if (!raw) return
+    try {
+      const parsed = JSON.parse(raw) as { items?: Array<{ requestKey?: string; branch?: string }> }
+      for (const item of parsed.items ?? []) {
+        if (item.requestKey && item.branch) branchByKey.set(item.requestKey, item.branch)
+      }
+    } catch {
+      // Ignore malformed fixture payloads.
+    }
+  }
+
+  const model: Server = createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ data: [{ id: 'queue-model' }] }))
+      return
+    }
+    if (req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end()
+      return
+    }
+    let body = ''
+    for await (const part of req) body += part
+    const input = JSON.parse(body) as {
+      messages: Array<{ role: string; content: unknown; tool_call_id?: string }>
+      tools?: Array<{ function: { name: string } }>
+    }
+    const lastUser = text([...input.messages].reverse().find((message) => message.role === 'user')?.content)
+    const toolResults = Object.fromEntries(
+      input.messages
+        .filter((message) => message.role === 'tool' && message.tool_call_id)
+        .map((message) => [message.tool_call_id!, text(message.content)])
+    )
+    const tools = (input.tools ?? []).map((tool) => tool.function.name)
+    requests.push({ lastUser, tools, toolResults })
+    captureDispatch(toolResults)
+    res.setHeader('content-type', 'text/event-stream')
+    const did = (id: string) => id in toolResults
+
+    // Orchestrator turn 1: declare and dispatch tasks a, b, c, d.
+    if (lastUser.includes(QUEUE_DISPATCH_PROMPT)) {
+      if (!did('queue-declare')) {
+        return call(res, 'queue-declare', 'swarm_update', {
+          tasks: [
+            { key: 'a', title: 'Task A · Merged', agent: 'neon' },
+            { key: 'b', title: 'Task B · Cancel', agent: 'hydro' },
+            { key: 'c', title: 'Task C · Batch 1', agent: 'neon' },
+            { key: 'd', title: 'Task D · Batch 2', agent: 'hydro' },
+          ],
+        })
+      }
+      if (!did('dispatch-queue')) {
+        return call(res, 'dispatch-queue', 'start_conversations', {
+          tasks: [
+            {
+              requestKey: 'a',
+              title: 'Task A · Merged',
+              prompt: `${QUEUE_WORKER_A}: commit task-a.txt on your branch and report back.`,
+              agent: 'neon',
+            },
+            {
+              requestKey: 'b',
+              title: 'Task B · Cancel',
+              prompt: `${QUEUE_WORKER_B}: complete work and report back.`,
+              agent: 'hydro',
+            },
+            {
+              requestKey: 'c',
+              title: 'Task C · Batch 1',
+              prompt: `${QUEUE_WORKER_C}: complete work and report back.`,
+              agent: 'neon',
+            },
+            {
+              requestKey: 'd',
+              title: 'Task D · Batch 2',
+              prompt: `${QUEUE_WORKER_D}: complete work and report back.`,
+              agent: 'hydro',
+            },
+          ],
+        })
+      }
+      return end(res, 'Dispatched queue tasks a, b, c, and d.')
+    }
+
+    // Orchestrator turn 2: stay busy while all 4 workers return and the user pauses the queue, then merge task a.
+    if (lastUser.includes(QUEUE_BUSY_PROMPT)) {
+      if (!did('merge-a-busy')) {
+        res.flushHeaders()
+        res.write(': keepalive\n\n')
+        markBusyStarted()
+        await readyToMergeA
+        const branchA = branchByKey.get('a')
+        if (!branchA) throw new Error('Missing branch for task a in start_conversations tool result')
+        return call(res, 'merge-a-busy', 'bash', {
+          command: `git -c user.name=E2E -c user.email=e2e@example.test merge --no-ff ${branchA} -m 'merge: task a'`,
+        })
+      }
+      return end(res, 'Merged task a while holding the busy turn.')
+    }
+
+    // Worker A commits a real file so reconcileSwarmMerges marks task a merged after the orchestrator merges its branch.
+    if (lastUser.includes(QUEUE_WORKER_A)) {
+      if (!did('worker-a-commit')) {
+        await workersReleased
+        return call(res, 'worker-a-commit', 'bash', {
+          command: workerCommit('task-a.txt', 'task a work', 'feat: queue task a'),
+        })
+      }
+      return end(res, QUEUE_REPORT_A)
+    }
+
+    if (lastUser.includes(QUEUE_WORKER_B)) {
+      await workersReleased
+      return end(res, QUEUE_REPORT_B)
+    }
+
+    if (lastUser.includes(QUEUE_WORKER_C)) {
+      await workersReleased
+      return end(res, QUEUE_REPORT_C)
+    }
+
+    if (lastUser.includes(QUEUE_WORKER_D)) {
+      await workersReleased
+      return end(res, QUEUE_REPORT_D)
+    }
+
+    // Resumed batched return turn containing tasks c and d.
+    if (lastUser.includes('QUEUE-REPORT-C') || lastUser.includes('QUEUE-REPORT-D')) {
+      return end(res, 'Processed batched queue returns for c and d.')
+    }
+
+    end(res, 'OK')
+  })
+
+  const api = (name: string, ...args: unknown[]) =>
+    page.evaluate(({ name, args }) => (window as any).api[name](...args), { name, args }) as Promise<any>
+  const idle = (conversationId: string) =>
+    expect.poll(async () => (await api('chatRuntime', conversationId)).streaming, { timeout: 60_000 }).toBe(false)
+  const swarmTasks = (conversationId: string) => api('chatMaestroSwarmGet', conversationId) as Promise<SwarmTask[]>
+  const queueGet = (conversationId: string, view: MaestroQueueView, cursor?: string | null, limit?: number) =>
+    api('chatMaestroQueueGet', conversationId, view, cursor, limit) as Promise<MaestroQueuePage>
+
+  const launchApp = async (attempt: number) => {
+    app = await electron.launch({
+      args: [path.join(desktop, 'out/main/index.js')],
+      env: {
+        ...process.env,
+        AGENTS_E2E: '1',
+        AGENTS_CHANNEL: 'dev',
+        AGENTS_INSTANCE: `mq-${runTag}-${attempt}`,
+        AGENTS_USERDATA: profileDir,
+        AGENTS_LOCALE: 'en',
+        ELECTRON_RENDERER_URL: '',
+        OPENAI_API_KEY: '',
+        ANTHROPIC_API_KEY: '',
+      },
+    })
+    page = await app.firstWindow()
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.waitForFunction(() => Boolean((window as any).api))
+  }
+
+  const ensurePillOpen = async () => {
+    const pillButton = page.locator('button[aria-expanded]').filter({ hasText: /Swarm/ }).first()
+    await expect(pillButton).toBeVisible({ timeout: 30_000 })
+    if ((await pillButton.getAttribute('aria-expanded')) !== 'true') {
+      await pillButton.click()
+    }
+    await expect(pillButton).toHaveAttribute('aria-expanded', 'true')
+    return pillButton
+  }
+
+  try {
+    await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
+    await launchApp(1)
+    await api('setOnboardingDone', true)
+
+    const provider = await api('chatAddProvider', {
+      name: 'Queue fixture',
+      kind: 'openai',
+      key: 'fixture-key',
+      baseURL: `http://127.0.0.1:${(model.address() as { port: number }).port}/v1`,
+    })
+    expect(provider.ok).toBe(true)
+    const providerId = provider.id as string
+    await api('chatSetDefault', { providerId, modelId: 'queue-model' })
+
+    const workspace = await api('addWorkspace', repository)
+    const maestro = await api('createConversation', {
+      workspaceId: workspace.id,
+      branch: 'feat/queue',
+      isNewBranch: true,
+      mode: 'worktree',
+      experience: 'maestro',
+      name: 'Maestro Queue',
+    })
+    expect(maestro.experience).toBe('maestro')
+
+    await api('chatSetSelection', maestro.id, { providerId, modelId: 'queue-model' })
+    await api('chatSetPermMode', maestro.id, 'full')
+    const poolResult = await api('chatMaestroSetConversation', maestro.id, {
+      version: 2,
+      strategy: 'balanced',
+      pool: [
+        {
+          id: 'neon',
+          label: 'Neon',
+          enabled: true,
+          description: 'Neon worker agent',
+          mode: 'agent',
+          specialties: ['frontend'],
+          candidates: [],
+        },
+        {
+          id: 'hydro',
+          label: 'Hydro',
+          enabled: true,
+          description: 'Hydro worker agent',
+          mode: 'agent',
+          specialties: ['backend'],
+          candidates: [],
+        },
+      ],
+    })
+    expect(poolResult.ok).toBe(true)
+
+    await page.reload()
+    await page.waitForFunction(() => Boolean((window as any).api))
+    await page.locator('li.conv-item', { hasText: 'Maestro Queue' }).first().click()
+
+    // 1. Dispatch 4 synthetic tasks while workers wait behind `workersReleased`.
+    await page.locator('.chat-input[contenteditable="true"]:visible').fill(QUEUE_DISPATCH_PROMPT)
+    await page.locator('button[title="Send"]:visible').click()
+    await expect(page.getByText('Dispatched queue tasks a, b, c, and d.')).toBeVisible({ timeout: 60_000 })
+    await idle(maestro.id)
+
+    const dispatchRequest = requests.find((request) => 'dispatch-queue' in request.toolResults)
+    expect(dispatchRequest).toBeDefined()
+    const dispatchPayload = JSON.parse(dispatchRequest!.toolResults['dispatch-queue']) as {
+      ok: boolean
+      items: Array<{ requestKey: string; status: string; branch?: string; conversationId?: string }>
+    }
+    const workerIds = dispatchPayload.items
+      .filter((item) => item.status === 'started' && item.conversationId)
+      .map((item) => item.conversationId!)
+    expect(workerIds).toHaveLength(4)
+
+    await expect
+      .poll(
+        async () => {
+          const tasks = await swarmTasks(maestro.id)
+          return Object.fromEntries(tasks.map((task) => [task.key, task.phase]))
+        },
+        { timeout: 30_000 }
+      )
+      .toEqual({ a: 'implementing', b: 'implementing', c: 'implementing', d: 'implementing' })
+
+    // 2. Make the Maestro orchestrator busy on a live turn, then release all 4 workers so their returns queue up.
+    await page.locator('.chat-input[contenteditable="true"]:visible').fill(QUEUE_BUSY_PROMPT)
+    await page.locator('button[title="Send"]:visible').click()
+    await busyTurnStarted
+    expect((await api('chatRuntime', maestro.id)).streaming).toBe(true)
+
+    releaseWorkers()
+    for (const workerId of workerIds) await idle(workerId)
+
+    await expect
+      .poll(
+        async () => {
+          const q = await queueGet(maestro.id, 'queue')
+          return {
+            paused: q.paused,
+            pending: q.pending,
+            keys: q.items.map((item) => item.taskKey).sort(),
+            phases: [...new Set(q.items.map((item) => item.phase))],
+          }
+        },
+        { timeout: 60_000 }
+      )
+      .toEqual({
+        paused: false,
+        pending: 4,
+        keys: ['a', 'b', 'c', 'd'],
+        phases: ['queued'],
+      })
+
+    // While the orchestrator is busy, none of the worker reports have woken a turn.
+    expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-'))).toHaveLength(0)
+
+    // 3. Open the Queue tab and pause the queue while the orchestrator is still busy.
+    await ensurePillOpen()
+    await page.getByTestId('maestro-queue-tab').click()
+    await expect(page.getByTestId('maestro-queue-item')).toHaveCount(4, { timeout: 15_000 })
+    await page.getByTestId('maestro-queue-pause').click()
+    await expect.poll(async () => (await queueGet(maestro.id, 'summary')).paused, { timeout: 15_000 }).toBe(true)
+    await expect(page.getByTestId('maestro-queue-pause')).toContainText('Resume')
+
+    // 4. Release the busy turn so it merges task a and finishes; queue remains paused and task a becomes mergedPending.
+    releaseMergeA()
+    await expect(page.getByText('Merged task a while holding the busy turn.')).toBeVisible({ timeout: 60_000 })
+    await idle(maestro.id)
+
+    await expect
+      .poll(async () => swarmTasks(maestro.id).then((tasks) => tasks.find((task) => task.key === 'a')?.phase), {
+        timeout: 30_000,
+      })
+      .toBe('merged')
+
+    await expect
+      .poll(
+        async () => {
+          const q = await queueGet(maestro.id, 'queue')
+          return { paused: q.paused, pending: q.pending, mergedPending: q.mergedPending }
+        },
+        { timeout: 30_000 }
+      )
+      .toEqual({ paused: true, pending: 4, mergedPending: 1 })
+
+    // Paused queue must not auto-drain after the busy turn ends.
+    await page.waitForTimeout(500)
+    expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-'))).toHaveLength(0)
+
+    // 5. Select task b via its checkbox and cancel it.
+    await ensurePillOpen()
+    await page.getByTestId('maestro-queue-tab').click()
+    const itemB = page.getByTestId('maestro-queue-item').filter({ hasText: 'Task B · Cancel' })
+    await expect(itemB).toBeVisible()
+    await itemB.getByRole('checkbox').check()
+    const cancelSelected = page.getByTestId('maestro-queue-cancel-selected')
+    await expect(cancelSelected).toBeEnabled()
+    await cancelSelected.click()
+
+    await expect
+      .poll(
+        async () => {
+          const q = await queueGet(maestro.id, 'queue')
+          return {
+            pending: q.pending,
+            history: q.history,
+            mergedPending: q.mergedPending,
+            keys: q.items.map((item) => item.taskKey).sort(),
+          }
+        },
+        { timeout: 15_000 }
+      )
+      .toEqual({ pending: 3, history: 1, mergedPending: 1, keys: ['a', 'c', 'd'] })
+
+    // 6. Dismiss merged task a via the dismiss control and confirm in the ConfirmDialog.
+    const dismissButton = page.getByTestId('maestro-queue-dismiss')
+    await expect(dismissButton).toBeVisible()
+    await dismissButton.click()
+    const dismissDialog = page.getByRole('dialog', { name: 'Dismiss pending merged deliveries?' })
+    await expect(dismissDialog).toBeVisible()
+    await dismissDialog.getByRole('button', { name: 'Dismiss 1 item', exact: true }).click()
+    await expect(dismissDialog).toHaveCount(0)
+
+    await expect
+      .poll(
+        async () => {
+          const q = await queueGet(maestro.id, 'queue')
+          return {
+            paused: q.paused,
+            pending: q.pending,
+            history: q.history,
+            mergedPending: q.mergedPending,
+            keys: q.items.map((item) => item.taskKey).sort(),
+          }
+        },
+        { timeout: 15_000 }
+      )
+      .toEqual({ paused: true, pending: 2, history: 2, mergedPending: 0, keys: ['c', 'd'] })
+
+    // History tab shows dismissed task a and cancelled task b prior to restart.
+    await page.getByTestId('maestro-history-tab').click()
+    await expect(page.getByTestId('maestro-queue-item')).toHaveCount(2, { timeout: 15_000 })
+    await expect(page.getByTestId('maestro-queue-item').filter({ hasText: 'Task A · Merged' })).toBeVisible()
+    await expect(page.getByTestId('maestro-queue-item').filter({ hasText: 'Task B · Cancel' })).toBeVisible()
+    expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-'))).toHaveLength(0)
+
+    // 7. Restart Electron against the same isolated profile; pause state and pending items must survive without draining.
+    await app!.close()
+    app = undefined
+
+    await launchApp(2)
+    await page.locator('li.conv-item', { hasText: 'Maestro Queue' }).first().click()
+
+    // Allow startup reconcile + drain settle window to pass and confirm nothing drained while paused.
+    await page.waitForTimeout(750)
+    const afterRestart = await queueGet(maestro.id, 'queue')
+    expect(afterRestart.paused).toBe(true)
+    expect(afterRestart.pending).toBe(2)
+    expect(afterRestart.mergedPending).toBe(0)
+    expect(afterRestart.history).toBe(2)
+    expect(afterRestart.items.map((item) => item.taskKey).sort()).toEqual(['c', 'd'])
+    expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-'))).toHaveLength(0)
+
+    // 8. Resume the queue via UI; remaining tasks c and d must deliver once in a single batched turn.
+    await ensurePillOpen()
+    await page.getByTestId('maestro-queue-tab').click()
+    await expect(page.getByTestId('maestro-queue-item')).toHaveCount(2, { timeout: 15_000 })
+    await expect(page.getByTestId('maestro-queue-pause')).toContainText('Resume')
+    await page.getByTestId('maestro-queue-pause').click()
+
+    await expect(page.getByText('Processed batched queue returns for c and d.')).toBeVisible({ timeout: 60_000 })
+    await idle(maestro.id)
+
+    await expect
+      .poll(
+        async () => {
+          const q = await queueGet(maestro.id, 'queue')
+          return { paused: q.paused, pending: q.pending, history: q.history, mergedPending: q.mergedPending }
+        },
+        { timeout: 30_000 }
+      )
+      .toEqual({ paused: false, pending: 0, history: 4, mergedPending: 0 })
+
+    // Cancelled and dismissed returns never started an orchestrator turn.
+    expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-A'))).toHaveLength(0)
+    expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-B'))).toHaveLength(0)
+
+    // Remaining tasks c and d were delivered exactly once together as a single batch.
+    const batchRequests = requests.filter(
+      (request) => request.lastUser.includes('QUEUE-REPORT-C') || request.lastUser.includes('QUEUE-REPORT-D')
+    )
+    expect(batchRequests).toHaveLength(1)
+    expect(batchRequests[0]!.lastUser).toContain(QUEUE_REPORT_C)
+    expect(batchRequests[0]!.lastUser).toContain(QUEUE_REPORT_D)
+    expect(batchRequests[0]!.lastUser).toContain('"task":"c"')
+    expect(batchRequests[0]!.lastUser).toContain('"task":"d"')
+
+    // Chat transcript renders the batched return origin badge for both workers.
+    const batchBadge = page.getByTestId('maestro-result-batch')
+    await expect(batchBadge).toBeVisible()
+    await expect(batchBadge).toContainText('Task C · Batch 1')
+    await expect(batchBadge).toContainText('Task D · Batch 2')
+
+    // 9. Verify history via IPC and in the History tab UI.
+    const finalHistory = await queueGet(maestro.id, 'history')
+    expect(finalHistory.paused).toBe(false)
+    expect(finalHistory.pending).toBe(0)
+    expect(finalHistory.history).toBe(4)
+    expect(finalHistory.items).toHaveLength(4)
+
+    const byKey = new Map<string, MaestroQueueItem>(finalHistory.items.map((item) => [item.taskKey, item]))
+    expect(byKey.get('a')).toMatchObject({
+      taskKey: 'a',
+      phase: 'dismissed',
+      taskPhase: 'merged',
+      batchId: null,
+      turnId: null,
+      admittedAt: null,
+    })
+    expect(byKey.get('b')).toMatchObject({
+      taskKey: 'b',
+      phase: 'cancelled',
+      batchId: null,
+      turnId: null,
+      admittedAt: null,
+    })
+    const histC = byKey.get('c')
+    const histD = byKey.get('d')
+    expect(histC).toMatchObject({ taskKey: 'c', phase: 'delivered', resultStatus: 'success' })
+    expect(histD).toMatchObject({ taskKey: 'd', phase: 'delivered', resultStatus: 'success' })
+    expect(histC?.batchId).toBeTruthy()
+    expect(histC?.turnId).toBeTruthy()
+    expect(histC?.admittedAt).toBeTruthy()
+    expect(histD?.batchId).toBe(histC?.batchId)
+    expect(histD?.turnId).toBe(histC?.turnId)
+    expect(histD?.admittedAt).toBeTruthy()
+
+    await ensurePillOpen()
+    await page.getByTestId('maestro-history-tab').click()
+    await expect(page.getByTestId('maestro-queue-item')).toHaveCount(4, { timeout: 15_000 })
+    const historyBatch = page.getByTestId('maestro-queue-batch')
+    await expect(historyBatch).toBeVisible()
+    await expect(historyBatch).toContainText('Task C · Batch 1')
+    await expect(historyBatch).toContainText('Task D · Batch 2')
+    await expect(page.getByTestId('maestro-queue-item').filter({ hasText: 'Task A · Merged' })).toBeVisible()
+    await expect(page.getByTestId('maestro-queue-item').filter({ hasText: 'Task B · Cancel' })).toBeVisible()
+    await page.screenshot({ path: path.join(shotsDir, 'queue-history.png') })
+  } finally {
+    releaseWorkers()
+    releaseMergeA()
+    await app?.close().catch(() => undefined)
+    model.closeAllConnections?.()
     await new Promise<void>((resolve) => model.close(() => resolve()))
     await removeTempDirEventually(root)
   }

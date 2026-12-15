@@ -1,6 +1,20 @@
+import {
+  declareSwarmTasks,
+  onSwarmDispatchStarted,
+  onSwarmWorkerResult,
+  reconcileSwarmMerges,
+} from '../../src/main/chat/maestro-swarm'
+import {
+  listMaestroQueue,
+  beginMaestroAttempt,
+  admitMaestroReturns,
+  setMaestroQueuePaused,
+} from '../../src/main/store/maestro-queue'
+import { getChatMessage } from '../../src/main/chat/chat-store'
+import { transaction } from '../../src/main/store/db'
 import { getEventListeners } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { closeDb, freshDb } from '../helpers/db'
+import { closeDb, freshDb, restartDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 import { getConversation, getWorkspace, listAllConversations, setConversationArchived } from '../../src/main/store'
 import { listSequencedChatMessagesBefore, upsertChatMessage } from '../../src/main/chat/chat-store'
@@ -134,13 +148,21 @@ describe('sending messages', () => {
       ok: false,
       code: 'declined',
     })
-    expect(decline).toHaveBeenCalledWith(expect.objectContaining({ conversationId: other, relation: null }), 'README changed.')
+    expect(decline).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: other, relation: null }),
+      'README changed.'
+    )
     expect(listPeerMessagesInPhases(['queued', 'delivered', 'failed'])).toEqual([])
     expect(deps.startPeerTurn).not.toHaveBeenCalled()
 
     const accept = vi.fn(async () => true)
     const result = await service.send(human(), { conversationId: other, message: 'README changed.' }, accept)
-    expect(result).toMatchObject({ ok: true, status: 'delivered', conversationId: other, conversationName: 'Ótimo Other' })
+    expect(result).toMatchObject({
+      ok: true,
+      status: 'delivered',
+      conversationId: other,
+      conversationName: 'Ótimo Other',
+    })
     expect(peerCalls(deps)[0]).toMatchObject({
       conversationId: other,
       fromConversationId: source,
@@ -152,7 +174,11 @@ describe('sending messages', () => {
     })
     expect(peerCalls(deps)[0].onOutcome).toBeUndefined()
     // Linked now: a later message does not ask again.
-    await service.send(human(source, { originKey: 'message:typed-2' }), { conversationId: other, message: 'More.' }, accept)
+    await service.send(
+      human(source, { originKey: 'message:typed-2' }),
+      { conversationId: other, message: 'More.' },
+      accept
+    )
     expect(accept).toHaveBeenCalledTimes(1)
   })
 
@@ -169,7 +195,9 @@ describe('sending messages', () => {
   it('refuses unknown, archived and own targets', async () => {
     const { service } = harness()
     const confirm = vi.fn(async () => true)
-    expect(await service.send(human(), { conversationId: source, message: 'x' }, confirm)).toMatchObject({ code: 'self' })
+    expect(await service.send(human(), { conversationId: source, message: 'x' }, confirm)).toMatchObject({
+      code: 'self',
+    })
     expect(await service.send(human(), { conversationId: 'missing', message: 'x' }, confirm)).toMatchObject({
       code: 'not-found',
     })
@@ -184,17 +212,25 @@ describe('sending messages', () => {
     dispatch(source, child)
     const { deps, service } = harness()
     const confirm = vi.fn(async () => true)
-    expect(await service.send(linked(child, source, 1), { conversationId: other, message: 'x' }, confirm)).toMatchObject({
+    expect(
+      await service.send(linked(child, source, 1), { conversationId: other, message: 'x' }, confirm)
+    ).toMatchObject({
       code: 'not-linked',
     })
     expect(confirm).not.toHaveBeenCalled()
 
-    expect(await service.send(linked(child, source, 2), { conversationId: source, message: 'Done.' }, confirm)).toMatchObject({
+    expect(
+      await service.send(linked(child, source, 2), { conversationId: source, message: 'Done.' }, confirm)
+    ).toMatchObject({
       status: 'delivered',
     })
     expect(peerCalls(deps).at(-1)).toMatchObject({ conversationId: source, hop: 3 })
     expect(
-      await service.send(linked(child, source, 1), { conversationId: source, message: 'Tell me.', reportBack: true }, confirm)
+      await service.send(
+        linked(child, source, 1),
+        { conversationId: source, message: 'Tell me.', reportBack: true },
+        confirm
+      )
     ).toMatchObject({ status: 'delivered' })
   })
 
@@ -283,7 +319,11 @@ describe('sending messages', () => {
     })
     expect(listPeerMessagesInPhases(['failed'])).toHaveLength(1)
     const confirm = vi.fn(async () => false)
-    await service.send(human(source, { originKey: 'message:typed-2' }), { conversationId: other, message: 'y' }, confirm)
+    await service.send(
+      human(source, { originKey: 'message:typed-2' }),
+      { conversationId: other, message: 'y' },
+      confirm
+    )
     expect(confirm).toHaveBeenCalledTimes(1)
   })
 
@@ -303,7 +343,11 @@ describe('bringing results back', () => {
   it('delivers the final answer of a message sent with reportBack once', async () => {
     dispatch(source, child)
     const { deps, service } = harness()
-    const sent = await service.send(human(), { conversationId: child, message: 'Review it.', reportBack: true }, async () => true)
+    const sent = await service.send(
+      human(),
+      { conversationId: child, message: 'Review it.', reportBack: true },
+      async () => true
+    )
     expect(sent).toMatchObject({ status: 'delivered' })
     const delivery = peerCalls(deps)[0]
     expect(delivery).toMatchObject({ reportBack: true, hop: 1 })
@@ -335,7 +379,11 @@ describe('bringing results back', () => {
     expect(peerCalls(deps)[1].body).toMatch(/turn-failed/)
 
     say(child, 'assistant', 'Reviewed after the guard.')
-    await service.send(human(source, { originKey: 'message:typed-2' }), { conversationId: child, message: 'B', reportBack: true }, async () => true)
+    await service.send(
+      human(source, { originKey: 'message:typed-2' }),
+      { conversationId: child, message: 'B', reportBack: true },
+      async () => true
+    )
     peerCalls(deps)[2].onOutcome!({ status: 'success', assistantMessageId: null })
     await vi.waitFor(() => expect(deps.startPeerTurn).toHaveBeenCalledTimes(4))
     expect(peerCalls(deps)[3].body).toBe('Reviewed after the guard.')
@@ -444,7 +492,12 @@ describe('reading conversations', () => {
 
     const result = await service.read(human(), { conversationId: child })
     if ('ok' in result) throw new Error(result.error)
-    expect(result.conversation).toMatchObject({ conversationId: child, name: 'Review', relation: 'child', workspaceName: 'Repo' })
+    expect(result.conversation).toMatchObject({
+      conversationId: child,
+      name: 'Review',
+      relation: 'child',
+      workspaceName: 'Repo',
+    })
     expect(result.messages.map((entry) => entry.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
     expect(result.messages[2]).toMatchObject({ text: 'Fix item 2.', from: 'Source' })
     expect(result.messages[3]).toMatchObject({ truncated: true })
@@ -462,7 +515,9 @@ describe('reading conversations', () => {
   it('keeps turns started by another conversation to linked conversations', async () => {
     dispatch(source, child)
     const { service } = harness()
-    expect(await service.read(linked(child, source, 1), { conversationId: other })).toMatchObject({ code: 'not-linked' })
+    expect(await service.read(linked(child, source, 1), { conversationId: other })).toMatchObject({
+      code: 'not-linked',
+    })
     expect(await service.read(linked(child, source, 1), { conversationId: source })).toMatchObject({
       conversation: { relation: 'source' },
     })
@@ -506,7 +561,10 @@ describe('waiting for a conversation', () => {
 
   it('times out with what is there so far, and stops when cancelled', async () => {
     dispatch(source, child)
-    const { service } = harness({ isRunning: vi.fn(() => true), waitForSlot: vi.fn(() => new Promise<void>(() => undefined)) })
+    const { service } = harness({
+      isRunning: vi.fn(() => true),
+      waitForSlot: vi.fn(() => new Promise<void>(() => undefined)),
+    })
     expect(
       await service.wait(human(), { conversationId: child, timeoutSeconds: 5 }, new AbortController().signal)
     ).toMatchObject({ ok: true, status: 'timeout', result: { conversation: { running: true } } })
@@ -781,5 +839,180 @@ describe('swarm lifecycle hooks', () => {
       body: 'Delivered anyway.',
       resultStatus: 'success',
     })
+  })
+})
+
+describe('Maestro return delivery', () => {
+  beforeEach(() => {
+    source = makeConversation(workspaceId, { name: 'Orchestrator', experience: 'maestro' }).id
+  })
+
+  function register(id: string, key: string) {
+    dispatch(source, id)
+    declareSwarmTasks(source, [{ key, title: key }])
+    onSwarmDispatchStarted({ orchestratorId: source, requestKey: key, conversationId: id, branch: key, title: key })
+    return {
+      dispatchId: 'dispatch-' + id,
+      sourceConversationId: source,
+      conversationId: id,
+      outcome: { status: 'success' as const, assistantMessageId: 'a', summaryText: 'Identical report' },
+    }
+  }
+
+  it('admits 120 results exactly once despite 360 callbacks and ten busy retries', async () => {
+    let release!: () => void
+    const slot = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let busy = 10
+    const admitted: ConversationPeerTurnInput[] = []
+    const { service } = harness({
+      waitForSlot: () => slot,
+      startPeerTurn: async (input) => {
+        if (busy-- > 0) return { ok: false, error: 'busy' }
+        admitted.push(input)
+        return { ok: true }
+      },
+    })
+    const workers = Array.from({ length: 120 }, (_, i) =>
+      register(makeConversation(workspaceId, { name: 'Worker ' + i }).id, 'task' + i)
+    )
+    await Promise.all(workers.flatMap((input) => Array.from({ length: 3 }, () => service.relayDispatchResult(input))))
+    release()
+    await service.idle()
+    const ids = admitted.flatMap((input) => input.maestroReturns?.map((p) => p.messageId) ?? [input.messageId])
+    expect(ids).toHaveLength(120)
+    expect(new Set(ids).size).toBe(120)
+    expect(admitted).toHaveLength(6)
+    expect(admitted[0]?.body).toContain('task19')
+    expect(listPeerMessagesInPhases(['queued'])).toHaveLength(0)
+  })
+
+  it('pauses while waiting, allows direct messages and never replays cancelled returns', async () => {
+    let release!: () => void
+    const slot = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { service, deps } = harness({ waitForSlot: vi.fn(() => slot) })
+    const a = register(child, 'a')
+    const b = register(other, 'b')
+    await service.relayDispatchResult(a)
+    await vi.waitFor(() => expect(deps.waitForSlot).toHaveBeenCalled())
+    service.setMaestroQueuePaused(source, true)
+    await service.idle()
+    await service.relayDispatchResult(b)
+    release()
+    await service.idle()
+    expect(peerCalls(deps)).toHaveLength(0)
+    await service.send(human(child), { conversationId: source, message: 'direct' }, async () => true)
+    expect(peerCalls(deps)[0]?.body).toBe('direct')
+    const id = listPeerMessagesInPhases(['queued'])[0]!.messageId
+    expect(service.resolveMaestroReturns(source, [id], 'cancel').resolved).toEqual([id])
+    await service.relayDispatchResult(a)
+    await service.reconcile()
+    await service.idle()
+    expect(peerCalls(deps)).toHaveLength(1)
+    service.setMaestroQueuePaused(source, false)
+    await service.idle()
+    expect(peerCalls(deps).map((p) => p.fromConversationId)).toEqual([child, other])
+  })
+
+  it('does not cross a manual report boundary or silently dismiss merged task warnings', async () => {
+    const { service, deps } = harness({ onResult: onSwarmWorkerResult })
+    const a = register(child, 'a')
+    const b = register(other, 'b')
+    service.setMaestroQueuePaused(source, true)
+    await service.relayDispatchResult({ ...a, outcome: { ...a.outcome, summaryText: 'Check this warning' } })
+    const caller = linked(child, source, 1)
+    await service.report(caller, { message: 'Manual report' })
+    await service.relayDispatchResult({
+      ...b,
+      outcome: { status: 'error', assistantMessageId: 'b', error: 'Test failed' },
+    })
+    await reconcileSwarmMerges(source, { branchTip: async (branch) => branch + '-tip', isAncestor: async () => true })
+    expect(listMaestroQueue(source, 'queue').mergedPending).toBe(3)
+    service.setMaestroQueuePaused(source, false)
+    await service.idle()
+    expect(peerCalls(deps).map((i) => i.kind)).toEqual(['result', 'report', 'result'])
+    expect(peerCalls(deps)[0]?.body).toContain('Check this warning')
+    expect(peerCalls(deps)[2]?.resultStatus).toBe('error')
+  })
+
+  it('recovers unfinished attempts without replaying a durably admitted batch', async () => {
+    const { service } = harness()
+    service.setMaestroQueuePaused(source, true)
+    await service.relayDispatchResult(register(child, 'a'))
+    await service.relayDispatchResult(register(other, 'b'))
+    await service.idle()
+    const records = listPeerMessagesInPhases(['queued'])
+    const nextIds = records.map((item) => item.messageId)
+    setMaestroQueuePaused(source, false)
+    beginMaestroAttempt(nextIds, 'before')
+    restartDb()
+    setMaestroQueuePaused(source, true)
+    const restarted = harness()
+    await restarted.service.reconcile()
+    await restarted.service.idle()
+    expect(listMaestroQueue(source, 'queue').items.map((item) => item.inFlight)).toEqual([false, false])
+    setMaestroQueuePaused(source, false)
+    beginMaestroAttempt(nextIds, 'after')
+    const batch = records.map((item, i) => ({
+      messageId: nextIds[i]!,
+      fromConversationId: item.fromConversationId,
+      fromConversationName: 'Worker ' + i,
+      taskKey: 'task' + i,
+    }))
+    transaction(() => {
+      upsertChatMessage({
+        id: 'admitted',
+        role: 'user',
+        source: 'conversation-message',
+        conversationId: source,
+        parts: [],
+        peer: { ...batch[0]!, kind: 'result', batch },
+        createdAt: 123,
+      })
+      admitMaestroReturns(nextIds, 'admitted')
+    })
+    restartDb()
+    const after = harness()
+    await after.service.reconcile()
+    after.service.setMaestroQueuePaused(source, false)
+    await after.service.idle()
+    expect(peerCalls(after.deps)).toHaveLength(0)
+    expect(getChatMessage(source, 'admitted')?.peer?.batch).toEqual(batch)
+    expect(listMaestroQueue(source, 'history').items.filter((item) => item.turnId === 'admitted')).toHaveLength(2)
+  })
+
+  it('rejects cancellation once admission starts', async () => {
+    let release!: () => void
+    const slot = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { service, deps } = harness({
+      startPeerTurn: vi.fn(async () => {
+        await slot
+        return { ok: true as const }
+      }),
+    })
+    const pending = service.relayDispatchResult(register(child, 'a'))
+    await vi.waitFor(() => expect(peerCalls(deps)).toHaveLength(1))
+    const id = peerCalls(deps)[0]!.messageId
+    release()
+    expect(service.resolveMaestroReturns(source, [id], 'cancel').unavailable).toEqual([id])
+    await pending
+    await service.idle()
+    expect(getPeerMessage(id)?.phase).toBe('delivered')
+  })
+
+  it('does not route an ambiguous report to the first or last worker', async () => {
+    const { service, deps } = harness()
+    const caller = linked(source, child, 2, { peerConversationIds: [child, other] })
+    expect(await service.report(caller, { message: 'feedback' })).toMatchObject({
+      ok: false,
+      code: 'no-source',
+      error: expect.stringContaining('send_to_conversation'),
+    })
+    expect(peerCalls(deps)).toEqual([])
   })
 })

@@ -18,7 +18,8 @@ export interface LinkedTurnOrigin {
   /** Persisted id of the message that started the turn. */
   messageId: string
   /** Conversation whose message or dispatch started this turn. */
-  peerConversationId: string
+  peerConversationId: string | null
+  peerConversationIds?: string[]
   hop: number
   /** The sender asked for this turn's final answer; report_to_source to it is redundant. */
   reportBack: boolean

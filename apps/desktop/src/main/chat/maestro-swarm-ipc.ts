@@ -1,5 +1,9 @@
 import type { IpcMainInvokeEvent } from 'electron'
 import type { MaestroSwarmTask } from '../../shared/maestro-swarm'
+import { z } from 'zod'
+import { getConversation } from '../store/conversations'
+import { listMaestroQueue } from '../store/maestro-queue'
+import { getConversationLinkService } from '../conversation-link-service'
 import { listSwarm, stopSwarm } from './maestro-swarm'
 
 export interface MaestroSwarmIpcRegistrar {
@@ -12,8 +16,7 @@ export interface MaestroSwarmIpcDeps {
 }
 
 export type MaestroSwarmStopResult =
-  | { ok: true; stopped: number }
-  | { ok: false; stopped: 0; error: 'invalid-conversation' }
+  { ok: true; stopped: number } | { ok: false; stopped: 0; error: 'invalid-conversation' }
 
 async function defaultStopChat(conversationId: string): Promise<void> {
   const { stopChat } = await import('./service')
@@ -24,23 +27,49 @@ function validConversationId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+const rootId = z
+  .string()
+  .min(1)
+  .max(300)
+  .refine((id) => getConversation(id)?.experience === 'maestro', 'Invalid Maestro conversation')
+const queueQuery = z.tuple([
+  rootId,
+  z.enum(['summary', 'queue', 'history']),
+  z.string().max(512).nullish(),
+  z.number().int().min(1).max(50).optional(),
+])
+const resolveRequest = z.tuple([
+  rootId,
+  z.array(z.string().trim().min(1).max(300)).min(1).max(1000),
+  z.enum(['cancel', 'dismiss']),
+])
+
 export function registerMaestroSwarmIpc(reg: MaestroSwarmIpcRegistrar, deps?: MaestroSwarmIpcDeps): void {
   const stopChat = deps?.stopChat ?? defaultStopChat
+
+  reg.mhandle('chat:maestro:queue:get', (_event, id: unknown, view: unknown, cursor: unknown, limit: unknown) =>
+    listMaestroQueue(...queueQuery.parse([id, view, cursor, limit]))
+  )
+  reg.mhandle('chat:maestro:queue:pause', async (_event, id: unknown, paused: unknown) => {
+    const service = await getConversationLinkService()
+    service.setMaestroQueuePaused(rootId.parse(id), z.boolean().parse(paused))
+  })
+  reg.mhandle('chat:maestro:queue:resolve', async (_event, id: unknown, ids: unknown, action: unknown) => {
+    const service = await getConversationLinkService()
+    return service.resolveMaestroReturns(...resolveRequest.parse([id, ids, action]))
+  })
 
   reg.mhandle('chat:maestro:swarm:get', (_event, conversationId: unknown): MaestroSwarmTask[] =>
     validConversationId(conversationId) ? listSwarm(conversationId) : []
   )
 
-  reg.mhandle(
-    'chat:maestro:swarm:stop',
-    async (_event, conversationId: unknown): Promise<MaestroSwarmStopResult> => {
-      if (!validConversationId(conversationId)) {
-        return { ok: false, stopped: 0, error: 'invalid-conversation' }
-      }
-      const { workerConversationIds } = stopSwarm(conversationId)
-      const targets = [conversationId, ...new Set(workerConversationIds.filter((id) => id !== conversationId))]
-      await Promise.allSettled(targets.map((id) => Promise.resolve().then(() => stopChat(id))))
-      return { ok: true, stopped: workerConversationIds.length }
+  reg.mhandle('chat:maestro:swarm:stop', async (_event, conversationId: unknown): Promise<MaestroSwarmStopResult> => {
+    if (!validConversationId(conversationId)) {
+      return { ok: false, stopped: 0, error: 'invalid-conversation' }
     }
-  )
+    const { workerConversationIds } = stopSwarm(conversationId)
+    const targets = [conversationId, ...new Set(workerConversationIds.filter((id) => id !== conversationId))]
+    await Promise.allSettled(targets.map((id) => Promise.resolve().then(() => stopChat(id))))
+    return { ok: true, stopped: workerConversationIds.length }
+  })
 }
