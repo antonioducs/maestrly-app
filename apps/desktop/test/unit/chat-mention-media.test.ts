@@ -36,6 +36,7 @@ import { listChatMessages, upsertChatMessage } from '../../src/main/chat/chat-st
 import { buildAntigravityPromptBlocks } from '../../src/main/chat/antigravity-subscription/session'
 import { assertAntigravityPromptFits } from '../../src/main/chat/antigravity-subscription/prompt-limit'
 import { renderNativeSeedTranscript, toModelMessages } from '../../src/main/chat/message'
+import { disposeMemoryIndexService } from '../../src/main/memory/index/memory-index-service'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 import { HOST_DESKTOP_EFFECT_CHANNELS } from '../../src/shared/host-channels'
@@ -54,6 +55,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  disposeMemoryIndexService()
   closeDb()
   rmSync(h.userData, { recursive: true, force: true })
 })
