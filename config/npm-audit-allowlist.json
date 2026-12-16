@@ -84,6 +84,15 @@
       ],
       "expiresOn": "2027-01-09",
       "reason": "Unreachable in the Node.js local ML worker: protobufjs 7.6.5 is pulled in only through @xenova/transformers 2.17.2 -> onnxruntime-web 1.14.0 -> onnx-proto 4.0.4 (overridden via protobufjs ^7.2.6 in apps/desktop/runtime-assets/local-ml/package.json). apps/desktop/runtime-assets/local-ml/runtime.mjs runs strictly in Electron's Node.js utilityProcess, where @xenova/transformers selects onnxruntime-node 1.14.0 (which depends only on onnxruntime-common, not onnx-proto or protobufjs); onnxruntime-web's Node entrypoint (dist/ort-web.node.js) also never imports onnx-proto or protobufjs (used only by the unused browser WebGL lib/onnxjs backend). Upgrading protobufjs to 8.x changes the pinned deterministic runtime archives and requires rebuilding and re-hashing manifest.json on native mac-arm64, linux-x64, and win-x64 hosts. Remove when local-ml-runtime is rebuilt with protobufjs >=8.x."
+    },
+    {
+      "package": "semver",
+      "path": "apps/desktop/runtime-assets/local-ml/node_modules/semver",
+      "advisories": [
+        "GHSA-rfgr-cjwv-66j6"
+      ],
+      "expiresOn": "2027-01-16",
+      "reason": "Unreachable in the Node.js local ML worker: semver 7.8.5 is pulled in only through @xenova/transformers 2.17.2 -> sharp 0.35.5 (^7.8.5, overridden via semver ^7.5.4 in apps/desktop/runtime-assets/local-ml/package.json). Inside sharp 0.35.5, semver is imported only by dist/libvips.{cjs,mjs} to check fixed package and host runtime version strings (pkg.config.libvips, pkg.engines.node, process.versions.node, pkg.optionalDependencies, and local libvips versions), never untrusted user or network input, so the range-parsing ReDoS in GHSA-rfgr-cjwv-66j6 cannot be triggered. Updating apps/desktop/runtime-assets/local-ml/package-lock.json changes the pinned deterministic runtime archives and requires rebuilding and re-hashing manifest.json on native mac-arm64, linux-x64, and win-x64 hosts. Remove when local-ml-runtime is rebuilt with semver >=7.8.6."
     }
   ]
 }
