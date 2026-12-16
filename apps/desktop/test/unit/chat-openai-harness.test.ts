@@ -1,3 +1,4 @@
+import { openaiModelCatalog } from '@ai-sdk/openai/internal'
 import { describe, expect, it } from 'vitest'
 import { effectiveProviderKind } from '../../src/shared/chat'
 import {
@@ -133,6 +134,74 @@ describe('OpenAI harness profile', () => {
     expect(resolveChatHarness('openai-responses', 'gpt-5.6-terra').promptProfile).toBe('maestrly-openai-generic-v1')
   })
 
+  it('keeps the existing GPT-5 minor thresholds for dotted patch releases', () => {
+    expect(resolveChatHarness('openai-responses', 'gpt-5.4.1', openAIBaseURL).capabilities).toMatchObject({
+      encryptedReasoning: true,
+      toolSearch: true,
+      nativeApplyPatch: true,
+      nativeCompaction: true,
+      reasoningContext: false,
+    })
+  })
+
+  it.each([
+    'gpt-6',
+    'gpt-6.3',
+    'gpt-6.3-astra',
+    'GPT-6.2-Sol',
+    'gpt-6.1-terra',
+    'gpt-6-luna',
+    'gpt-6-sol',
+    'gpt-6.1-sol',
+    'gpt-6-2026-10-01',
+    'gpt-6.12-astra-2026-12-01',
+    'gpt-10-mini',
+  ])('uses portable Responses features for %s without changing context or tools', (id) => {
+    const resolved = resolveChatHarness('openai-responses', id, openAIBaseURL)
+    expect(resolved.modelHarnessProfileId).toBe('openai-default-v1')
+    expect(resolved.capabilities).toMatchObject({
+      encryptedReasoning: true,
+      messagePhase: true,
+      toolSearch: true,
+      nativeShell: false,
+      nativeApplyPatch: false,
+      nativeCompaction: false,
+      reasoningContext: false,
+    })
+    expect(bypassLegacyAutoCompaction(true, resolved)).toBe(false)
+  })
+
+  it.each(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol'])('preserves optional reasoning for %s', (id) => {
+    const reasoning = openaiModelCatalog[id]?.capabilities.language?.reasoning
+    expect(reasoning?.efforts).toContain('none')
+    const { harness, capabilities } = resolveExecution('openai-responses', id, openAIBaseURL, {
+      runtimeReasoningEfforts: ['none', 'high'],
+    })
+    expect(capabilities.encryptedReasoning).toBe(reasoning?.support)
+    expect(harness.reasoning.effectiveEfforts).toEqual(['none', 'high'])
+  })
+
+  it.each(['gpt-4.6', 'gpt-6x', 'gpt-6.3x', 'gpt-6.', 'gpt-6-', 'ft:gpt-6.3-astra:org:id', 'openai/gpt-6'])(
+    'does not grant modern transport capabilities to %s',
+    (id) => {
+      expect(resolveChatHarness('openai-responses', id, openAIBaseURL).capabilities).toMatchObject({
+        encryptedReasoning: false,
+        toolSearch: false,
+        nativeCompaction: false,
+        nativeApplyPatch: false,
+      })
+    }
+  )
+
+  it.each(['o1', 'o3-mini', 'o4-mini', 'o5-2026-01-01'])('supports reasoning alone for %s', (id) => {
+    expect(resolveChatHarness('openai-responses', id, openAIBaseURL).capabilities).toMatchObject({
+      encryptedReasoning: true,
+      messagePhase: true,
+      toolSearch: false,
+      nativeCompaction: false,
+    })
+  })
+
   it('does not advertise native apply_patch for Responses gateways that do not declare the extension', () => {
     const proxied = resolveChatHarness('openai-responses', 'gpt-5.6-sol', 'http://localhost:4144/v1')
     expect(proxied.capabilities.nativeApplyPatch).toBe(false)
@@ -215,6 +284,7 @@ describe('OpenAI harness profile', () => {
         encryptedReasoning: true,
         reasoningContext: true,
         nativeCompaction: true,
+        toolSearch: true,
         parallelTools: true,
         midTurnSteering: false,
         asyncTools: false,

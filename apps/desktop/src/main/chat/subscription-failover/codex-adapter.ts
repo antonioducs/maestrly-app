@@ -176,6 +176,7 @@ function resolveReasoningEffort(
 
   const advertised = model.supportedReasoningEfforts.map((option) => option.reasoningEffort)
   const harness = harnessFor('codex-subscription', model.model, {
+    metadataOnly: true,
     ...(harnessFlags ? { flags: harnessFlags } : {}),
     runtimeReasoningEfforts: advertised,
   })

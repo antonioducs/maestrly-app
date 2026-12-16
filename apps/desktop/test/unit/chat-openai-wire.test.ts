@@ -12,7 +12,7 @@ import {
   openAIPromptCacheKey,
 } from '../../src/main/chat/harness/adapters/responses'
 import { resolveChatHarness as resolveExecution } from '../../src/main/chat/harness/execution'
-import type { ChatProviderKind } from '../../src/shared/chat'
+import { buildProviderOptions, type ChatProviderKind } from '../../src/shared/chat'
 
 const resolveChatHarness = (kind: ChatProviderKind, modelId: string, baseURL?: string) => {
   const execution = resolveExecution(kind, modelId, baseURL)
@@ -307,6 +307,66 @@ afterEach(() => {
 })
 
 describe('OpenAI Responses harness wire contract', () => {
+  it.each([
+    ['gpt-6.3-astra', 'high'],
+    ['gpt-6.1-terra', 'none'],
+    ['gpt-6-luna', 'high'],
+  ])('sends %s effort %s and deferred tools without delegating context management', async (modelId, effort) => {
+    const requests: Array<Record<string, unknown>> = []
+    const baseURL = 'https://api.openai.com/v1'
+    const provider = createOpenAI({
+      apiKey: 'test-key',
+      baseURL,
+      fetch: async (_input, init) => {
+        requests.push(JSON.parse(String(init?.body)))
+        return secondResponse()
+      },
+    })
+    const resolution = resolveChatHarness('openai-responses', modelId, baseURL)
+    const optimized = await optimizeOpenAITools(
+      {
+        notes_list: tool({
+          description: 'List notes.',
+          inputSchema: jsonSchema({ type: 'object', properties: {}, additionalProperties: false }),
+        }),
+      },
+      { enableToolSearch: resolution.capabilities.toolSearch, deferredToolNames: ['notes_list'] }
+    )
+    const options = buildProviderOptions('openai-responses', effort, {
+      reasoning: true,
+      reasoningEfforts: ['none', 'high'],
+    })
+    const result = streamText({
+      model: provider.responses(modelId),
+      messages: [{ role: 'user', content: 'List notes.' }],
+      tools: optimized.tools,
+      providerOptions: {
+        openai: {
+          ...options?.openai,
+          ...openAIHarnessProviderOptions(resolution, {
+            promptCacheKey: 'maestrly:wire',
+            reasoningEnabled: resolution.capabilities.encryptedReasoning,
+            compactionThreshold: 180_000,
+          }),
+        },
+      },
+    })
+    await result.consumeStream()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({
+      model: modelId,
+      store: false,
+      reasoning: { effort },
+      include: ['reasoning.encrypted_content'],
+      tools: [
+        { type: 'namespace', tools: [{ type: 'function', name: 'notes_list', defer_loading: true }] },
+        { type: 'tool_search' },
+      ],
+    })
+    expect(requests[0]).not.toHaveProperty('reasoning.context')
+    expect(requests[0]).not.toHaveProperty('context_management')
+  })
+
   it('preserves native IDs across stateless turns', async () => {
     const requests: Array<Record<string, unknown>> = []
     const responses = [firstResponse(), secondResponse()]
