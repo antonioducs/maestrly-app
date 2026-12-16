@@ -187,7 +187,7 @@ import {
 import {
   codexModelSupportsAudio,
   codexTextInput,
-  type CodexCollaborationMode,
+  codexTurnSettings,
   type CodexNotification,
   type CodexSandboxPolicy,
   type CodexServerRequest,
@@ -801,16 +801,8 @@ export function maestrlyAstraHostInstructions(
   )
 }
 
-/**
- * `collaborationMode` persists in the app-server thread. Explicitly send `default` in other modes so conversations
- * leaving Plan do not retain native planning instructions.
- */
-function collaborationModeFor(
-  args: RunCodexSubscriptionChatArgs,
-  hasAgents: boolean,
-  reasoningEffort: string | undefined = args.reasoningEffort
-): CodexCollaborationMode {
-  const ultraInstructions = args.maestrlyUltra
+function ultraInstructionsFor(args: RunCodexSubscriptionChatArgs, hasAgents: boolean): string | null {
+  return args.maestrlyUltra
     ? args.mode === 'design'
       ? renderDesignUltraGuidance(args.mode)
       : !hasAgents
@@ -833,15 +825,6 @@ function collaborationModeFor(
               'tool and emit multiple independent `task` calls in the same response so they run in parallel. ' +
               'Cross-check the findings, verify assumptions, and answer with maximum rigor.'
     : null
-  return {
-    mode: args.mode === 'plan' ? 'plan' : 'default',
-    settings: {
-      model: args.selection.modelId,
-      reasoning_effort: reasoningEffort && reasoningEffort !== 'off' ? reasoningEffort : null,
-      // `null` restores the official preset after a Maestrly Ultra turn; the app-server field is sticky.
-      developer_instructions: ultraInstructions,
-    },
-  }
 }
 
 export function mergeDynamicToolSets(
@@ -5510,14 +5493,17 @@ export async function runCodexSubscriptionChat(
             clientUserMessageId,
             input,
             cwd: args.cwd,
-            model: currentModelId,
             serviceTier: currentServiceTier,
             approvalPolicy: approval.approvalPolicy,
             sandboxPolicy: sandboxPolicyFor(approval.sandbox, args.cwd),
-            effort: currentReasoningEffort && currentReasoningEffort !== 'off' ? currentReasoningEffort : null,
             summary: 'auto',
             ...(runtimeProfile.personality ? { personality: runtimeProfile.personality } : {}),
-            collaborationMode: collaborationModeFor(args, dynamic.agents.length > 0, currentReasoningEffort),
+            ...codexTurnSettings(
+              args.mode === 'plan' ? 'plan' : 'default',
+              currentModelId,
+              currentReasoningEffort,
+              ultraInstructionsFor(args, dynamic.agents.length > 0)
+            ),
           },
           { timeoutMs: 0 }
         )

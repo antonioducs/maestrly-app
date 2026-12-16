@@ -16,6 +16,7 @@ import {
   CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
 } from '../../src/main/chat/codex-subscription/app-server-contract'
 import { CodexAppServerClient } from '../../src/main/chat/codex-subscription/client'
+import { codexTextInput, codexTurnSettings } from '../../src/main/chat/codex-subscription/protocol'
 import { PermissionBroker } from '../../src/main/chat/permission'
 import { dynamicToolRegistrations } from '../../src/main/chat/codex-subscription/dynamic-tools'
 import {
@@ -114,6 +115,103 @@ function modelFixture(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime', () => {
+  it('renders Ultra alongside the Default catalog preset on gpt-6.3-astra', async () => {
+    // debug prompt-input has no per-turn flags. Capture the actual rendered input on loopback
+    // and stop there, without credentials or a model. Use separate threads to exclude history.
+    const home = mkdtempSync(path.join(os.tmpdir(), 'maestrly-codex-ultra-'))
+    const model = 'gpt-6.3-astra'
+    const preset = 'Use the catalog Default preset.'
+    const ultra = 'Maestrly Ultra mode is active. Investigate deeply and critically verify the result.'
+    const requests: Array<{ model: string; input: Array<{ role?: string }> }> = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      if (request.url === '/v1/responses') requests.push(JSON.parse(body))
+      response.writeHead(400).end()
+    })
+    let client: CodexAppServerClient | undefined
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const { port } = server.address() as { port: number }
+      writeFileSync(
+        path.join(home, 'config.toml'),
+        [
+          'model_provider = "fixture"',
+          '[model_providers.fixture]',
+          'name = "Fixture"',
+          `base_url = "http://127.0.0.1:${port}/v1"`,
+          'wire_api = "responses"',
+        ].join('\n')
+      )
+      const fixture = modelFixture({
+        slug: model,
+        model_messages: { instructions_template: 'You are Codex.', collaboration_modes: { default: preset, plan: null } },
+      })
+      writeFileSync(path.join(home, 'models_cache.json'), JSON.stringify({ models: [fixture] }))
+      const override = await ensureNativeSubagentCatalogOverride(home)
+      if (!override) throw new Error('Missing test catalog')
+      client = await CodexAppServerClient.connect({
+        binaryPath: expectedBinary,
+        binaryArgs: [...APP_SERVER_ARGS, ...modelCatalogOverrideArgs(override)],
+        clientInfo: { name: 'maestrly', title: 'Maestrly', version: 'test' },
+        capabilities: { experimentalApi: true },
+        cwd: home,
+        env: { CODEX_HOME: home, HOME: home, HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1' },
+        unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
+        unsetEnvPrefixes: CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
+      })
+      const active = client
+      const runTurn = async (threadId: string, settings: ReturnType<typeof codexTurnSettings>) => {
+        const completed = new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Turn did not complete')), 12_000)
+          const unsubscribe = active.onNotification(({ method, params }) => {
+            if (method === 'turn/completed' && (params as { threadId: string }).threadId === threadId) {
+              clearTimeout(timer)
+              unsubscribe()
+              resolve()
+            }
+          })
+        })
+        await Promise.all([active.startTurn({ threadId, input: [codexTextInput('hello')], ...settings }), completed])
+      }
+      for (const settings of [
+        {
+          model,
+          effort: 'high',
+          collaborationMode: {
+            mode: 'default' as const,
+            settings: { model, reasoning_effort: 'high', developer_instructions: ultra },
+          },
+        },
+        codexTurnSettings('default', model, 'high', ultra),
+      ]) {
+        const { thread } = await client.startThread({
+          cwd: home,
+          model,
+          modelProvider: 'fixture',
+          ephemeral: true,
+          sandbox: 'read-only',
+        })
+        // Newer runtimes omit the initial Default preset. Switch out of Plan to force its rendering.
+        await runTurn(thread.id, codexTurnSettings('plan', model, 'high', null))
+        await runTurn(thread.id, settings)
+      }
+      expect(requests.map((request) => request.model)).toEqual([model, model, model, model])
+      const [, before, , after] = requests.map(({ input }) =>
+        JSON.stringify(input.filter((item) => item.role === 'developer'))
+      )
+      expect(before).toContain(preset)
+      expect(JSON.stringify(requests[1].input)).not.toContain(ultra)
+      expect(after).toContain(preset)
+      expect(after).toContain(ultra)
+    } finally {
+      await client?.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      resetNativeSubagentCatalogOverrideCache(home)
+      await removeTemporaryDirectory(home)
+    }
+  }, 60_000)
+
   it('recognizes both turn controls on an idle ephemeral thread without a model turn', async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'maestrly-turn-controls-'))
     let client: CodexAppServerClient | undefined

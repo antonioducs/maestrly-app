@@ -253,6 +253,29 @@ export interface CodexTurnStartParams {
   personality?: CodexPersonality | null
   outputSchema?: unknown
   collaborationMode?: CodexCollaborationMode | null
+  additionalContext?: Record<string, { kind: 'application' | 'untrusted'; value: string }> | null
+}
+
+/**
+ * The catalog takes precedence over collaboration-mode instructions. Keep host text in its own
+ * developer context and explicitly reset both sticky fields when leaving Plan or Ultra.
+ */
+export function codexTurnSettings(
+  mode: CodexCollaborationMode['mode'],
+  model: string,
+  reasoningEffort: string | undefined,
+  ultraInstructions: string | null
+): Pick<CodexTurnStartParams, 'model' | 'effort' | 'collaborationMode' | 'additionalContext'> {
+  const effort = reasoningEffort && reasoningEffort !== 'off' ? reasoningEffort : null
+  return {
+    model,
+    effort,
+    collaborationMode: {
+      mode,
+      settings: { model, reasoning_effort: effort, developer_instructions: null },
+    },
+    additionalContext: ultraInstructions ? { maestrly_ultra: { kind: 'application', value: ultraInstructions } } : {},
+  }
 }
 
 export interface CodexTurnStartResponse {
