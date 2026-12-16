@@ -108,7 +108,7 @@ const PERMISSION_OPTIONS = [
 
 const sessions = new Map()
 const metaPath = (id) => path.join(conversationsDir, `${id}.meta`)
-const authenticated = () => existsSync(tokenPath)
+const authenticated = () => existsSync(tokenPath) || existsSync(tokenPath + '-unified')
 const tierMeta = () =>
   process.env.FAKE_ACP_TIER
     ? { _meta: { antigravity: { tier: { name: process.env.FAKE_ACP_TIER, id: 'g1-pro-tier', upgradeUri: '' } } } }
@@ -124,6 +124,47 @@ const USAGE_REPORT = [
   '- **Claude and GPT models**',
   '  - **Weekly Limit Remaining:** 100% remaining',
 ].join('\n')
+
+// Interactive CLI mode. Deliberately echo the answer like the real CLI, but never put it in the fixture log.
+if (process.argv[2] === 'login' && process.argv[3] === '--no-browser') {
+  log({ method: 'cli/login', pid: process.pid })
+  if (
+    process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE !== '1' ||
+    process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== 'true' ||
+    process.env.USERPROFILE !== process.env.HOME ||
+    geminiHome !== path.join(process.env.HOME, '.gemini')
+  )
+    process.exit(2)
+  process.stdout.write(
+    'Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?'
+  )
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const redirect = scenario === 'bad-redirect' ? 'https://example.test/' : 'https://antigravity.google/oauth-callback'
+  process.stdout.write('redirect_uri=' + encodeURIComponent(redirect) + '&state=fixture&response_type=code\n\n')
+  process.stdout.write('Paste the authorization code (or full callback URL) and press Enter:\n')
+  if (scenario !== 'login-eof') {
+    for await (const answer of readline.createInterface({ input: process.stdin })) {
+      process.stdout.write(answer + '\n')
+      if (scenario === 'login-rejected') {
+        process.stderr.write('Rejected ' + answer)
+        process.exit(1)
+      }
+      if (answer !== '4/fixture' && !answer.startsWith('https://antigravity.google/oauth-callback?')) process.exit(1)
+      mkdirSync(acpHome, { recursive: true })
+      writeFileSync(
+        tokenPath + (scenario === 'legacy-login' ? '' : '-unified'),
+        JSON.stringify({
+          id_token_email: 'test@example.test',
+          tier_display_name: 'Google AI Ultra',
+        })
+      )
+      process.stdout.write('Signed in as test@example.test (Google AI Ultra).\n')
+      process.exit(0)
+    }
+  }
+  process.stderr.write('Error: login cancelled: no authorization code was entered\n')
+  process.exit(1)
+}
 
 // Non-interactive CLI mode (`antigravity -p "/usage" --output-format json`).
 const cliPromptIndex = process.argv.indexOf('-p')
@@ -561,14 +602,16 @@ async function handle(message) {
       })
     }
     case 'authenticate':
-      if (scenario === 'auth-browser') {
+      if (scenario === 'auth-browser' || scenario === 'onboarding') {
         spawn(
           '/bin/sh',
           [
             '-c',
             process.env.BROWSER.replace('%s', '"$1"'),
             'browser',
-            'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2Fauth%2Fcallback',
+            scenario === 'onboarding'
+              ? 'http://127.0.0.1:32123/onboarding?login&acpOnboarding'
+              : 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2Fauth%2Fcallback',
           ],
           { stdio: 'ignore' }
         )

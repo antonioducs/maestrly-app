@@ -4,10 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { AcpClient, type AcpClientOptions } from '../chat/acp/client'
 import type { AcpInitializeResult } from '../chat/acp/protocol'
-import { isRecord } from './npm-registry'
+import { runAntigravityManualLogin } from '../chat/antigravity-subscription/manual-login'
+import { compareStableVersions, isRecord } from './npm-registry'
 import { hostRuntimeTarget, type RuntimeAssetDefinition, type RuntimeTargetId } from './registry'
 
-export const ANTIGRAVITY_COMPATIBILITY_REVISION = 2
+export const ANTIGRAVITY_COMPATIBILITY_REVISION = 3
 
 /** Explicit allowlist: no inherited Google tokens, proxy settings, application credentials or personal config. */
 export function antigravityValidationEnvironment(
@@ -91,12 +92,14 @@ export async function validateAntigravityRuntime(
     await mkdir(cwd, { mode: 0o700 })
     await access(path.join(installationPath, entry.executablePath), constants.X_OK)
     deadline.throwIfAborted()
+    const command = path.join(installationPath, entry.executablePath)
+    const env = antigravityValidationEnvironment(home, dependencies.inheritedEnv)
     const started = await (dependencies.start ?? AcpClient.start)(
       {
-        command: path.join(installationPath, entry.executablePath),
+        command,
         args: ['acp', '--process-per-session', '--disable-telemetry', '--include-default-customizations=false'],
         cwd,
-        env: antigravityValidationEnvironment(home, dependencies.inheritedEnv),
+        env,
         clientInfo: { name: 'maestrly', version: 'runtime-validation' },
       },
       deadline
@@ -121,6 +124,11 @@ export async function validateAntigravityRuntime(
     )
       throw new Error('Incompatible Antigravity ACP initialize response')
     deadline.throwIfAborted()
+    // ACP still advertises oauth-personal when it only opens a host-local onboarding page.
+    // Test the actual URL and code prompt on newer releases, without a browser or credentials.
+    if ((compareStableVersions(definition.version, '1.5.29') ?? 0) > 0) {
+      await runAntigravityManualLogin({ command, args: [], cwd, env }, deadline, 'probe')
+    }
   } finally {
     await client?.close(1_000).catch(() => undefined)
     await rm(temporary, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 })

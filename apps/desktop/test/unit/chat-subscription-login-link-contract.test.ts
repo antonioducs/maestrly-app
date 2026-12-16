@@ -12,7 +12,9 @@ const serviceSource = readFileSync(new URL('../../src/main/chat/service.ts', imp
 describe('subscription sign-in link contract', () => {
   it('shows the pending sign-in page only while signing in, with copy and open actions', () => {
     expect(subscriptionAccount).toContain('const pendingLoginUrl = signingIn ? status?.authUrl : undefined')
-    expect(subscriptionAccount).toContain('{pendingLoginUrl && (')
+    expect(subscriptionAccount.replace(/\s+/g, ' ')).toContain(
+      "{pendingLoginUrl && (providerKind !== 'antigravity-subscription' || fleetLoginUrlAllowed('antigravity', pendingLoginUrl)) && ("
+    )
     expect(subscriptionAccount).toContain('navigator.clipboard.writeText(text)')
     expect(subscriptionAccount).toContain('window.api.openExternalUrl(pendingLoginUrl)')
     expect(subscriptionAccount).toContain("t('settings.subscriptionLoginLinkHint')")

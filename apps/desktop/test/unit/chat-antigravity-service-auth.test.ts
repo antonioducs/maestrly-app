@@ -52,7 +52,7 @@ describe('Google AI sign-in browser', () => {
     expect(auth.login()).toEqual({ ok: true, status: { state: 'signing-in', authenticated: false } })
     await expect.poll(() => openBrowser.mock.calls.length).toBe(1)
     expect(openBrowser).toHaveBeenCalledWith(AUTH_URL)
-    expect(sign.login).toHaveBeenCalledWith(expect.any(AbortSignal), expect.any(Function))
+    expect(sign.login).toHaveBeenCalledWith(expect.any(AbortSignal), expect.any(Function), expect.any(Function), true)
     expect(auth.status()).toEqual({ state: 'signing-in', authenticated: false, authUrl: AUTH_URL })
     expect(broadcasts.at(-1)).toEqual({ state: 'signing-in', authenticated: false, authUrl: AUTH_URL })
     sign.finish(true)

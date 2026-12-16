@@ -524,7 +524,7 @@ import { isChatMode, normalizeChatMode } from '../../shared/chat-mode'
 import type { MaestroOrchestratorProfileV1, MaestroTurnSnapshotV1 } from '../../shared/maestro'
 import { tFor, tMain } from '../i18n'
 import { getMainWebContents, sendToConversation } from '../window-ipc'
-import { sendToRemoteMains } from '../remote-ui-targets'
+import { isRemoteUiTarget, sendToRemoteMains } from '../remote-ui-targets'
 import { registerSubagentProfileIpc } from './subagent-profile-ipc'
 import { registerMaestroIpc } from './maestro-ipc'
 import { maestroSwarmStatePart, reconcileSwarmMerges } from './maestro-swarm'
@@ -1841,13 +1841,7 @@ const antigravityAuth = new AntigravityServiceAuth({
 
 function broadcastAntigravityAuth(status: ChatSubscriptionAuthStatus): void {
   notifyChatRunnerCapabilityChanges(authChangeResetsRunnerCatalog(status))
-  const wc = getMainWebContents()
-  if (!wc || wc.isDestroyed()) return
-  try {
-    wc.send('chat:antigravity-subscription:auth-changed', status)
-  } catch {
-    /* window closed during authentication transition */
-  }
+  sendToMainRenderers('chat:antigravity-subscription:auth-changed', status)
 }
 
 async function validateAntigravityModelSelection(
@@ -10654,13 +10648,23 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
       return accountId ? { ...status, accountId } : status
     }
   )
-  deps.mhandle('chat:antigravity-subscription:login', async (_event, payload?: { accountId?: string | null }) => {
+  deps.mhandle('chat:antigravity-subscription:login', async (event, payload?: { accountId?: string | null }) => {
     const accountId = payload?.accountId ?? null
     if (!validSubscriptionAccountId('antigravity-subscription', accountId)) {
       return { ok: false, error: 'invalid-account' }
     }
-    return antigravityAuth.login(accountId)
+    return antigravityAuth.login(accountId, isRemoteUiTarget(event.sender))
   })
+  deps.mhandle(
+    'chat:antigravity-subscription:submit-code',
+    async (_event, payload?: { accountId?: string | null; code?: unknown }) => {
+      const accountId = payload?.accountId ?? null
+      if (!validSubscriptionAccountId('antigravity-subscription', accountId)) {
+        return { ok: false, error: 'unknown-account' }
+      }
+      return antigravityAuth.submitCode(accountId, payload?.code)
+    }
+  )
   deps.mhandle('chat:antigravity-subscription:logout', async (_event, payload?: { accountId?: string | null }) => {
     const accountId = payload?.accountId ?? null
     if (!validSubscriptionAccountId('antigravity-subscription', accountId)) {

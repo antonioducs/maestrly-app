@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Copy, ExternalLink, Loader2 } from 'lucide-react'
 import type { HostView } from '../../../../shared/hosts'
-import { CLAUDE_LOGIN_CODE_MAX_LENGTH, type ChatSubscriptionCodeResult } from '../../../../shared/chat'
+import type { ChatSubscriptionCodeResult } from '../../../../shared/chat'
 import { CLAUDE_CODE_SETUP_DOCS_URL, claudeCodeSetupCommand, type ClaudeCodeSetupNeed } from './claude-code-setup'
+import {
+  createManualSignInSubmitter,
+  MANUAL_SIGN_IN_COPY,
+  MANUAL_SIGN_IN_MAX_LENGTH,
+  type ManualSignInProviderKind,
+  type ManualSignInState,
+} from './manual-sign-in'
 import { cn } from '@/lib/utils'
 import { inputCls, linkButtonCls, secondaryButtonCls } from './account-ui'
 
@@ -17,11 +24,14 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       type="button"
       className={secondaryButtonCls}
       onClick={() =>
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true)
-          clearTimeout(timer.current)
-          timer.current = setTimeout(() => setCopied(false), 2000)
-        })
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            setCopied(true)
+            clearTimeout(timer.current)
+            timer.current = setTimeout(() => setCopied(false), 2000)
+          })
+          .catch(() => undefined)
       }
     >
       {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -97,52 +107,64 @@ export function ClaudeCodeSetupNotice({
   )
 }
 
-const CODE_ERROR_KEYS: Record<NonNullable<ChatSubscriptionCodeResult['error']>, string> = {
-  'invalid-code': 'settings.claudeSubscriptionCodeInvalid',
-  'not-waiting': 'settings.claudeSubscriptionCodeExpired',
-  'unknown-account': 'settings.claudeSubscriptionCodeFailed',
-}
-
 /**
- * The fallback of a Claude sign-in: a page that shows a code, for when the browser does not open (a Linux session
- * without a default browser) or its redirect cannot reach Claude Code (a remote host).
+ * Manual sign-in completion for subscriptions that accept a pasted authorization code or full callback URL (Claude
+ * fallback and Google AI 1.5.32). Keeps no persistence or logs and blocks duplicate submissions.
  */
-export function ClaudeManualSignIn({
+export function SubscriptionManualSignIn({
+  providerKind,
   manualUrl,
   submitCode,
 }: {
+  providerKind: ManualSignInProviderKind
   manualUrl: string
   submitCode: (code: string) => Promise<ChatSubscriptionCodeResult>
 }) {
   const { t } = useTranslation('chat')
+  const copy = MANUAL_SIGN_IN_COPY[providerKind]
+  const maxLength = MANUAL_SIGN_IN_MAX_LENGTH[providerKind]
   const [code, setCode] = useState('')
-  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle')
+  const [state, setState] = useState<ManualSignInState>('idle')
   const [error, setError] = useState<string | null>(null)
+  const submitCodeRef = useRef(submitCode)
+  submitCodeRef.current = submitCode
+
+  const submitter = useMemo(
+    () => createManualSignInSubmitter(providerKind, (value) => submitCodeRef.current(value)),
+    [providerKind, manualUrl]
+  )
+
+  useEffect(() => {
+    setCode('')
+    setState('idle')
+    setError(null)
+    return () => submitter.reset()
+  }, [submitter])
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!code.trim() || state === 'sending') return
-    setState('sending')
-    setError(null)
-    try {
-      const result = await submitCode(code.trim())
-      if (result.ok) {
-        setCode('')
-        setState('sent')
-        return
-      }
-      setError(t(result.error ? CODE_ERROR_KEYS[result.error] : 'settings.claudeSubscriptionCodeFailed'))
-    } catch {
-      setError(t('settings.claudeSubscriptionCodeFailed'))
+    const outcome = await submitter.submit(code, () => {
+      setState('sending')
+      setError(null)
+    })
+    if (outcome.status === 'ignored') return
+    if (outcome.status === 'sent') {
+      setCode('')
+      setState('sent')
+      return
     }
+    setError(t(outcome.errorKey))
     setState('idle')
   }
+
   return (
     <div
-      data-claude-manual-sign-in
+      data-subscription-manual-sign-in={providerKind}
+      data-claude-manual-sign-in={providerKind === 'claude-subscription' ? '' : undefined}
       className="mt-3 rounded-md border border-amber-400/25 bg-amber-400/[0.06] px-3 py-2.5 text-[12px]"
     >
-      <p className="font-medium text-amber-100">{t('settings.claudeSubscriptionManualTitle')}</p>
-      <p className="mt-0.5 text-muted-foreground">{t('settings.claudeSubscriptionManualHint')}</p>
+      <p className="font-medium text-amber-100">{t(copy.title)}</p>
+      <p className="mt-0.5 text-muted-foreground">{t(copy.hint)}</p>
       <div className="mt-2 flex items-center gap-2">
         <code
           className="min-w-0 flex-1 select-all truncate rounded bg-black/30 px-2 py-1.5 font-mono text-[11px] text-foreground/80"
@@ -150,37 +172,43 @@ export function ClaudeManualSignIn({
         >
           {manualUrl}
         </code>
-        <CopyButton text={manualUrl} label={t('settings.claudeSubscriptionManualCopy')} />
+        <CopyButton text={manualUrl} label={t(copy.copy)} />
         <button type="button" className={secondaryButtonCls} onClick={() => void window.api.openExternalUrl(manualUrl)}>
           <ExternalLink className="h-3.5 w-3.5" />
-          {t('settings.claudeSubscriptionManualOpen')}
+          {t(copy.open)}
         </button>
       </div>
       <form className="mt-2 flex items-end gap-2" onSubmit={(event) => void submit(event)}>
         <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted-foreground">
-          {t('settings.claudeSubscriptionCodeLabel')}
+          {t(copy.codeLabel)}
           <input
             className={cn(inputCls, 'font-mono')}
             value={code}
-            maxLength={CLAUDE_LOGIN_CODE_MAX_LENGTH}
+            maxLength={maxLength}
+            disabled={state === 'sending' || (providerKind === 'antigravity-subscription' && state === 'sent')}
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
             spellCheck={false}
-            placeholder={t('settings.claudeSubscriptionCodePlaceholder')}
+            placeholder={t(copy.codePlaceholder)}
             onChange={(event) => {
+              if (state === 'sent') {
+                submitter.reset()
+                setState('idle')
+              }
               setCode(event.target.value)
               setError(null)
-              if (state === 'sent') setState('idle')
             }}
           />
         </label>
-        <button type="submit" className={secondaryButtonCls} disabled={!code.trim() || state === 'sending'}>
+        <button type="submit" className={secondaryButtonCls} disabled={!code.trim() || state !== 'idle'}>
           {state === 'sending' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {t('settings.claudeSubscriptionCodeSubmit')}
+          {t(copy.codeSubmit)}
         </button>
       </form>
       {state === 'sent' && (
         <p role="status" className="mt-2 text-muted-foreground">
-          {t('settings.claudeSubscriptionCodeSent')}
+          {t(copy.codeSent)}
         </p>
       )}
       {error && (

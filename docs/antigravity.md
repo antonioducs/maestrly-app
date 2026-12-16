@@ -4,12 +4,14 @@ Maestrly's desktop chat can use a Google AI Pro or Ultra plan through Google's
 official Antigravity CLI (`antigravity acp --process-per-session`, version 1.5.29
 or a newer validated release). In **Settings › Maestrly Chat › Accounts**, choose
 **Add account**, pick **Google AI**, and choose **Sign in with Google**. The first
-sign-in downloads the CLI; then complete Google's sign-in in your browser and
-choose a model in the conversation model picker. On macOS and Linux, Maestrly
-opens Google's page in your default browser and also shows the link with
-**Copy link** and **Open in browser** while it waits, in case no browser opened.
-Google rejects this sign-in in embedded browsers, so finish it in a regular
-browser on the same computer. To add another Google account with its own label,
+sign-in downloads the CLI. Complete Google's sign-in in a regular browser.
+Maestrly opens the page locally and shows the link in the account card. If
+the browser is on another computer, copy the link there. Paste the authorization
+code or the full `https://antigravity.google/oauth-callback?…` URL into the
+same card and submit it. Keep the code private. Choose a model in the
+conversation model picker after the account connects.
+
+To add another Google account with its own label,
 choose **Add account** again, or **Connect another Google AI account** in an
 account's **⋯** menu. An eligible Google AI plan and an internet connection are
 required.
@@ -46,7 +48,9 @@ Maestrly reads Google's official Antigravity CLI auto-updater manifests, verifie
 canonical `storage.googleapis.com/antigravity-public/antigravity-cli/` artifact
 URLs and Google's published SHA-512 digests, extracts the binary, and validates
 it with a credential-free `antigravity acp --process-per-session` handshake
-before activating it. Downloads have size limits and verified SHA-512 integrity,
+before activating it. For releases newer than 1.5.29 it also checks that
+`login --no-browser` prints an allowed Google OAuth URL and prompts for a code,
+then closes the input without signing in. Downloads have size limits and verified SHA-512 integrity,
 and accepted versions support offline verification and rollback.
 
 Failed updates keep the current version. Existing conversations retain their
@@ -66,11 +70,13 @@ Use matching desktop, gateway, and bot-image releases that support Google AI.
 
 This starts a separate Google session in the environment; it does not transfer
 the computer's credential. First-time setup downloads the runtime before opening
-the Google page in your computer's browser. The app relays the callback to the
-environment's loopback listener. Cancel stops preparation or sign-in and cleans
-up an account slot created for that attempt. If the callback port is occupied on
-your computer, close the other sign-in and retry; this provider has no device-code
-fallback. All bots in that environment can use its connected accounts.
+the Google page in your computer's browser. With CLI 1.5.32 and newer, paste
+the code or full callback URL into the sign-in dialog. With CLI 1.5.29, Maestrly
+relays a loopback callback when available. If the CLI opens a local onboarding
+page instead, Maestrly switches to the same code prompt.
+If the callback port is occupied on your computer, close the other sign-in and retry.
+Cancel stops preparation or sign-in and cleans up an account slot created
+for that attempt. All bots in that environment can use its connected accounts.
 
 The environment's **Settings → Components** section shows its ACP version, a pending
 version while work still uses the old process, and update status. **Check for
@@ -220,10 +226,11 @@ Maestrly stops with that cause instead of compacting the history.
 Each Google account gets its own app-owned home directory in the profile, created
 with owner-only permissions. The Antigravity CLI runs with
 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, keeping its Google sign-in in
-`.gemini/antigravity-cli/antigravity-oauth-token` inside that directory rather
-than the OS secure store. Maestrly reads only the account identifier
+`.gemini/antigravity-cli/antigravity-oauth-token-unified` on 1.5.32 and newer
+or `.gemini/antigravity-cli/antigravity-oauth-token` on older releases.
+The unified file takes precedence when both exist. Maestrly reads only the account identifier
 (`id_token_email`, falling back to `project_id`) from that file to tell accounts
-apart; it never reads, logs, or copies the tokens. The plan name the server
+apart. It never logs or copies the tokens. The plan name the server
 reports is kept in `maestrly-account.json` in the same directory. Do not copy
 these files into project files or commit them.
 
