@@ -12,8 +12,9 @@ function fixture(messages: unknown[], failure?: Error) {
   }
   const manager = {
     assertAccountIdentity: vi.fn(),
+    getResolvedModelId: vi.fn((modelId: string) => modelId),
     assertSubscriptionRuntimeAccount: vi.fn(),
-    createQuery: vi.fn(() => query),
+    createQuery: vi.fn((_input: { options: Record<string, unknown> }) => query),
   }
   return {
     query,
@@ -22,7 +23,7 @@ function fixture(messages: unknown[], failure?: Error) {
       manager: manager as any,
       accountIdentity: { fingerprint: 'a', epoch: 1 },
       cwd: '/tmp',
-      modelId: 'm',
+      modelId: 'claude-opus-4-6',
       system: 'system',
       prompt: 'summarize',
       signal: new AbortController().signal,
@@ -73,10 +74,13 @@ it('sends images through the gated prompt with no tools or resumable session', a
   const f = fixture([{ type: 'result', subtype: 'success', usage: {}, total_cost_usd: 0 }])
   await summarizeWithClaudeRuntime({
     ...f.args,
+    modelId: 'claude-sonnet-5-5',
     images: [{ name: 'x', mediaType: 'image/png', base64: 'YWJj', dataUrl: 'data:image/png;base64,YWJj' }],
   })
   const input = (f.manager.createQuery.mock.calls as any)[0][0]
+  expect(input.options).not.toHaveProperty('thinking')
   expect(input.options).toMatchObject({
+    effort: 'low',
     tools: [],
     allowedTools: [],
     mcpServers: {},
@@ -127,37 +131,64 @@ it('redacts credentials from public helper diagnostics', async () => {
   })
 })
 
-it('disables thinking, background SDK features and multi-turn execution when effort is omitted or off', async () => {
-  const f = fixture([{ type: 'result', subtype: 'success', result: 'summary', usage: {}, total_cost_usd: 0 }])
-  await summarizeWithClaudeRuntime({ ...f.args, effort: 'off' })
-
-  expect(f.manager.createQuery).toHaveBeenCalledWith(
-    expect.objectContaining({
-      options: expect.objectContaining({
-        maxTurns: 1,
-        thinking: { type: 'disabled' },
-        settings: {
-          promptSuggestionEnabled: false,
-          autoMemoryEnabled: false,
-          autoCompactEnabled: false,
-          precomputeCompactionEnabled: false,
-        },
-      }),
-    })
-  )
-  const passedOptions = (
-    f.manager.createQuery.mock.calls as unknown as Array<[{ options: Record<string, unknown> }]>
-  )[0]?.[0].options
-  expect(passedOptions).not.toHaveProperty('effort')
+it.each([
+  ['claude-opus-5-5', undefined],
+  ['claude-opus-5-5[1m]', 'off'],
+  ['claude-sonnet-5-5', 'off'],
+  ['claude-fable-5', undefined],
+  ['claude-fable-5-1', 'off'],
+  ['claude-fable-5-2', 'invalid'],
+  ['opus[1m]', 'off'],
+  ['sonnet', undefined],
+  ['fable', undefined],
+  ['default', undefined],
+])('requests minimum effort without disabling thinking for %s (effort %s)', async (modelId, effort) => {
+  const f = fixture([{ type: 'result', subtype: 'success', result: 'summary', usage: {} }])
+  await summarizeWithClaudeRuntime({ ...f.args, modelId, effort })
+  const [{ options }] = f.manager.createQuery.mock.calls[0]!
+  expect(options).toMatchObject({ model: modelId, effort: 'low' })
+  expect(options).not.toHaveProperty('thinking')
 })
+
+it('uses the cached alias resolution for capabilities without changing the requested model', async () => {
+  const f = fixture([{ type: 'result', subtype: 'success', result: 'summary', usage: {} }])
+  f.manager.getResolvedModelId.mockReturnValue('claude-opus-5')
+  await summarizeWithClaudeRuntime({ ...f.args, modelId: 'opus' })
+  const [{ options }] = f.manager.createQuery.mock.calls[0]!
+  expect(options).toMatchObject({ model: 'opus', thinking: { type: 'disabled' } })
+  expect(options).not.toHaveProperty('effort')
+})
+
+it.each(['claude-opus-4-6', 'claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001', 'claude-haiku-5-5'])(
+  'disables thinking, background SDK features and multi-turn execution for %s with effort off',
+  async (modelId) => {
+    const f = fixture([{ type: 'result', subtype: 'success', result: 'summary', usage: {}, total_cost_usd: 0 }])
+    await summarizeWithClaudeRuntime({ ...f.args, modelId, effort: 'off' })
+
+    expect(f.manager.createQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({
+          maxTurns: 1,
+          thinking: { type: 'disabled' },
+          settings: {
+            promptSuggestionEnabled: false,
+            autoMemoryEnabled: false,
+            autoCompactEnabled: false,
+            precomputeCompactionEnabled: false,
+          },
+        }),
+      })
+    )
+    const [{ options: passedOptions }] = f.manager.createQuery.mock.calls[0]!
+    expect(passedOptions).not.toHaveProperty('effort')
+  }
+)
 
 it('passes explicit effort without disabling thinking and preserves fastMode settings', async () => {
   const f = fixture([{ type: 'result', subtype: 'success', result: 'summary', usage: {}, total_cost_usd: 0 }])
-  await summarizeWithClaudeRuntime({ ...f.args, effort: 'medium', fastMode: true })
+  await summarizeWithClaudeRuntime({ ...f.args, modelId: 'claude-opus-5-5', effort: 'medium', fastMode: true })
 
-  const passedOptions = (
-    f.manager.createQuery.mock.calls as unknown as Array<[{ options: Record<string, unknown> }]>
-  )[0]?.[0].options
+  const [{ options: passedOptions }] = f.manager.createQuery.mock.calls[0]!
   expect(passedOptions).toMatchObject({
     effort: 'medium',
     maxTurns: 1,

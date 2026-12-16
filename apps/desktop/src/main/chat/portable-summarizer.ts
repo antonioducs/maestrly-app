@@ -18,7 +18,7 @@ import type {
 } from './github-copilot/manager'
 import { queueGitHubCopilotSessionCleanup } from './github-copilot/session-store'
 import type { ClaudeSubscriptionAccountIdentity, ClaudeSubscriptionManager } from './claude-agent-sdk/manager'
-import { buildClaudeFastModeSettings } from './claude-agent-sdk/options'
+import { buildClaudeAuxiliaryReasoning, buildClaudeFastModeSettings } from './claude-agent-sdk/options'
 import { CLAUDE_DISALLOWED_NATIVE_TOOLS } from './claude-agent-sdk/tools'
 import { gatedClaudeHumanPrompt, gatedClaudeHumanText } from './claude-agent-sdk/user-prompt'
 import { classifyClaudeQuotaFailure, type ClaudeQuotaClassification } from './claude-agent-sdk/quota-error'
@@ -152,13 +152,6 @@ export async function summarizeWithClaudeRuntime(args: {
 }): Promise<IsolatedSummaryResult> {
   args.signal.throwIfAborted()
   args.manager.assertAccountIdentity(args.accountIdentity)
-  const effort = ['low', 'medium', 'high', 'xhigh', 'max'].find((value) => value === args.effort) as
-    | 'low'
-    | 'medium'
-    | 'high'
-    | 'xhigh'
-    | 'max'
-    | undefined
   const prompt = args.images?.length
     ? gatedClaudeHumanPrompt([
         ...args.images.map((image) => ({
@@ -178,7 +171,7 @@ export async function summarizeWithClaudeRuntime(args: {
         cwd: args.cwd,
         model: args.modelId,
         maxTurns: 1,
-        ...(effort ? { effort } : { thinking: { type: 'disabled' as const } }),
+        ...buildClaudeAuxiliaryReasoning(args.manager.getResolvedModelId(args.modelId), args.effort),
         systemPrompt: args.system,
         settingSources: [],
         settings: {

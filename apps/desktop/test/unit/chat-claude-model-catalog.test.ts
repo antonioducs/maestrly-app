@@ -40,7 +40,7 @@ describe('Claude remote model catalog', () => {
       { id: 'claude-mythos-5-1' },
     ])
     expect(models.map((model) => model.id)).toEqual(['claude-fable-5-1', 'claude-opus-4-6', 'claude-opus-4-8'])
-    expect(models[0]?.behavesAs).toBe('claude-fable-5')
+    expect(models[0]?.behavesAs).toBe('claude-fable-5-2')
   })
 
   it('discovers public Anthropic models and exposes sanitized picker rows', async () => {
@@ -58,11 +58,44 @@ describe('Claude remote model catalog', () => {
     expect(claudeModelPickerSnapshot()).toMatchObject({
       replaceBuiltInOptions: false,
       options: expect.arrayContaining([
-        expect.objectContaining({ model: 'claude-fable-5-1', behavesAs: 'claude-fable-5' }),
-        expect.objectContaining({ model: 'claude-opus-4-8', behavesAs: 'claude-opus-4-6' }),
+        expect.objectContaining({ model: 'claude-fable-5-1', behavesAs: 'claude-fable-5-2' }),
+        expect.objectContaining({ model: 'claude-opus-4-8', behavesAs: 'claude-opus-5-5' }),
       ]),
     })
     expect(JSON.parse(state.disk.get('chat.claude.modelCatalog')!)).toMatchObject({ source: 'models.dev' })
+  })
+
+  it('recomputes behavior for unknown versions even when the cached picker predates the runtime', async () => {
+    state.disk.set(
+      'chat.claude.modelCatalog',
+      JSON.stringify({
+        at: Date.now(),
+        source: 'models.dev',
+        models: ['fable', 'haiku', 'opus', 'sonnet'].map((family) => ({
+          id: `claude-${family}-99`,
+          behavesAs: 'claude-opus-4-6',
+        })),
+      })
+    )
+    expect(claudeModelPickerSnapshot()?.options).toMatchObject([
+      { model: 'claude-fable-99', behavesAs: 'claude-fable-5-2' },
+      { model: 'claude-haiku-99', behavesAs: 'claude-haiku-5-5' },
+      { model: 'claude-opus-99', behavesAs: 'claude-opus-5-5' },
+      { model: 'claude-sonnet-99', behavesAs: 'claude-sonnet-5-5' },
+    ])
+  })
+
+  it('rebuilds a cached bundled fallback from the installed version when offline', async () => {
+    state.disk.set(
+      'chat.claude.modelCatalog',
+      JSON.stringify({ at: Date.now(), source: 'bundled', models: [{ id: 'claude-opus-4-6' }] })
+    )
+    expect(claudeModelPickerSnapshot()?.options?.map((option) => option.model)).toEqual([
+      'claude-fable-5-2',
+      'claude-haiku-5-5',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+    ])
   })
 
   it('serves a fresh persisted cache without public discovery and preserves it offline', async () => {
@@ -104,10 +137,10 @@ describe('Claude remote model catalog', () => {
   it.each(['empty', 'offline'])('uses bundled families on the first %s discovery', async (mode) => {
     if (mode === 'offline') state.discovery.mockRejectedValue(new Error('offline'))
     expect((await listClaudeRemoteCatalog()).map((model) => model.id)).toEqual([
-      'claude-fable-5',
-      'claude-haiku-4-5-20251001',
-      'claude-opus-4-6',
-      'claude-sonnet-4-6',
+      'claude-fable-5-2',
+      'claude-haiku-5-5',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
     ])
     expect(JSON.parse(state.disk.get('chat.claude.modelCatalog')!).source).toBe('bundled')
   })
@@ -173,7 +206,7 @@ describe('Claude remote model catalog', () => {
       expect(params.options.settings).toMatchObject({
         fastMode: true,
         modelPicker: {
-          options: [expect.objectContaining({ model: 'claude-fable-5-1', behavesAs: 'claude-fable-5' })],
+          options: [expect.objectContaining({ model: 'claude-fable-5-1', behavesAs: 'claude-fable-5-2' })],
         },
       })
     }

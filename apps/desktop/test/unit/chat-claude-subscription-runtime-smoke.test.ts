@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_AGENT_SDK_VERSION, ClaudeSubscriptionManager } from '../../src/main/chat/claude-agent-sdk/manager'
+import { sanitizeClaudeRemoteCatalog } from '../../src/main/chat/claude-agent-sdk/model-catalog'
+import { bundledClaudeCandidate } from '../../src/main/chat/claude-agent-sdk/resolve-claude'
 import { gatedClaudeHumanText } from '../../src/main/chat/claude-agent-sdk/user-prompt'
 
 const temporaryDirectories: string[] = []
@@ -23,6 +25,35 @@ afterEach(async () => {
 })
 
 describe('Claude subscription runtime smoke', () => {
+  it.skipIf(!bundledClaudeCandidate())('keeps picker fallbacks aligned with the bundled CLI aliases', async () => {
+    const manager = await realManager()
+    const session = manager.createQuery({
+      prompt: (async function* () {
+        // Initialize only. Never start a model turn.
+      })(),
+      options: {
+        cwd: path.dirname(manager.configDirectory),
+        settingSources: [],
+        strictMcpConfig: true,
+        tools: [],
+        persistSession: false,
+      },
+    })
+    try {
+      const models = await session.supportedModels()
+      // Drain the empty input so the CLI finishes writing its temporary profile before teardown.
+      for await (const message of session) expect(message.type).not.toBe('assistant')
+      const rows = sanitizeClaudeRemoteCatalog(
+        ['opus', 'sonnet', 'haiku', 'fable'].map((family) => ({ id: `claude-${family}-99` }))
+      )
+      for (const row of rows) {
+        expect(models.find((model) => model.value === row.family)?.resolvedModel).toBe(row.behavesAs)
+      }
+    } finally {
+      session.close()
+    }
+  })
+
   it('probes the real CLI version and isolated auth status without starting a model turn', async () => {
     const manager = await realManager()
     const status = await manager.status({ refresh: true })
