@@ -43,8 +43,10 @@ Gateways publish the same model under namespaced ids: OpenRouter uses `vendor/mo
 lists `models/gemini-4-argon`. A profile whose bindings apply on any transport declares those ids in
 `match.aliases`. Profiles pinned to one vendor's transports, such as the OpenAI ones, leave them out.
 
-A model without a folder, or whose folder has no binding for the current transport, runs on the default
-profile. An invalid folder fails validation; it is never a silent fallback.
+A model without a folder, a folder without a binding for the current transport or endpoint, and a
+profile disabled by its feature flag all use the complete `default` contract for that transport.
+This includes capability claims and the session snapshot. The fallback reason distinguishes these
+cases in diagnostics. An invalid folder fails validation.
 
 ## Behavioral profiles
 
@@ -78,8 +80,11 @@ or a similar name alone does not establish shared prompting guidance.
 
 Earlier profiles remain separate. The catalog also contains `default`, `claude-opus-5`,
 `claude-fable-5-1`, `gemini-3.8-flash`, `gemini-4-argon`, `gpt-5.6-sol` and `gpt-6-astra`.
-Existing transport-specific policies such as the original Astra context settings apply only to
-their own bindings.
+Maestrly owns history and compaction across profiles. Profiles must never request native compaction
+first, server-side compaction or experimental context management. Reasoning continuity within one
+provider, caching and deferred tool schemas are independent of who manages conversation history.
+The original `gpt-6-astra` keeps its prompts and native Ultra. Its official Responses binding also
+keeps encrypted reasoning, `reasoning.context` and a 30-minute prompt cache TTL.
 
 ## Configuration
 
@@ -132,7 +137,7 @@ and `null` only disables a reference or option that accepts it. There is no `ext
 | `reasoning.nonSerializableEfforts` | Tiers never sent to the provider |
 | `reasoning.nativeUltra` | Provider has a native maximum tier; skip the synthetic Ultra overlay |
 | `capabilities.*` | Boolean model claims (see `HarnessCapabilities`) |
-| `runtime.*` | `promptCacheTtl`, `personality`, `nativeCompactionFirst`, `experimentalContext`, `codexPromptVersion` |
+| `runtime.*` | `promptCacheTtl`, `personality`, `codexPromptVersion`. Leave `nativeCompactionFirst` and `experimentalContext` off. |
 | `progress` | `default`, `summarized` or `prompt-only` |
 | `hooks` | `[{ id: "post-tool-read-guidance", text, maxReminders? }]` |
 
@@ -146,11 +151,11 @@ configuration can restrict a transport but never enables a protocol that has no 
 example, BYOK Responses streams over HTTP/SSE, so steering and live reasoning stay off there whatever
 a profile claims.
 
-The default Codex subscription binding supplies four portable capabilities to unprofiled models and
-behavioral profiles. Runtime and session restrictions still apply. A matched folder with no Codex binding
-(such as Sol 5.6) or a disabled profile keeps its previous runtime-only controls. These differences
-do not split the default session contract. The updated default Codex definition invalidates older
-snapshots once. Without an effort manifest the runtime catalog still supplies every effort.
+The default Codex subscription binding supplies four portable capabilities. Runtime and session
+restrictions still apply. For example, `gpt-5.6-sol` has a folder with no Codex binding and
+`gpt-6-luna` has no folder. Both inherit the same controls and can resume each other's Codex thread
+when the other resume checks pass. Disabling a profile removes only its overrides. Without an effort
+manifest the runtime catalog still supplies every effort.
 
 | Default Codex claim | Effect |
 | --- | --- |
@@ -162,12 +167,16 @@ snapshots once. Without an effort manifest the runtime catalog still supplies ev
 | `persistedReasoning` (off) | The Responses adapter uses this for message phases. Codex resumes its own thread. |
 | `encryptedReasoning` (off) | The BYOK ledger handles encrypted items. Codex exposes no equivalent replay control here. |
 | `reasoningContext` (off) | Leave the reasoning window to the provider. Codex does not send the BYOK `all_turns` option. |
-| `compaction`, `experimentalContext` (off) | Native compaction first and experimental context require an explicit profile opt-in. |
+| `compaction`, `experimentalContext` (off) | Keep history and compaction under Maestrly control. |
 
-On BYOK Responses, GPT-5.4 and later GPT-5 minors and GPT-6 or newer can defer tool schemas with
-`tool_search`. GPT-6 models on default or behavioral profiles keep Maestrly tools and compaction, with
-no explicit reasoning context override. A `harness-profile-fallback` diagnostic records the model,
-transport and reason when an execution uses the default profile.
+On BYOK Responses, GPT-6 and newer infer `tool_search` support only on the official OpenAI endpoint
+(`https://api.openai.com`). Compatible gateways receive ordinary function schemas by default.
+The adapter accepts an explicit effective `toolSearch` claim. The current profile schema has no
+such field, and the broader `responsesTools` claim does not enable it.
+GPT-5.4 and later GPT-5 minors retain their legacy transport behavior, including `tool_search`
+and native compaction on gateways. GPT-6 models on default or behavioral profiles keep Maestrly
+tools and compaction, with no explicit reasoning context override. A `harness-profile-fallback`
+diagnostic records the model, transport and reason when an execution uses the default profile.
 
 Host contracts are composed outside profile text and cannot be removed by configuration: mode
 contracts and restrictions (Ask, Plan, Design, Maestro), the actual toolset, permissions, memory
@@ -191,6 +200,10 @@ native session with the previous snapshot restarts once on its next use. The con
 stays in Maestrly. Later turns can resume under the new snapshot.
 The code reference updates for Opus 5 and Fable 5.1 and the progress wording updates for
 Gemini 3.8 Flash and 4 Argon also restart sessions with older snapshots once.
+
+Removing provider-owned context management changes the definition hash for `gpt-6-astra` on
+Codex and official Responses. An existing session with the old snapshot restarts once on its next
+use, preserving Maestrly history. The Codex default snapshot shared by Sol and Luna stays unchanged.
 
 Rows written before snapshots existed have a `NULL` snapshot and keep their previous transport
 checks. Any non-NULL snapshot that is corrupt or different blocks resume, and a frozen execution
@@ -226,8 +239,7 @@ validated by `apps/desktop/test/unit/chat-harness-extension.test.ts`.
       "overrides": {
         "identity": { "harnessProfileId": "acme-orbit-2-v1", "compatibilityGroup": "acme-orbit-2-v1" },
         "reasoning": { "manifestEfforts": ["low", "medium", "high"], "nonSerializableEfforts": ["minimal"] },
-        "capabilities": { "compaction": true, "steering": true, "parallelTools": true },
-        "runtime": { "nativeCompactionFirst": true }
+        "capabilities": { "steering": true, "parallelTools": true }
       }
     }
   ]

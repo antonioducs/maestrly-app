@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { closeStore, getDb, initStore } from '../../src/main/store'
+import { legacyAstraRegistry } from '../helpers/legacy-astra'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 import { getCodexThreadBinding, putCodexThreadBinding } from '../../src/main/chat/codex-subscription/thread-store'
@@ -74,11 +75,32 @@ describe('harness snapshots', () => {
 })
 
 describe('harness compatibility', () => {
-  it('keeps Codex Sol/Luna continuity on the same default contract', () => {
+  it.each(['gpt-5.6-luna', 'gpt-6-luna'])('resumes Codex in both directions between Sol and %s', (modelId) => {
     const sol = resolveChatHarness('codex-subscription', 'gpt-5.6-sol').harness
-    const luna = resolveChatHarness('codex-subscription', 'gpt-5.6-luna').harness
+    const luna = resolveChatHarness('codex-subscription', modelId).harness
+    expect(snapshotAllowsResume(createHarnessSnapshot(luna), sol)).toBe(true)
     expect(compareHarnessCompatibility(createHarnessSnapshot(sol), luna)).toEqual({ compatible: true, reason: 'match' })
   })
+
+  it.each(['codex-subscription', 'openai-responses'] as const)(
+    'restarts Astra once after retiring native context management on %s',
+    (providerKind) => {
+      const requestedModelId = 'gpt-6-astra'
+      const previous = resolveHarness(
+        { providerKind, requestedModelId, officialOpenAIEndpoint: true },
+        legacyAstraRegistry()
+      )
+      if (!previous.ok) throw new Error(previous.reason)
+      const current = resolveChatHarness(providerKind, requestedModelId, 'https://api.openai.com/v1').harness
+      expect(current.prompts).toEqual(previous.harness.prompts)
+      expect(current.reasoning.nativeUltra).toBe(true)
+      expect(compareHarnessCompatibility(createHarnessSnapshot(previous.harness), current)).toEqual({
+        compatible: false,
+        reason: 'definition-changed',
+      })
+      expect(snapshotAllowsResume(createHarnessSnapshot(current), current)).toBe(true)
+    }
+  )
 
   it('marks Astra and the default contract incompatible', () => {
     const astra = resolveChatHarness('codex-subscription', 'gpt-6-astra').harness
