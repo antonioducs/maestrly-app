@@ -31,7 +31,7 @@ function addPagedMatch(page: LinePage, file: string, line: number, text: string)
   if (text.length <= MAX_MATCH_LENGTH) return page.add(location + text)
   // Keep the match locator and next offset accessible without paging through a minified line.
   const end = /[\uD800-\uDBFF]/.test(text[MAX_MATCH_LENGTH - 1]) ? MAX_MATCH_LENGTH - 1 : MAX_MATCH_LENGTH
-  return page.add(location + text.slice(0, end) + '… (line truncated)', Buffer.byteLength(text))
+  return page.add(location + text.slice(0, end) + '… (line truncated)')
 }
 
 /** Simple glob → regex (supports *, ?, {a,b}). */

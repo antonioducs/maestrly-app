@@ -150,9 +150,12 @@ describe('Antigravity MCP result pages', () => {
     writeFileSync(path.join(root, 'work', 'a.txt'), prefix + '🌎' + 'x'.repeat(200_000))
     writeFileSync(path.join(root, 'work', 'b.txt'), 'normal match')
     await start()
-    const first = await call('grep', { pattern })
+    const clipped = `a.txt:1: ${prefix}… (line truncated)`
+    // A clipped match costs only its preview, so later matches share the page.
+    expect(await call('grep', { pattern })).toBe(`${clipped}\nb.txt:1: normal match`)
+    const first = await call('grep', { pattern, limit: 1 })
     expect(first).not.toContain('continue_output')
-    expect(first).toBe(`a.txt:1: ${prefix}… (line truncated)\n\n[Continue at offset=2]`)
+    expect(first).toBe(`${clipped}\n\n[Continue at offset=2]`)
     expect(await call('grep', { pattern, offset: 2 })).toBe('b.txt:1: normal match')
   })
 
