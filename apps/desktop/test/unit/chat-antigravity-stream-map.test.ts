@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import type { ChatMessage } from '../../src/shared/chat'
+import { preflightContextLoad } from '../../src/main/chat/portable-context'
 import {
+  createAntigravityContextUsageTracker,
   createAntigravityStreamMapper,
   createAntigravityUsageReader,
   readAntigravityContextUsage,
   releasesApiFailure,
+  resolveAntigravityReportedOccupancy,
 } from '../../src/main/chat/antigravity-subscription/stream-map'
 
 const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }) as const
@@ -126,5 +130,195 @@ describe('Antigravity stream mapper', () => {
     expect(releasesApiFailure({ sessionUpdate: 'tool_call', toolCallId: 'x' })).toBe(true)
     expect(releasesApiFailure({ sessionUpdate: 'tool_call_update', toolCallId: 'x', status: 'failed' })).toBe(false)
     expect(releasesApiFailure({ sessionUpdate: 'usage_update', used: 1, size: 2 })).toBe(false)
+  })
+})
+
+describe('Antigravity context usage tracker and reported occupancy', () => {
+  // Observed sequence from long read-only review diagnostics (reported vs inflated raw estimate).
+  const OBSERVED_SEQUENCE: ReadonlyArray<{ reported: number; estimated: number }> = [
+    { reported: 0, estimated: 32_860 },
+    { reported: 25_972, estimated: 32_860 },
+    { reported: 37_895, estimated: 46_331 },
+    { reported: 53_622, estimated: 85_529 },
+    { reported: 65_973, estimated: 107_215 },
+    { reported: 77_341, estimated: 130_358 },
+    { reported: 89_453, estimated: 161_194 },
+    { reported: 101_215, estimated: 181_675 },
+    { reported: 112_431, estimated: 197_689 },
+    { reported: 123_922, estimated: 212_131 },
+    { reported: 128_884, estimated: 217_612 },
+    { reported: 141_017, estimated: 227_745 },
+    { reported: 147_039, estimated: 234_527 },
+    { reported: 153_729, estimated: 241_893 },
+    { reported: 158_556, estimated: 246_088 },
+    { reported: 160_050, estimated: 246_317 },
+    { reported: 176_275, estimated: 262_773 },
+    { reported: 193_896, estimated: 308_105 },
+    { reported: 207_788, estimated: 351_180 },
+    { reported: 217_542, estimated: 375_141 },
+    { reported: 223_824, estimated: 385_038 },
+    { reported: 226_461, estimated: 387_394 },
+    { reported: 229_335, estimated: 387_916 },
+    { reported: 232_992, estimated: 391_974 },
+  ]
+
+  it('replays the observed estimate/report sequence without premature compaction, yet compacts near the real limit', () => {
+    const tracker = createAntigravityContextUsageTracker()
+    const samples = OBSERVED_SEQUENCE.map((step) =>
+      tracker.observe({ reportedUsed: step.reported, estimated: step.estimated })
+    )
+
+    // Before the first positive report, fall back to the estimate.
+    expect(samples[0]).toEqual({ usedTokens: 32_860, quality: 'estimated' })
+    // Every subsequent step uses the runtime-reported occupancy.
+    for (let i = 1; i < samples.length; i += 1) {
+      expect(samples[i]).toEqual({
+        usedTokens: OBSERVED_SEQUENCE[i].reported,
+        quality: 'measured',
+        calibratedEstimated: OBSERVED_SEQUENCE[i].reported,
+      })
+    }
+
+    // At step 15 (reported 160,050 vs inflated estimate 246,317) on a 300k window:
+    // the raw portable estimate would have triggered premature compaction, while the reported sample does not.
+    const step15 = samples[15]
+    const window300k = 300_000
+    expect(
+      preflightContextLoad(window300k, OBSERVED_SEQUENCE[15].estimated, 500, 'portable-transcript').shouldCompact
+    ).toBe(true)
+    expect(preflightContextLoad(window300k, step15.usedTokens, 500, 'runtime-usage').shouldCompact).toBe(false)
+
+    // On the real 1 MiB window across the entire sequence, none of the steps prematurely triggers compaction.
+    for (const sample of samples) {
+      expect(
+        preflightContextLoad(
+          1_048_576,
+          sample.usedTokens,
+          500,
+          sample.quality === 'measured' ? 'runtime-usage' : 'portable-transcript'
+        ).shouldCompact
+      ).toBe(false)
+    }
+
+    // Compaction still triggers near the real limit (both custom 300k and full 1 MiB windows).
+    const near300k = tracker.observe({ reportedUsed: 260_000, estimated: 420_000 })
+    expect(preflightContextLoad(window300k, near300k.usedTokens, 500, 'runtime-usage').shouldCompact).toBe(true)
+    const near1M = tracker.observe({ reportedUsed: 920_000, estimated: 1_200_000 })
+    expect(preflightContextLoad(1_048_576, near1M.usedTokens, 500, 'runtime-usage').shouldCompact).toBe(true)
+  })
+
+  it('calibrates missing/zero reports from the last positive measurement instead of reverting to inflated estimates', () => {
+    const tracker = createAntigravityContextUsageTracker()
+    // Initial zero report before any measurement -> raw estimate.
+    expect(tracker.observe({ reportedUsed: 0, estimated: 28_000 })).toEqual({
+      usedTokens: 28_000,
+      quality: 'estimated',
+    })
+    // Runtime reports 160,050 while raw estimate is 246,317.
+    expect(tracker.observe({ reportedUsed: 160_050, estimated: 246_317 })).toEqual({
+      usedTokens: 160_050,
+      quality: 'measured',
+      calibratedEstimated: 160_050,
+    })
+    // Subsequent missing report (0) after +4,000 new estimated tokens -> stays anchored at 164,050, not 250,317.
+    const missing = tracker.observe({ reportedUsed: 0, estimated: 250_317 })
+    expect(missing).toEqual({
+      usedTokens: 164_050,
+      quality: 'estimated',
+      calibratedEstimated: 164_050,
+    })
+    expect(preflightContextLoad(300_000, missing.usedTokens, 500, 'runtime-usage').shouldCompact).toBe(false)
+    // Large real growth while reports remain missing still triggers compaction conservatively.
+    const grew = tracker.observe({ reportedUsed: 0, estimated: 360_317 })
+    expect(grew.usedTokens).toBe(274_050)
+    expect(preflightContextLoad(300_000, grew.usedTokens, 500, 'runtime-usage').shouldCompact).toBe(true)
+  })
+
+  it('resolves reported occupancy from usage.contextInput or measured contextSnapshot only for matching reusable sessions', () => {
+    const selection = { providerId: 'builtin_antigravity_subscription', modelId: 'gemini-4-neon' }
+    const msg = (patch: Partial<ChatMessage>): Pick<ChatMessage, 'model' | 'usage' | 'contextSnapshot'> => ({
+      model: selection,
+      ...patch,
+    })
+
+    // Prefers usage.contextInput when present.
+    expect(
+      resolveAntigravityReportedOccupancy({
+        runtimeReusable: true,
+        selection,
+        latestMessage: msg({
+          usage: {
+            usageVersion: 2,
+            input: 400_000,
+            output: 3_000,
+            contextInput: 160_050,
+            modelContextWindow: 1_048_576,
+          },
+          contextSnapshot: {
+            usedTokens: 150_000,
+            modelContextWindow: 300_000,
+            model: selection,
+            quality: 'measured',
+            observedAt: 1,
+            sequence: 1,
+          },
+        }),
+      })
+    ).toEqual({ usedTokens: 160_050, modelContextWindow: 1_048_576 })
+
+    // Falls back to measured contextSnapshot (e.g. cancelled turn with no prompt usage).
+    expect(
+      resolveAntigravityReportedOccupancy({
+        runtimeReusable: true,
+        selection,
+        latestMessage: msg({
+          contextSnapshot: {
+            usedTokens: 160_050,
+            modelContextWindow: 1_048_576,
+            model: selection,
+            quality: 'measured',
+            observedAt: 1,
+            sequence: 1,
+          },
+        }),
+      })
+    ).toEqual({ usedTokens: 160_050, modelContextWindow: 1_048_576 })
+
+    // Rejects estimated-only snapshot, billingOnly usage, switched model, and non-reusable sessions.
+    expect(
+      resolveAntigravityReportedOccupancy({
+        runtimeReusable: true,
+        selection,
+        latestMessage: msg({
+          usage: { usageVersion: 2, input: 0, output: 0, billingOnly: true, contextInput: 160_050 },
+          contextSnapshot: {
+            usedTokens: 32_860,
+            modelContextWindow: 1_048_576,
+            model: selection,
+            quality: 'estimated',
+            observedAt: 1,
+            sequence: 1,
+          },
+        }),
+      })
+    ).toBeNull()
+    expect(
+      resolveAntigravityReportedOccupancy({
+        runtimeReusable: true,
+        selection: { ...selection, modelId: 'gemini-3.8-flash' },
+        latestMessage: msg({
+          usage: { usageVersion: 2, input: 100, output: 10, contextInput: 160_050 },
+        }),
+      })
+    ).toBeNull()
+    expect(
+      resolveAntigravityReportedOccupancy({
+        runtimeReusable: false,
+        selection,
+        latestMessage: msg({
+          usage: { usageVersion: 2, input: 100, output: 10, contextInput: 160_050 },
+        }),
+      })
+    ).toBeNull()
   })
 })

@@ -267,6 +267,7 @@ import {
   getAntigravitySessionBinding,
   getAntigravitySubscriptionManager,
   listAntigravitySubscriptionManagers,
+  resolveAntigravityReportedOccupancy,
   runAntigravitySubscriptionChat,
   summarizeWithAntigravityRuntime,
   type AntigravityAccountIdentity,
@@ -3559,12 +3560,26 @@ async function preflightContext(
     hasPhysicalContextWindow && isClaudeSubscriptionProvider(selection.providerId)
       ? claudeWindowWithManualLimit(selection, physicalContextWindow)
       : physicalContextWindow
-  const window = limitConversationContextWindow(
+  let window = limitConversationContextWindow(
     conversationId,
     hasPhysicalContextWindow ? (physicalWindow ?? undefined) : meta?.contextWindow
   )
-  if (!window && !isCodexSubscriptionProvider(selection.providerId)) return { ok: true, compacted: false }
+  if (
+    !window &&
+    !isCodexSubscriptionProvider(selection.providerId) &&
+    !isAntigravitySubscriptionProvider(selection.providerId)
+  )
+    return { ok: true, compacted: false }
   const projection = (await readStats()).contextProjection
+  if (!window && isAntigravitySubscriptionProvider(selection.providerId) && projection?.modelContextWindow) {
+    window = limitConversationContextWindow(
+      conversationId,
+      resolveContextWindow({
+        limit: getContextLimit(selection.providerId, selection.modelId),
+        providerWindow: projection.modelContextWindow,
+      })
+    )
+  }
   if (!window) {
     // A fresh Codex seed must be checked against a known destination budget. Old provider
     // measurements cannot establish that budget, and silently accepting an unbounded transfer
@@ -3804,6 +3819,7 @@ async function currentChatHistoryStats(
   // Set by runtimes that report occupancy apart from billing usage: the measured tokens, or null when this target has
   // no measurement. A transcript estimate then leaves out the runtime's own instructions and tools, so it is unknown.
   let reportedOccupancy: number | null | undefined
+  let reportedWindow: number | undefined
   if (isCodexSubscriptionProvider(selection?.providerId)) {
     usesNativeSeedProjection = true
     const binding = getCodexThreadBinding(conversationId)
@@ -3883,19 +3899,30 @@ async function currentChatHistoryStats(
   } else if (isAntigravitySubscriptionProvider(selection?.providerId)) {
     usesNativeSeedProjection = true
     const binding = getAntigravitySessionBinding(conversationId)
-    const identity = getAntigravitySubscriptionManager(
-      subscriptionAccountId(selection?.providerId)
-    ).getAccountIdentity()
+    const accountId = subscriptionAccountId(selection?.providerId)
+    const identity = getAntigravitySubscriptionManager(accountId).getAccountIdentity()
     runtimeReusable = !!(
       binding &&
       binding.lastMessageId === latestMessage?.id &&
+      binding.accountId === accountId &&
       binding.accountFingerprint === identity.fingerprint
     )
-    // The ACP server reports no billing usage, and its `usage_update` can fold two model calls into one report (about
-    // twice the window on runtime 1.4.0). The runner keeps its own estimate as the turn's snapshot for the meter, and
-    // older turns kept the server's number as "measured": neither is a measurement, so admission estimates the
-    // transcript with the full reserve for instructions and tools.
-    reportedOccupancy = null
+    // Antigravity CLI 1.5.20+ reports per-call occupancy in `usage_update` (saved in `usage.contextInput` and
+    // `contextSnapshot`). Reuse that measurement only while the same session and model remain active; otherwise fall
+    // back to the conservative native-seed transcript estimate.
+    const measuredAntigravity = resolveAntigravityReportedOccupancy({
+      runtimeReusable,
+      latestMessage,
+      selection,
+    })
+    reportedOccupancy = measuredAntigravity?.usedTokens ?? null
+    reportedWindow =
+      measuredAntigravity?.modelContextWindow != null && selection
+        ? resolveContextWindow({
+            limit: getContextLimit(selection.providerId, selection.modelId),
+            providerWindow: measuredAntigravity.modelContextWindow,
+          })
+        : undefined
     runtimeWindowReusable = false
     stats = chatHistoryStats(conversationId, {
       isNativeCompactionActive: (messageId) => runtimeReusable && binding?.lastMessageId === messageId,
@@ -4025,15 +4052,18 @@ async function currentChatHistoryStats(
   const usedTokens =
     measuredTokens ??
     (usesNativeSeedProjection ? estimateNativeSeedContextTokens(history) : estimatePortableContextTokens(history))
+  const projectionWindow =
+    reportedWindow ??
+    (hasReusableUsage && runtimeWindowReusable && stats.lastUsage?.modelContextWindow
+      ? stats.lastUsage.modelContextWindow
+      : undefined)
   return {
     ...stats,
     contextProjection: {
       usedTokens,
       source: measured ? 'runtime-usage' : 'portable-transcript',
       quality: measured ? 'measured' : 'estimated',
-      ...(hasReusableUsage && runtimeWindowReusable && stats.lastUsage?.modelContextWindow
-        ? { modelContextWindow: stats.lastUsage.modelContextWindow }
-        : {}),
+      ...(projectionWindow ? { modelContextWindow: projectionWindow } : {}),
       ...(reportedOccupancy === null ? { occupancyUnknown: true as const } : {}),
     },
   }

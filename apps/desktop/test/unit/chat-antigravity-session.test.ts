@@ -11,12 +11,15 @@ import {
 } from '../../src/main/chat/antigravity-subscription/prompt-limit'
 import {
   ANTIGRAVITY_CONDENSED_SEED_NOTE,
+  ANTIGRAVITY_MCP_TOOL_OUTPUT_MAX_BYTES,
   ANTIGRAVITY_MESSAGE_ANCHOR,
   buildAntigravityPromptBlocks,
   buildAntigravitySeedTranscript,
+  estimateAntigravityContextTokens,
   hashAntigravityInstructions,
   pruneAntigravitySeedHistory,
 } from '../../src/main/chat/antigravity-subscription/session'
+import { estimatePortableContextTokens } from '../../src/main/chat/portable-context'
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 
@@ -309,5 +312,85 @@ describe('Antigravity prompt limit', () => {
     const prompt = antigravityIsolatedPromptText(system, `${label}${chunk}`)
     expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThanOrEqual(ANTIGRAVITY_PROMPT_TEXT_MAX_BYTES)
     expect(antigravitySummaryChunkBytes(system)).toBeGreaterThan(150_000)
+  })
+})
+
+describe('estimateAntigravityContextTokens', () => {
+  it('caps large persisted MCP tool outputs at the runtime inline limit instead of inflating by 50 KB per call', () => {
+    const largeToolParts: ChatMessage['parts'] = Array.from({ length: 10 }, (_, index) => ({
+      type: 'tool',
+      id: `tool-${index}`,
+      toolCallId: `call-${index}`,
+      toolName: 'read',
+      input: { path: `/repo/file-${index}.ts` },
+      state: { status: 'completed', output: 'a'.repeat(50_000) },
+    })) as unknown as ChatMessage['parts']
+    const history = [user([text('Review this repository.')], 'u0')]
+    const liveAssistant: ChatMessage = {
+      id: 'a0',
+      conversationId: 'c1',
+      role: 'assistant',
+      parts: largeToolParts,
+      createdAt: 2,
+    }
+    const portable = estimatePortableContextTokens([...history, liveAssistant])
+    const estimated = estimateAntigravityContextTokens({
+      instructions: 'x'.repeat(24_000),
+      toolCatalog: 'c'.repeat(9_965),
+      toolDeclarationBytes: 43_498,
+      history,
+      assistant: liveAssistant,
+    })
+    // Ten 50 KB tool outputs exceed 166k portable tokens; Antigravity caps each MCP output at ~10.75 KiB inline.
+    expect(portable).toBeGreaterThan(160_000)
+    const perToolMax = Math.ceil(ANTIGRAVITY_MCP_TOOL_OUTPUT_MAX_BYTES / 3.5) + 80
+    expect(estimated).toBeLessThan(30_000 + 10 * perToolMax)
+    // Still conservative on initial setup before any tool outputs (observed reported ~25,972 for these setup sizes).
+    const initial = estimateAntigravityContextTokens({
+      instructions: 'x'.repeat(24_000),
+      toolCatalog: 'c'.repeat(9_965),
+      toolDeclarationBytes: 43_498,
+      history,
+      assistant: { id: 'a0', conversationId: 'c1', role: 'assistant', parts: [], createdAt: 2 },
+    })
+    expect(initial).toBeGreaterThan(25_972)
+    expect(initial).toBeLessThan(29_000)
+  })
+
+  it('uses a realistic image allowance and excludes messages before the latest portable compaction marker', () => {
+    const compactedHistory: ChatMessage[] = [
+      user([text('old '.repeat(10_000))], 'u-old'),
+      {
+        id: 'a-old',
+        conversationId: 'c1',
+        role: 'assistant',
+        parts: [{ type: 'compaction', id: 'k1', text: 'Compact summary.', strategy: 'summary' }],
+        createdAt: 2,
+      },
+      user([text('Inspect screenshot'), image], 'u-now'),
+    ]
+    const emptyAssistant: ChatMessage = {
+      id: 'a-now',
+      conversationId: 'c1',
+      role: 'assistant',
+      parts: [],
+      createdAt: 3,
+    }
+    const withoutImage = estimateAntigravityContextTokens({
+      instructions: 'Be concise.',
+      toolCatalog: '',
+      history: [...compactedHistory.slice(0, 2), user([text('Inspect screenshot')], 'u-now')],
+      assistant: emptyAssistant,
+    })
+    const withImage = estimateAntigravityContextTokens({
+      instructions: 'Be concise.',
+      toolCatalog: '',
+      history: compactedHistory,
+      assistant: emptyAssistant,
+    })
+    // Pre-compaction history is excluded; image adds ~2k tokens instead of the 8,192 portable image constant.
+    expect(withoutImage).toBeLessThan(5_000)
+    expect(withImage - withoutImage).toBeGreaterThan(1_500)
+    expect(withImage - withoutImage).toBeLessThan(3_000)
   })
 })

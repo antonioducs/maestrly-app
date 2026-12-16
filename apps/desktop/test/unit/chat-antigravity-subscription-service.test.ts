@@ -159,6 +159,7 @@ import {
   upsertChatMessage,
 } from '../../src/main/chat/chat-store'
 import { clearCompactionSummarizer, setCompactionSummarizer } from '../../src/main/chat/compaction-summarizer'
+import { setContextLimit } from '../../src/main/chat/context-limits'
 import { estimateNativeSeedContextTokens } from '../../src/main/chat/portable-context'
 import { patchConvUiPrefs } from '../../src/main/store'
 import { closeDb, freshDb } from '../helpers/db'
@@ -592,11 +593,46 @@ describe('Google AI context projection', () => {
   const projection = async (conversationId: string): Promise<ChatContextProjection | undefined> =>
     ((await register().get('chat:history:stats')!({}, conversationId)) as ChatHistoryStats).contextProjection
 
-  it('does not admit a turn on the occupancy the server reported, which can fold two model calls together', async () => {
-    const conversationId = seed({ contextSnapshot: measured({ usedTokens: 461_933 }) })
-    const reading = await projection(conversationId)
-    expect(reading).toMatchObject({ source: 'portable-transcript', quality: 'estimated', occupancyUnknown: true })
-    expect(reading?.usedTokens).toBe(estimateNativeSeedContextTokens(listConversationContextMessages(conversationId)))
+  it('uses the runtime-reported occupancy on a reusable session and reflects manual context limits', async () => {
+    const withUsage = seed({
+      usage: {
+        usageVersion: 2,
+        input: 420_000,
+        output: 4_000,
+        contextInput: 160_050,
+        modelContextWindow: 1_048_576,
+      },
+      contextSnapshot: measured({ usedTokens: 155_000, modelContextWindow: 300_000 }),
+    })
+    expect(await projection(withUsage)).toEqual({
+      usedTokens: 160_050,
+      source: 'runtime-usage',
+      quality: 'measured',
+      modelContextWindow: 1_048_576,
+    })
+
+    // Adding a manual limit caps the projected window; clearing it restores the server ceiling.
+    setContextLimit(selection.providerId, selection.modelId, 300_000)
+    expect(await projection(withUsage)).toMatchObject({
+      usedTokens: 160_050,
+      source: 'runtime-usage',
+      quality: 'measured',
+      modelContextWindow: 300_000,
+    })
+    setContextLimit(selection.providerId, selection.modelId, null)
+    expect(await projection(withUsage)).toMatchObject({
+      usedTokens: 160_050,
+      modelContextWindow: 1_048_576,
+    })
+
+    // Falls back to a measured contextSnapshot when prompt usage was not recorded (e.g. acknowledged cancel).
+    const snapshotOnly = seed({ contextSnapshot: measured({ usedTokens: 160_050 }) })
+    expect(await projection(snapshotOnly)).toEqual({
+      usedTokens: 160_050,
+      source: 'runtime-usage',
+      quality: 'measured',
+      modelContextWindow: 1_048_576,
+    })
   })
 
   it('reports unknown occupancy when the server measured none, instead of the transcript size', async () => {
@@ -627,5 +663,101 @@ describe('Google AI context projection', () => {
     const retired = seed({ contextSnapshot: measured() })
     putAntigravitySessionBinding({ ...getAntigravitySessionBinding(retired)!, lastMessageId: 'another-message' })
     expect(await projection(retired)).toMatchObject({ occupancyUnknown: true })
+  })
+
+  describe('preflight compaction decisions', () => {
+    const largeReadParts = (count: number): ChatMessage['parts'] =>
+      Array.from({ length: count }, (_, index) => ({
+        type: 'tool',
+        id: `tool-${index}`,
+        toolCallId: `call-${index}`,
+        toolName: 'read',
+        input: { path: `/repo/module-${index}.ts` },
+        state: {
+          status: 'completed',
+          output: `export function reviewModule${index}() { return 'sample line'; }\n`.repeat(750),
+        },
+      })) as unknown as ChatMessage['parts']
+
+    async function sendFollowUp(conversationId: string) {
+      const handlers = register()
+      const sender = { isDestroyed: () => false, send: h.send }
+      await expect(
+        handlers.get('chat:send')!({ sender }, { conversationId, text: 'Continue review.' })
+      ).resolves.toEqual({ ok: true })
+      await vi.waitFor(() => expect(h.run).toHaveBeenCalledTimes(1))
+    }
+
+    it('does not trigger premature preflight compaction when reported usage is far below the limit', async () => {
+      setContextLimit(selection.providerId, selection.modelId, 300_000)
+      // 20 large tool reads push the portable transcript estimate well over 280k (> 90% of 300k),
+      // while Antigravity reported only 160,050 tokens (as observed in the long read-only review).
+      const conversationId = seed({
+        parts: largeReadParts(20),
+        usage: {
+          usageVersion: 2,
+          input: 500_000,
+          output: 3_000,
+          contextInput: 160_050,
+          modelContextWindow: 1_048_576,
+        },
+        contextSnapshot: measured({ usedTokens: 160_050, modelContextWindow: 300_000 }),
+      })
+      expect(estimateNativeSeedContextTokens(listConversationContextMessages(conversationId))).toBeGreaterThan(280_000)
+
+      await sendFollowUp(conversationId)
+
+      expect(h.summarize).not.toHaveBeenCalled()
+      expect(getAntigravitySessionBinding(conversationId)).toBeDefined()
+    })
+
+    it('still triggers preflight compaction when reported usage approaches the real limit', async () => {
+      setContextLimit(selection.providerId, selection.modelId, 300_000)
+      const conversationId = seed({
+        parts: largeReadParts(4),
+        usage: {
+          usageVersion: 2,
+          input: 600_000,
+          output: 3_000,
+          contextInput: 265_000,
+          modelContextWindow: 1_048_576,
+        },
+        contextSnapshot: measured({ usedTokens: 265_000, modelContextWindow: 300_000 }),
+      })
+
+      await sendFollowUp(conversationId)
+
+      expect(h.summarize).toHaveBeenCalled()
+    })
+
+    it('compacts near the server-reported window even without catalog metadata or a manual limit', async () => {
+      const conversationId = seed({
+        parts: largeReadParts(4),
+        usage: {
+          usageVersion: 2,
+          input: 1_400_000,
+          output: 5_000,
+          contextInput: 920_000,
+          modelContextWindow: 1_048_576,
+        },
+        contextSnapshot: measured({ usedTokens: 920_000, modelContextWindow: 1_048_576 }),
+      })
+
+      await sendFollowUp(conversationId)
+
+      expect(h.summarize).toHaveBeenCalled()
+    })
+
+    it('falls back to the conservative portable transcript estimate when runtime reports are missing', async () => {
+      setContextLimit(selection.providerId, selection.modelId, 300_000)
+      const conversationId = seed({
+        parts: largeReadParts(20),
+      })
+      expect(estimateNativeSeedContextTokens(listConversationContextMessages(conversationId))).toBeGreaterThan(280_000)
+
+      await sendFollowUp(conversationId)
+
+      expect(h.summarize).toHaveBeenCalled()
+    })
   })
 })
