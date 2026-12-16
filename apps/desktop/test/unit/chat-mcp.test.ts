@@ -572,6 +572,13 @@ describe('buildMcpTools catalogs by mode with real stdio and store', () => {
     const rest = await search(built, { server: server.id, limit: 10, offset: 2 })
     expect(rest.tools).toHaveLength(4)
     expect(rest.nextOffset).toBeUndefined()
+
+    const execute = built.tools.mcp_search.execute as (input: unknown, options: unknown) => Promise<string>
+    const small = JSON.parse(await execute({ server: server.id }, {
+      toolCallId: 'paged', outputPage: { maxBytes: Buffer.byteLength(JSON.stringify(JSON.stringify(page))), offset: 0 },
+    }))
+    expect(small.tools).toEqual(page.tools.slice(0, 1))
+    expect(small.nextOffset).toBe(1)
   })
 
   it('searches across servers from the cache and names the ones never listed', async () => {

@@ -11,6 +11,7 @@
  */
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
+import { fileURLToPath } from 'node:url'
 import { asSchema } from '@ai-sdk/provider-utils'
 import type { Tool, ToolSet } from 'ai'
 import { toolOutputImages, toolOutputMedia, type ToolOutput } from '../../../shared/chat'
@@ -31,6 +32,7 @@ import {
   toolOutputIsError,
   toolOutputToMcpCallResult,
 } from '../tool-output'
+import { CONTINUE_OUTPUT, OutputPages, PAGEABLE_TOOLS, withSearchOffset } from './output-pages'
 import { ANTIGRAVITY_HOST_MCP_SERVER_NAME } from './permissions'
 import {
   ANTIGRAVITY_CALL_TOOL,
@@ -50,6 +52,10 @@ import type { AntigravityToolImagePayload, AntigravityToolMediaPayload } from '.
  * delivered via mid-turn ACP steering.
  */
 export const ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES = 10_240
+
+/** CLI 1.5.32 kept about 9,790 bytes of a long result. Reserve room for JSON-RPC and MCP framing. */
+export const ANTIGRAVITY_MCP_PAGE_MAX_BYTES = 9_000
+const PAGE_TEXT_BYTES = ANTIGRAVITY_MCP_PAGE_MAX_BYTES - 128
 
 export interface AntigravityActiveTurn {
   tools: ToolSet
@@ -96,6 +102,7 @@ interface ToolsetState {
   readonly specs: readonly HostToolSpec[]
   readonly declared: readonly HostToolSpec[]
   readonly summarized: ReadonlySet<string>
+  pages?: OutputPages
   activeTurn: AntigravityActiveTurn | null
   initialized: boolean
 }
@@ -416,6 +423,7 @@ function dispatchedArguments(value: unknown): unknown {
 async function callTool(state: ToolsetState, params: Record<string, unknown>): Promise<McpCallResult> {
   const turn = state.activeTurn
   if (!turn) return errorResult('No active Maestrly turn for this session.')
+  const pages = state.pages
   let name = typeof params.name === 'string' ? params.name : ''
   let args: unknown = params.arguments ?? {}
   // A tool that is not declared runs through `call_tool`, and from here on as itself: its own card, input and result.
@@ -433,20 +441,30 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
   }
   // Served by the host itself: it reads the catalog's own specs and runs nothing, so it leaves no tool card.
   if (name === ANTIGRAVITY_TOOL_SCHEMAS_TOOL && state.summarized.size) {
-    return { content: [{ type: 'text', text: antigravityToolSchemasText(state.specs, args) }] }
+    const text = antigravityToolSchemasText(state.specs, args)
+    return { content: [{ type: 'text', text: pages ? pages.first(name, text) : text }] }
   }
+  const pageable = pages && PAGEABLE_TOOLS.has(name)
   const tool = turn.tools[name] as Tool | undefined
-  if (!tool || typeof tool.execute !== 'function' || !state.specs.some((spec) => spec.name === name)) {
+  if (!state.specs.some((spec) => spec.name === name)) {
     return errorResult(`Maestrly tool "${name || '(missing)'}" is not available in this session.`)
   }
   const toolCallId = `agy_${randomUUID()}`
   turn.onToolStart({ toolCallId, toolName: name, input: args })
   const fail = (message: string): McpCallResult => {
-    turn.onToolResult({ toolCallId, toolName: name, output: message, isError: true })
-    return errorResult(message)
+    const output = pageable ? pages.first(name, message) : message
+    turn.onToolResult({ toolCallId, toolName: name, output, isError: true })
+    return errorResult(output)
   }
   try {
     turn.signal.throwIfAborted()
+    if (pages && name === CONTINUE_OUTPUT.name) {
+      const text = pages.next(isRecord(args) ? args.cursor : undefined)
+      turn.onToolResult({ toolCallId, toolName: name, output: text, isError: false })
+      return { content: [{ type: 'text', text }] }
+    }
+    if (!tool || typeof tool.execute !== 'function')
+      return fail(`Maestrly tool "${name}" is not available in this session.`)
     const schema = asSchema(tool.inputSchema)
     let parsed: unknown = args
     if (schema.validate) {
@@ -461,12 +479,27 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
       }
       parsed = validation.value
     }
+    // These two offsets are advertised only by this host. Keep them visible to the loop guard and hooks
+    // even though the shared validator strips unknown fields.
+    if (pageable && (name === 'grep' || name === 'glob') && isRecord(args) && args.offset !== undefined) {
+      if (!Number.isSafeInteger(args.offset) || Number(args.offset) < 1)
+        return fail('Expected a positive integer offset.')
+      parsed = { ...(parsed as object), offset: args.offset }
+    }
+    // The CLI reports offloads as file URLs. The normal read and external_directory gates still run.
+    if (name === 'read' && isRecord(parsed) && typeof parsed.path === 'string' && parsed.path.startsWith('file://')) {
+      const url = new URL(parsed.path)
+      if (url.hostname || url.pathname.startsWith('//')) return fail('Expected a local file URL.')
+      parsed = { ...parsed, path: fileURLToPath(url) }
+    }
+    const offset = isRecord(parsed) && typeof parsed.offset === 'number' ? parsed.offset : 1
     const output = await (tool.execute as unknown as (input: unknown, options: Record<string, unknown>) => unknown)(
       parsed,
       {
         toolCallId,
         messages: [],
         abortSignal: turn.signal,
+        ...(pageable ? { outputPage: { maxBytes: PAGE_TEXT_BYTES, offset } } : {}),
       }
     )
     const canonical = modelOutputToChatToolOutput(output)
@@ -478,6 +511,12 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
           output,
         })
       : output
+    if (pageable && !toolOutputImages(canonical).length && !toolOutputMedia(canonical).length) {
+      const text = toolOutputAsText(modelOutputToChatToolOutput(stripToolOutputMetadata(modelOutput)))
+      const page = pages.first(name, text)
+      turn.onToolResult({ toolCallId, toolName: name, output: page, isError })
+      return { content: [{ type: 'text', text: page }], ...(isError ? { isError: true } : {}) }
+    }
     turn.onToolResult({ toolCallId, toolName: name, output: canonical, isError })
     return await finalizeToolCallResult({ turn, toolCallId, toolName: name, canonical, modelOutput, isError })
   } catch (error) {
@@ -596,8 +635,11 @@ export async function registerAntigravityHostToolset(
   tools: ToolSet,
   options: { summarizable?: readonly (readonly string[])[]; deferred?: readonly string[] } = {}
 ): Promise<AntigravityHostToolset> {
+  const available = (await hostToolSpecs(tools)).map(withSearchOffset)
+  const paging = available.some((spec) => PAGEABLE_TOOLS.has(spec.name)) && !Object.hasOwn(tools, CONTINUE_OUTPUT.name)
+  if (paging) available.push(CONTINUE_OUTPUT)
   const { specs, declared, summarized, catalog } = planAntigravityToolCatalog(
-    await hostToolSpecs(tools),
+    available,
     options.summarizable,
     undefined,
     options.deferred
@@ -624,10 +666,12 @@ export async function registerAntigravityHostToolset(
       _meta: { antigravity: { forceAllToolsEager: true } },
     },
     setActiveTurn(turn) {
+      state.pages = turn && paging ? new OutputPages(PAGE_TEXT_BYTES) : undefined
       state.activeTurn = turn
     },
     wasInitialized: () => state.initialized,
     dispose() {
+      state.pages = undefined
       state.activeTurn = null
       toolsets.delete(key)
     },

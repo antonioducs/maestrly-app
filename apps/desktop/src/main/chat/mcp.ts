@@ -1,3 +1,4 @@
+import { encodedJsonBytes, encodedTextBytes, type OutputPage } from './tools/output-page'
 import { memorySpaceForConversation } from '../memory/spaces'
 import { isDeepStrictEqual } from 'node:util'
 /**
@@ -980,7 +981,7 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
     }),
     execute: async (
       input: { server?: string; query?: string; names?: string[]; limit?: number; offset?: number },
-      options: { toolCallId: string; abortSignal?: AbortSignal }
+      options: { toolCallId: string; abortSignal?: AbortSignal; outputPage?: OutputPage }
     ) => {
       const query = input.query?.trim() ?? ''
       const names = (Array.isArray(input.names) ? input.names : [])
@@ -1060,17 +1061,22 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
       // Neither query nor names: only the tool names, a page at a time; a catalog is never returned whole.
       const offset = clampInteger(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
       const limit = clampInteger(input.limit, MCP_LIST_DEFAULT_LIMIT, 1, MCP_LIST_MAX_LIMIT)
-      const page = withServer.slice(offset, offset + limit)
-      return JSON.stringify({
-        ...header,
-        total: withServer.length,
-        tools: page.map((entry) =>
-          scope.length > 1 ? `${labelOf(entry.server)}:${entry.declaration.name}` : entry.declaration.name
-        ),
-        ...(offset + limit < withServer.length ? { nextOffset: offset + limit } : {}),
-        note: 'Names only. Read schemas with "query" or "names".',
-        ...unlistedNote,
-      })
+      const namesPage = withServer.slice(offset, offset + limit).map((entry) =>
+        scope.length > 1 ? `${labelOf(entry.server)}:${entry.declaration.name}` : entry.declaration.name
+      )
+      const listing = (tools: string[]) =>
+        JSON.stringify({
+          ...header,
+          total: withServer.length,
+          tools,
+          ...(offset + tools.length < withServer.length ? { nextOffset: offset + tools.length } : {}),
+          note: 'Names only. Read schemas with "query" or "names".',
+          ...unlistedNote,
+        })
+      if (!options.outputPage) return listing(namesPage)
+      const budget = options.outputPage.maxBytes - encodedTextBytes(listing([])) - 16
+      const { taken } = takeWithinChars(namesPage, encodedJsonBytes, budget)
+      return listing(taken)
     },
   })
   const withAccounts = servers.filter((server) => accountsFor(server).length > 1)

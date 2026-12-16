@@ -8,6 +8,7 @@ import type { PermissionScope } from '../../../shared/conversation-scope'
 import path from 'node:path'
 import { saveToolOutput } from '../tool-output-store'
 import type { z } from 'zod'
+import type { OutputPage } from './output-page'
 import type { PermissionAction } from '../permission'
 import type { ChatQuestion, ToolOutput } from '../../../shared/chat'
 
@@ -15,6 +16,7 @@ export type { PermissionAction }
 
 /** Context passed to each tool execute (replaces opencode Location/Permission environments). */
 export interface ToolContext {
+  outputPage?: OutputPage
   conversationId: string
   /** workspaceId — key for saved permission rules. */
   projectId: string | null
