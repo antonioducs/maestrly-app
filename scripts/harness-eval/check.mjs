@@ -126,6 +126,65 @@ test('streamed CLI result detects requests and invalid calls', () => {
   assert.ok(cliMetrics([], 'model').result.failed)
 })
 
+test('Antigravity stream-json counts tools, questions, usage and the conversation', () => {
+  const step = (index, type, state, extra = {}) => ({
+    event: 'step_update',
+    step_update: { conversation_id: 'conv', step_index: index, step_type: type, state, ...extra },
+  })
+  const { session, result } = cliMetrics(
+    [
+      { event: 'init', init: { model: 'model' } },
+      step(0, 'user_input', 'DONE'),
+      step(1, 'tool', 'ACTIVE', { tool_name: 'read_file' }),
+      step(1, 'tool', 'DONE', { tool_name: 'read_file' }),
+      step(2, 'tool', 'ACTIVE', { tool_name: 'ask_question' }),
+      step(2, 'tool', 'DONE', { tool_name: 'ask_question' }),
+      {
+        event: 'result',
+        result: {
+          conversation_id: 'conv',
+          status: 'SUCCESS',
+          response: 'amber:green\n',
+          usage: { input_tokens: 14, output_tokens: 5, cache_read_tokens: 9 },
+        },
+      },
+    ],
+    'model'
+  )
+  assert.equal(session, 'conv')
+  assert.equal(normalizeAnswer(result.final), 'amber:green')
+  assert.deepEqual(totals([result]), { input: 14, cacheRead: 9, output: 5, invalidToolCalls: 0, toolCalls: 2 })
+  assert.ok(result.asked)
+  assert.ok(!result.pending && !result.failed)
+  const other = cliMetrics(
+    [
+      { event: 'init', init: { model: 'other' } },
+      { event: 'result', result: {} },
+    ],
+    'model'
+  )
+  assert.ok(other.result.failed)
+  assert.ok(cliMetrics([step(0, 'tool', 'ACTIVE', { tool_name: 'ask_permission' })], 'model').result.pending)
+})
+
+test('desktop final answer is the text after the last tool call', () => {
+  const final = (parts) => desktopMetrics([{ parts }], 'model', false, null).final
+  const tool = { type: 'tool', toolName: 'read', state: { status: 'completed' } }
+  assert.equal(
+    final([{ type: 'text', text: 'I will read index.mjs.' }, tool, { type: 'text', text: 'amber:green' }]),
+    'amber:green'
+  )
+  assert.equal(
+    final([
+      { type: 'text', text: 'a' },
+      { type: 'text', text: 'b' },
+    ]),
+    'ab'
+  )
+  assert.equal(final([{ type: 'text', text: 'only before' }, tool]), 'only before')
+  assert.equal(final([]), '')
+})
+
 test('desktop usage prefers diagnostic records and flags model changes', () => {
   const result = desktopMetrics(
     [

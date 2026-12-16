@@ -1,13 +1,13 @@
 import { parseArgs } from 'node:util'
 import { join } from 'node:path'
-import { mkdtempSync, rmSync, appendFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { tasks, init, suiteTasks } from './tasks.mjs'
 import { totals } from './metrics.mjs'
 import { gateway } from './network.mjs'
-import { environment, base, root, kit, directory, installedRuntimes } from './environment.mjs'
+import { environment, base, root, kit, directory, installedRuntimes, materializedCodex } from './environment.mjs'
 
 process.umask(0o077)
 const { values: v } = parseArgs({
@@ -21,6 +21,8 @@ const { values: v } = parseArgs({
     effort: { type: 'string', default: 'high' },
     timeout: { type: 'string', default: '300' },
     switch: { type: 'string', default: 'codex,claude' },
+    // Shows worker stderr in live runs to diagnose setup failures. It may include runtime logs.
+    verbose: { type: 'boolean' },
   },
 })
 const dry = Boolean(v['dry-run'])
@@ -51,7 +53,8 @@ for (const provider of providers) {
   }
 }
 if (!jobs.length) throw Error('No matching evaluation jobs')
-// The isolated Maestrly installs the latest compatible runtimes; the CLI arm must run the same versions.
+// The isolated Maestrly installs the latest compatible runtimes; the CLI arm and the unpackaged desktop's Codex
+// (materializedCodex) must run those same binaries.
 function runtimeVersions() {
   if (dry) return null
   const installed = installedRuntimes()
@@ -60,11 +63,15 @@ function runtimeVersions() {
   try {
     synced = JSON.parse(readFileSync(join(base, 'runtime', 'versions.json'), 'utf8'))
   } catch {}
-  if (JSON.stringify(synced) !== JSON.stringify(expected))
+  let linked = null
+  try {
+    linked = realpathSync(materializedCodex)
+  } catch {}
+  if (JSON.stringify(synced) !== JSON.stringify(expected) || linked !== realpathSync(installed.codex.dir))
     throw Error(
       'CLI runtime ' +
         JSON.stringify(synced) +
-        ' differs from Maestrly ' +
+        ' or the desktop Codex link differs from Maestrly ' +
         JSON.stringify(expected) +
         ': run node sync-runtime.mjs'
     )
@@ -88,7 +95,8 @@ for (const job of jobs) {
   const socket = join(work, 'gateway')
   const start = Date.now()
   const runtimes = runtimeVersions()
-  const server = dry ? null : await gateway(socket)
+  const denied = new Set()
+  const server = dry ? null : await gateway(socket, (host) => denied.add(host))
   try {
     const fixture = init(repo, tasks[job.task])
     const env = environment(home, join(work, 'tmp'))
@@ -120,7 +128,7 @@ for (const job of jobs) {
       {
         env,
         cwd: work,
-        stdio: ['ignore', 'pipe', dry ? 'inherit' : 'pipe'],
+        stdio: ['ignore', 'pipe', dry || v.verbose ? 'inherit' : 'pipe'],
       }
     )
     let result = {}
@@ -175,6 +183,7 @@ for (const job of jobs) {
     appendFileSync(output, JSON.stringify(row) + '\n')
     const ok = passed && completed && !violations
     console.log(row.arm, row.model, row.task, ok ? 'PASS' : 'FAIL', row.ms + 'ms', error ?? '')
+    if (v.verbose && denied.size) console.log('  gateway refused:', [...denied].join(', '))
     if (!ok) process.exitCode = 1
   } finally {
     server?.close()

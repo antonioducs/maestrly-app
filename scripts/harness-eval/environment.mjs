@@ -6,6 +6,8 @@ export const kit = import.meta.dirname
 export const root = resolve(kit, '../..')
 export const base = join(homedir(), '.config', 'maestrly-harness-eval')
 export const restrict = join(kit, 'restrict.py')
+/** Where an unpackaged desktop looks for a materialized Codex runtime (Linux arm64, the only supported target). */
+export const materializedCodex = join(root, 'apps/desktop/resources/codex/linux-arm64/aarch64-unknown-linux-musl')
 /** userData of the isolated instance (desktop.mjs checks the same path at launch). */
 export const maestrlyUserData = join(base, 'maestrly', '.config', 'maestrly-app-dev-harness-eval')
 

@@ -8,7 +8,9 @@ import { fakeProvider } from './fixtures.mjs'
 import { desktopMetrics } from './metrics.mjs'
 
 const desktop = join(root, 'apps/desktop')
-const main = join(desktop, 'out/main/index.js')
+// Launch the package like `electron apps/desktop` in development, not out/main/index.js: app.getAppPath() then
+// resolves apps/desktop/resources, including the materialized Codex runtime (sync-runtime.mjs).
+const main = desktop
 
 // Launch, local conversation and loopback provider follow desktop/test/e2e/{conversation-migration,chat-stream-subscription}.
 export async function launch(env, login = false) {
@@ -33,6 +35,7 @@ export async function launch(env, login = false) {
             join(root, 'node_modules'),
             join(desktop, 'node_modules'),
             join(desktop, 'out'),
+            join(desktop, 'resources'),
             join(desktop, 'package.json'),
             ...['artifact-host', 'protocol', 'bot-fleet-protocol', 'whiteboard'].map((p) => join(root, 'packages', p)),
             env.XAUTHORITY,

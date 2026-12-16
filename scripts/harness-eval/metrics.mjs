@@ -40,12 +40,46 @@ export function desktopMetrics(messages, model, asked, harness, diag = []) {
       messages.some(
         (m) => m.error || m.errorCode || m.finishReason === 'error' || (m.model && m.model.modelId !== model)
       ),
-    final:
-      terminal?.parts
-        .filter((p) => p.type === 'text')
-        .map((p) => p.text)
-        .join('') ?? '',
+    final: finalText(terminal?.parts ?? []),
   }
+}
+
+// Like the CLIs' last agent message: the text after the last tool call, not a preamble written before it.
+function finalText(parts) {
+  const texts = (list) => list.filter((p) => p.type === 'text').map((p) => p.text)
+  const after = texts(parts.slice(parts.findLastIndex((p) => p.type === 'tool') + 1)).join('')
+  return after || texts(parts).at(-1) || ''
+}
+
+const ANTIGRAVITY_QUESTIONS = new Set(['ask_question', 'ask_permission', 'ask_custom_permission'])
+
+// Antigravity 1.5.32 print mode: {event:'init'|'step_update'|'result', [event]: {...}}.
+function antigravityEvent(e, model, result, pending) {
+  const body = e[e.event] ?? {}
+  if (e.event === 'init' && body.model && body.model !== model) result.failed = true
+  if (e.event === 'step_update' && body.step_type === 'tool') {
+    const id = 'step:' + body.step_index
+    if (ANTIGRAVITY_QUESTIONS.has(body.tool_name)) {
+      result.asked = true
+      if (body.state === 'DONE') pending.delete(id)
+      else pending.add(id)
+    }
+    if (body.state === 'DONE') {
+      result.toolCalls++
+      if (invalid.test(JSON.stringify(body.tool_info?.error ?? body.error ?? ''))) result.invalidToolCalls++
+    }
+  }
+  if (e.event !== 'result') return false
+  if (body.status !== 'SUCCESS') result.failed = true
+  if (typeof body.response === 'string') result.final = body.response
+  const u = body.usage
+  if (u) {
+    // input_tokens excludes the cache reads reported beside it.
+    result.input = u.input_tokens ?? null
+    result.output = u.output_tokens ?? null
+    result.cacheRead = u.cache_read_tokens ?? null
+  }
+  return true
 }
 
 export function cliMetrics(events, model) {
@@ -65,7 +99,11 @@ export function cliMetrics(events, model) {
   let complete = false
   let session
   for (const e of events) {
-    session ??= e.thread_id ?? e.session_id ?? e.conversation_id
+    session ??= e.thread_id ?? e.session_id ?? e.conversation_id ?? e[e.event]?.conversation_id
+    if (e.event) {
+      if (antigravityEvent(e, model, result, pending)) complete = true
+      continue
+    }
     if (e.type === 'system' && e.subtype === 'init' && e.model && e.model !== model) result.failed = true
     if (e.type === 'item.completed') {
       const i = e.item

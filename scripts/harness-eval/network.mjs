@@ -11,6 +11,10 @@ const hosts = new Set([
   'platform.claude.com',
   'console.anthropic.com',
   'oauth2.googleapis.com',
+  // Antigravity 1.5.32 print mode needs both. Telemetry (play.googleapis.com) and avatars
+  // (lh3.googleusercontent.com) stay blocked.
+  'www.googleapis.com',
+  'aicode.googleapis.com',
   'cloudcode-pa.googleapis.com',
   'daily-cloudcode-pa.googleapis.com',
   'antigravity-pa.googleapis.com',
@@ -21,11 +25,15 @@ function relay(client, upstream) {
   upstream.on('error', () => client.destroy()).on('close', () => client.destroy())
   client.pipe(upstream).pipe(client)
 }
-export async function gateway(socket) {
+// onDenied receives only the host name of a refused CONNECT, for diagnosing a runtime that needs another host.
+export async function gateway(socket, onDenied = () => {}) {
   const server = createServer((_, res) => res.writeHead(403).end())
   server.on('connect', (req, client, head) => {
     const host = req.url.split(':')[0]
-    if (!hosts.has(host) || req.url !== host + ':443') return client.destroy()
+    if (!hosts.has(host) || req.url !== host + ':443') {
+      onDenied(host)
+      return client.destroy()
+    }
     const upstream = connect(443, host, () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       upstream.write(head)

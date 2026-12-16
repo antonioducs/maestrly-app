@@ -70,7 +70,7 @@ send codes or authorization URLs to the agent or save terminal transcripts.
 | `DISPLAY=:0 node login.mjs maestrly codex`       | Open the printed link in your own browser and sign in to ChatGPT. The browser ends on a `http://localhost:1455/…` page that fails to load: copy that whole address and paste it in the terminal.                                             |
 | `DISPLAY=:0 node login.mjs maestrly claude`      | Same as Codex with the Claude link (`http://localhost:<port>/callback…`). If Claude shows a code instead, paste the code.                                                                                                                     |
 | `DISPLAY=:0 node login.mjs maestrly antigravity` | Runs the official `antigravity login --no-browser` of the runtime the app installed, inside the isolated Google AI account. Open the link, authorize Google and paste the code.                                                               |
-| `node sync-runtime.mjs`                          | After the three desktop logins: copies the Codex and Antigravity runtimes the app installed into the CLI arm, so both arms run the same versions. `run.mjs --live` refuses to start while they differ.                                        |
+| `node sync-runtime.mjs`                          | After the three desktop logins: copies the Codex and Antigravity runtimes the app installed into the CLI arm and links the Codex one where the unpackaged desktop runs it, so all arms run the versions a packaged app would. `run.mjs --live` refuses to start while they differ. |
 
 The desktop helper drives the isolated window on any X display (it may be
 invisible, such as a headless Xvfb): it clicks the default account card, captures
@@ -111,6 +111,9 @@ Use `--arm maestrly` or `--arm cli` for one arm. `--provider` selects
 `--effort low|medium|high` (default high) and `--timeout SECONDS` (1–3600,
 default 300 per scenario including both steps). A nonzero exit signals at
 least one failed check or incomplete run. Inspect the rows before retrying.
+`--verbose` shows worker stderr and the host names the gateway refused, to
+diagnose setup failures; it may print runtime logs. Telemetry, A/B flags,
+avatars and Claude's remote MCP proxy stay blocked on purpose.
 
 Each arm receives the same text and fresh Git fixture with a reproducible base
 commit. Hidden assertions stay outside the repository and run in a separate

@@ -1,6 +1,6 @@
-import { cpSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { base, installedRuntimes } from './environment.mjs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { base, installedRuntimes, materializedCodex } from './environment.mjs'
 
 // Rebuilds the CLI arm's runtime from the binaries the isolated Maestrly installed, so both arms run the same
 // Codex and Antigravity versions. Run it after the Maestrly logins, which install those runtimes.
@@ -23,3 +23,9 @@ try {
   rmSync(stage, { recursive: true, force: true })
   throw error
 }
+// An unpackaged desktop runs Codex from this ignored path before its pinned npm package (runtime-resolver.ts). Without
+// it the dev build runs an older client than a packaged app, and the server withholds newer models from it.
+mkdirSync(dirname(materializedCodex), { recursive: true })
+rmSync(materializedCodex, { recursive: true, force: true })
+symlinkSync(runtimes.codex.dir, materializedCodex)
+console.log('Desktop Codex runtime linked:', runtimes.codex.version)
