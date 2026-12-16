@@ -23,6 +23,8 @@ export const ANTIGRAVITY_DECLARED_TOOLS_MAX_BYTES = 45_000
 export const ANTIGRAVITY_TOOL_SCHEMAS_TOOL = 'get_tool_schemas'
 /** Host tool that runs a tool that is not declared. */
 export const ANTIGRAVITY_CALL_TOOL = 'call_tool'
+/** The pagination hint calls this host tool directly, so it must stay declared. */
+export const ANTIGRAVITY_CONTINUE_OUTPUT = 'continue_output'
 /** Antigravity names the function of an MCP tool `mcp_<server>_<tool>`. */
 export const ANTIGRAVITY_FUNCTION_PREFIX = `mcp_${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
 const DEFAULT_API_PREFIX = 'default_api:'
@@ -201,7 +203,8 @@ export function planAntigravityToolCatalog(
   const sizes = new Map(
     [...declarations].map(([name, spec]) => [name, Buffer.byteLength(JSON.stringify(spec), 'utf8')])
   )
-  const summarized = new Set(deferred.filter((name) => present.has(name)))
+  const canSummarize = (name: string) => name !== ANTIGRAVITY_CONTINUE_OUTPUT && present.has(name)
+  const summarized = new Set(deferred.filter(canSummarize))
   // The exact size of `JSON.stringify(declared)`: the entries, their commas and the brackets.
   const declaredBytes = () => {
     const names = (summarized.size ? served : sorted).filter((spec) => !summarized.has(spec.name))
@@ -210,11 +213,11 @@ export function planAntigravityToolCatalog(
   const fits = () => declaredBytes() <= maxBytes
   for (const tier of tiers) {
     if (fits()) break
-    for (const name of tier) if (present.has(name)) summarized.add(name)
+    for (const name of tier) if (canSummarize(name)) summarized.add(name)
   }
   if (!fits()) {
     const remaining = sorted
-      .filter((spec) => !summarized.has(spec.name))
+      .filter((spec) => canSummarize(spec.name) && !summarized.has(spec.name))
       .sort((left, right) => (sizes.get(right.name) ?? 0) - (sizes.get(left.name) ?? 0) || byName(left, right))
     for (const spec of remaining) {
       summarized.add(spec.name)

@@ -105,6 +105,45 @@ are queued into the active turn via a concurrent ACP `session/prompt` before the
 tool call finishes. The Image Interpreter only runs when images are disabled for
 the turn or as a fallback if mid-turn delivery fails.
 
+### Text result pages
+
+Antigravity CLI 1.5.32 keeps about 9,790 bytes of an oversized text result,
+replacing the middle with a notice. For Antigravity turns and subagents,
+Maestrly budgets **9,000 bytes** per pageable result, including JSON escaping,
+the continuation hint and room for MCP framing. Other runtimes keep their
+existing limits.
+
+| Tool | How to continue |
+| --- | --- |
+| `read` | Repeat with the indicated 1-based line or directory entry `offset`. |
+| `grep`, `glob` | Repeat with the indicated 1-based match or path `offset`. Keep the same search arguments. |
+| `inspect_subagent`, `mcp_search` name listings | Follow the transcript `cursor` when `hasMore` is true or the listing's zero-based `nextOffset`. |
+| `webfetch`, history, notes, memory, plans, skills, conversation reads, logs, artifact results and large schemas | Follow the returned `continue_output` cursor to finish the requested result. |
+
+File and search pages stop at whole rows, up to the requested `limit`. Offsets
+assume the files stay unchanged. `grep` marks matching lines clipped at 2,000
+characters. Use `read` for the full line. A single oversized row or an already assembled
+result can span several parts. Each part prefers a line boundary and marks a
+split line explicitly. Follow the `continue_output` hint before any native
+next-page cursor. The last part has no further host hint. The host keeps these
+snapshots in memory for the active turn only (up to 32 results and 32 MiB
+total, oldest evicted first). This avoids repeating a network request or
+changing the contents of a history window between parts. An expired cursor
+requires requesting the original page again.
+A single `read` row over 32 MiB returns a page-store size error.
+
+Commands (`bash`) and external MCP calls keep the CLI's head and tail preview
+and file link. Repeating a command can have side effects, and a third-party
+tool's pagination contract is unknown. The CLI saves what it received from
+Maestrly, so existing command capture limits and spill files still apply.
+To inspect the CLI's saved text, pass
+the local `file://` URL or absolute path to `read` and follow the offsets.
+This works in Ask and Plan as well as Agent and Design when read access is
+granted. The file is outside the workspace under the Google AI account home,
+so external-directory approval can be required. Unattended policies that
+deny external paths still block it. There is no blanket exemption for the
+account home, which also holds credentials and other sessions' data.
+
 ## Image generation
 
 With **Image generation** on (**Settings › Maestrly Chat › Tools**), a Google AI

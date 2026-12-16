@@ -1,6 +1,7 @@
 /** `read` tool — ported from opencode tool/read.ts + read-filesystem.ts (without Effect). */
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { LinePage } from './output-page'
 import { z } from 'zod'
 import { defineTool, isBinaryExt, isProbablyBinary, mimeOf, resolveInside, type ToolContext } from './util'
 import { isMediaExtension } from '../media-magic'
@@ -15,6 +16,7 @@ const params = z.object({
 })
 
 type ReadResult =
+  | { kind: 'page'; text: string }
   | { kind: 'file'; resource: string; content: string; truncated: boolean; next?: number }
   | {
       kind: 'dir'
@@ -42,6 +44,13 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Read
       })
     )
     entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
+    if (ctx.outputPage) {
+      const page = new LinePage(ctx.outputPage, limit, `${rel}/\n`)
+      for (const entry of entries) {
+        if (!page.add(`${entry.type === 'dir' ? '📁' : '📄'} ${entry.name}`)) break
+      }
+      return { kind: 'page', text: page.text() }
+    }
     const page = entries.slice(offset, offset + limit)
     return { kind: 'dir', resource: rel, entries: page, truncated: offset + limit < entries.length }
   }
@@ -62,6 +71,11 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Read
   const limit = args.limit ?? MAX_READ_LINES
   if (offset >= allLines.length && offset > 0)
     throw new Error(`Offset ${args.offset} out of range (${allLines.length} lines).`)
+  if (ctx.outputPage) {
+    const page = new LinePage(ctx.outputPage, limit, `${rel}:\n`)
+    for (const line of allLines) if (!page.add(line)) break
+    return { kind: 'page', text: page.text() }
+  }
   const slice = allLines.slice(offset, offset + limit)
   const clipped = slice.map((l) =>
     l.length > MAX_LINE_LENGTH ? l.slice(0, MAX_LINE_LENGTH) + '… (line truncated)' : l
@@ -83,6 +97,7 @@ export const readTool = defineTool({
   parameters: params,
   execute: run,
   toModelText: (_args, r) => {
+    if (r.kind === 'page') return r.text
     if (r.kind === 'dir') {
       const lines = r.entries.map((e) => `${e.type === 'dir' ? '📁' : '📄'} ${e.name}`)
       const more = r.truncated ? '\n… (more entries; use offset/limit)' : ''

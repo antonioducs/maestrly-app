@@ -1,4 +1,5 @@
-import { tool, type ToolSet } from 'ai'
+import { tool, type ToolExecutionOptions, type ToolSet } from 'ai'
+import { encodedJsonBytes, encodedTextBytes, type OutputPage } from './tools/output-page'
 import { z } from 'zod'
 import type { MessagePart, SubagentSessionSummary, SubagentTranscriptChange } from '../../shared/chat'
 import { getSubagentSession, getSubagentTranscriptChanges, listSubagentSessions } from './subagent-session-store'
@@ -35,14 +36,19 @@ function compactPart(part: MessagePart): unknown {
 }
 
 /** Stops at the page budget so one page never exceeds ~12k chars; the caller reports `hasMore` from the cursor. */
-function compactChanges(changes: SubagentTranscriptChange[]): { items: unknown[]; consumed: number } {
+function compactChanges(changes: SubagentTranscriptChange[], byteBudget?: number): { items: unknown[]; consumed: number } {
   const items: unknown[] = []
   let budget = INSPECT_PAGE_MAX_CHARS
   for (const change of changes) {
     const item = { cursor: change.cursor, at: change.updatedAt, ...(compactPart(change.part) as Record<string, unknown>) }
-    const size = JSON.stringify(item).length
-    if (items.length && size > budget) break
-    budget -= size
+    const json = JSON.stringify(item)
+    if (byteBudget !== undefined) {
+      // One more layer of JSON escaping for the MCP text block. Always make progress on a single large change.
+      byteBudget -= encodedTextBytes(json)
+      if (items.length && byteBudget < 0) break
+    }
+    if (items.length && json.length > budget) break
+    budget -= json.length
     items.push(item)
   }
   return { items, consumed: items.length }
@@ -113,7 +119,7 @@ export function buildSubagentSupervisionTools(input: {
       cursor: z.number().int().min(0).optional(),
       limit: z.number().int().min(1).max(100).optional(),
     }),
-    execute: async (args) => {
+    execute: async (args, options: ToolExecutionOptions<unknown> & { outputPage?: OutputPage }) => {
       const session = resolveSession({
         conversationId: input.conversationId,
         parentMessageId: input.parentMessageId,
@@ -124,12 +130,17 @@ export function buildSubagentSupervisionTools(input: {
       const limit = args.limit ?? INSPECT_DEFAULT_LIMIT
       const changes = getSubagentTranscriptChanges(session.id, args.cursor ?? 0, limit)
       const fresh = getSubagentSession(session.id) ?? session
-      const page = compactChanges(changes)
+      const summary = compactSession(fresh)
+      // Leave space for the session, cursor and surrounding fields.
+      const bytes = options?.outputPage
+        ? options.outputPage.maxBytes - encodedJsonBytes(summary) - 128
+        : undefined
+      const page = compactChanges(changes, bytes)
       const truncatedByBudget = page.consumed < changes.length
       const cursor =
         truncatedByBudget || changes.length >= limit ? changes[page.consumed - 1]?.cursor ?? fresh.revision : fresh.revision
       return {
-        session: compactSession(fresh),
+        session: summary,
         cursor,
         hasMore: cursor < fresh.revision,
         changes: page.items,

@@ -292,11 +292,13 @@ function toAiTool(def: ToolDef<any, any>, makeCtx: (toolCallId: string, signal: 
     description: def.description,
     inputSchema: def.parameters,
     ...(def.metadata ? { metadata: def.metadata } : {}),
-    execute: async (args: unknown, opts: { toolCallId: string; abortSignal?: AbortSignal }) => {
+    execute: async (args: unknown, opts: { toolCallId: string; abortSignal?: AbortSignal; outputPage?: ToolContext['outputPage'] }) => {
       const ctx = makeCtx(opts.toolCallId, opts.abortSignal ?? new AbortController().signal)
-      const result = await def.execute(args, ctx)
+      const result = await def.execute(args, opts.outputPage ? { ...ctx, outputPage: opts.outputPage } : ctx)
       if (def.toToolOutput) return def.toToolOutput(args, result, opts.toolCallId)
-      return boundText(def.toModelText(args, result), opts.toolCallId)
+      // A paging host must receive the entire page before any head/tail clipping or disk spill.
+      const text = def.toModelText(args, result)
+      return opts.outputPage ? text : boundText(text, opts.toolCallId)
     },
     // Keep the generic adapter explicit: AI SDK otherwise turns any future structured/multimodal built-in
     // output into JSON before the provider sees it. Current built-ins remain the legacy bound text path.

@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import readline from 'node:readline'
+import { LinePage } from './output-page'
 import { z } from 'zod'
 import { defineTool, isBinaryExt, resolveInside, type ToolContext } from './util'
 
@@ -21,6 +22,16 @@ interface Match {
   file: string
   line: number
   text: string
+}
+
+const MAX_MATCH_LENGTH = 2000
+
+function addPagedMatch(page: LinePage, file: string, line: number, text: string): boolean {
+  const location = `${file}:${line}: `
+  if (text.length <= MAX_MATCH_LENGTH) return page.add(location + text)
+  // Keep the match locator and next offset accessible without paging through a minified line.
+  const end = /[\uD800-\uDBFF]/.test(text[MAX_MATCH_LENGTH - 1]) ? MAX_MATCH_LENGTH - 1 : MAX_MATCH_LENGTH
+  return page.add(location + text.slice(0, end) + '… (line truncated)', Buffer.byteLength(text))
 }
 
 /** Simple glob → regex (supports *, ?, {a,b}). */
@@ -76,8 +87,10 @@ function hasRipgrep(): Promise<boolean> {
   return rgAvailable
 }
 
-function rgArgs(args: z.infer<typeof params>, root: string): string[] {
+function rgArgs(args: z.infer<typeof params>, root: string, paged: boolean): string[] {
   const out = ['--json', '--line-number', '--color', 'never', '--hidden', '--no-messages']
+  // Parallel ripgrep traversal can otherwise move a match across page boundaries.
+  if (paged) out.push('--sort', 'path')
   // `!dir/**` anchors at the search ROOT (passed as absolute), excluding nothing — `**/` is needed to match
   // the directory at any depth (verified empirically with rg 14).
   for (const dir of SKIP_DIRS) out.push('--glob', `!**/${dir}/**`)
@@ -86,16 +99,17 @@ function rgArgs(args: z.infer<typeof params>, root: string): string[] {
   return out
 }
 
-async function runRipgrep(args: z.infer<typeof params>, ctx: ToolContext, root: string, limit: number): Promise<Match[] | null> {
+async function runRipgrep(args: z.infer<typeof params>, ctx: ToolContext, root: string, limit: number): Promise<Match[] | string | null> {
   if (!(await hasRipgrep())) return null
-  return await new Promise<Match[] | null>((resolve) => {
+  return await new Promise<Match[] | string | null>((resolve) => {
     const out: Match[] = []
-    const child = spawn('rg', rgArgs(args, root), { cwd: ctx.cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    const page = ctx.outputPage && new LinePage(ctx.outputPage, limit)
+    const child = spawn('rg', rgArgs(args, root, !!page), { cwd: ctx.cwd, stdio: ['ignore', 'pipe', 'pipe'] })
     let buf = ''
     let stderr = ''
     let killed = false
     const finishLine = (rawLine: string) => {
-      if (!rawLine) return
+      if (!rawLine || (page && killed)) return
       try {
         const ev = JSON.parse(rawLine) as { type?: string; data?: { path?: { text?: string }; lines?: { text?: string }; line_number?: number } }
         if (ev.type !== 'match') return
@@ -103,8 +117,14 @@ async function runRipgrep(args: z.infer<typeof params>, ctx: ToolContext, root: 
         const text = ev.data?.lines?.text
         const line = ev.data?.line_number
         if (typeof file !== 'string' || typeof text !== 'string' || typeof line !== 'number') return
-        out.push({ file: path.relative(ctx.cwd, file), line, text: text.replace(/\r?\n$/, '').slice(0, 2000) })
-        if (out.length >= limit && !killed) {
+        const rel = path.relative(ctx.cwd, file)
+        const row = text.replace(/\r?\n$/, '')
+        if (page) {
+          if (addPagedMatch(page, rel, line, row)) return
+        } else {
+          out.push({ file: rel, line, text: row.slice(0, MAX_MATCH_LENGTH) })
+        }
+        if ((page || out.length >= limit) && !killed) {
           killed = true
           child.kill()
         }
@@ -112,7 +132,9 @@ async function runRipgrep(args: z.infer<typeof params>, ctx: ToolContext, root: 
         /* Ignore partial/unexpected JSON lines. */
       }
     }
-    child.stdout?.on('data', (chunk: Buffer) => {
+    // Streaming decoding keeps multi-byte characters intact across pipe chunks.
+    if (page) child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: Buffer | string) => {
       buf += chunk.toString('utf8')
       for (;;) {
         const i = buf.indexOf('\n')
@@ -140,19 +162,20 @@ async function runRipgrep(args: z.infer<typeof params>, ctx: ToolContext, root: 
     child.on('close', (code) => {
       ctx.signal.removeEventListener('abort', onAbort)
       finishLine(buf)
-      if (killed || code === 0 || code === 1) resolve(out)
+      if (killed || code === 0 || code === 1) resolve(page ? page.text('No matches.') : out)
       else {
         // Valid JS regex unsupported by rg (lookaround/backref etc.) → Node fallback preserves the contract.
         if (/regex parse error|error parsing regex/i.test(stderr)) resolve(null)
-        else resolve(out)
+        else resolve(page ? page.text('No matches.') : out)
       }
     })
   })
 }
 
-async function runNode(args: z.infer<typeof params>, ctx: ToolContext, root: string, re: RegExp, limit: number): Promise<Match[]> {
+async function runNode(args: z.infer<typeof params>, ctx: ToolContext, root: string, re: RegExp, limit: number): Promise<Match[] | string> {
   const includeRe = args.include ? globToRegExp(args.include) : null
   const out: Match[] = []
+  const page = ctx.outputPage && new LinePage(ctx.outputPage, limit)
 
   for await (const file of walk(root)) {
     if (out.length >= limit || ctx.signal.aborted) break
@@ -165,7 +188,15 @@ async function runNode(args: z.infer<typeof params>, ctx: ToolContext, root: str
         n++
         re.lastIndex = 0
         if (re.test(line)) {
-          out.push({ file: path.relative(ctx.cwd, file), line: n, text: line.length > 2000 ? line.slice(0, 2000) + '…' : line })
+          if (page) {
+            if (!addPagedMatch(page, path.relative(ctx.cwd, file), n, line)) return page.text()
+            continue
+          }
+          out.push({
+            file: path.relative(ctx.cwd, file),
+            line: n,
+            text: line.length > MAX_MATCH_LENGTH ? line.slice(0, MAX_MATCH_LENGTH) + '…' : line,
+          })
           if (out.length >= limit) break
         }
       }
@@ -173,10 +204,10 @@ async function runNode(args: z.infer<typeof params>, ctx: ToolContext, root: str
       rl.close()
     }
   }
-  return out
+  return page ? page.text('No matches.') : out
 }
 
-async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Match[]> {
+async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Match[] | string> {
   const { abs: root, external } = resolveInside(ctx.cwd, args.path ?? '.')
   if (external) await ctx.ask('external_directory', [root], [root])
   await ctx.ask('grep', [args.pattern])
@@ -197,6 +228,7 @@ export const grepTool = defineTool({
   parameters: params,
   execute: run,
   toModelText: (_args, matches) => {
+    if (typeof matches === 'string') return matches
     if (matches.length === 0) return 'No matches.'
     const byFile = new Map<string, Match[]>()
     for (const m of matches) {
