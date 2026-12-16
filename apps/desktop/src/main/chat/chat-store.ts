@@ -58,11 +58,16 @@ export interface StoredChatUsage extends ChatUsage {
 
 /**
  * PERSISTED/INTERNAL main-process message. Extends public `ChatMessage` with:
- *  - `providerFingerprint`: opaque BYOK backend identity for interleaved reasoning replay;
+ *  - `providerFingerprint`: opaque BYOK backend identity for reasoning replay;
+ *  - `geminiThoughtSignature`: opaque state bound to a single tool call;
  *  - `usage` as `StoredChatUsage` (may carry `contextIdentity` to revalidate context measurements).
  * Never crosses main boundary — use `toPublicChatMessage` at boundaries.
  */
 export interface StoredChatMessage extends Omit<ChatMessage, 'usage'> {
+  parts: Array<
+    | Exclude<MessagePart, { type: 'tool' }>
+    | (Extract<MessagePart, { type: 'tool' }> & { geminiThoughtSignature?: string })
+  >
   usage?: StoredChatUsage
   providerFingerprint?: string
 }
@@ -1362,7 +1367,7 @@ export function listChatMessagesPage(
 }
 
 // ----------------------------------------------------------------------------
-// Public boundary (IPC → renderer): strips providerFingerprint + usage.contextIdentity.
+// Public boundary (IPC → renderer): strips private replay and usage metadata.
 // ----------------------------------------------------------------------------
 
 /** Removes `contextIdentity` from usage. Pure: does not mutate input. */
@@ -1372,11 +1377,16 @@ export function toPublicChatUsage(usage: StoredChatUsage | undefined): ChatUsage
   return publicUsage
 }
 
-/** Removes fingerprint + contextIdentity from message. Pure: does not mutate input. */
+/** Removes private replay and usage metadata without mutating stored history. */
 export function toPublicChatMessage(message: StoredChatMessage): ChatMessage {
-  const { providerFingerprint: _fp, usage, ...rest } = message
+  const { providerFingerprint: _fp, usage, parts, ...rest } = message
   return {
     ...rest,
+    parts: parts.map((part) => {
+      if (part.type !== 'tool' || !('geminiThoughtSignature' in part)) return part
+      const { geminiThoughtSignature: _signature, ...publicPart } = part
+      return publicPart
+    }),
     ...(usage ? { usage: toPublicChatUsage(usage) } : {}),
   }
 }

@@ -34,6 +34,7 @@ import type {
   SubagentRunMeta,
 } from '../../shared/chat'
 import { chatDiag } from './diag-log'
+import { isGeminiEndpoint } from './tool-robustness/gemini-signatures'
 import { makeContextGuard } from './context-guard'
 import {
   liveSummaryOutputTokens,
@@ -587,12 +588,17 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
    * usage events, caller supplies public projection here. Otherwise coalescer receives `ev`
    * (no usage or already public).
    */
-  const apply = (ev: ChatStreamEvent, force = false, publicEv?: ChatStreamEvent) => {
+  const apply = (ev: ChatStreamEvent, force = false, publicEv?: ChatStreamEvent, thoughtSignature?: unknown) => {
     // Shared fold never creates/discards the bubble under construction (msgs[0] exists from start;
     // message-start finds it by ID → spread patch `...m`), so internal fingerprint + contextIdentity
     // survive intact; cast only supplies typing (public ChatMessage/ChatUsage omit them).
     if (ev.kind === 'text-start' || ev.kind === 'reasoning-start') backgroundPrefix.open(ev.partId)
     msgs = applyChatEvent(msgs, ev) as StoredChatMessage[]
+    // Only the newly folded tool part receives the signature. Keep it out of the public event and tool input.
+    if (ev.kind === 'tool-call' && typeof thoughtSignature === 'string' && thoughtSignature) {
+      const tool = msgs[0].parts.find((p) => p.type === 'tool' && p.toolCallId === ev.toolCallId)
+      if (tool?.type === 'tool') tool.geminiThoughtSignature = thoughtSignature
+    }
     coalescer.push(publicEv ?? ev)
     if (force) persistNow()
     else if (Date.now() - lastPersistAt > 300) persistNow()
@@ -646,6 +652,13 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   // Same dynamic metadata as selector: exact provider when present, otherwise canonical model ID.
   const selectedProvider = getProvider(selection.providerId)
   const selectedCatalogProviderId = selectedProvider ? catalogProviderForBaseURL(selectedProvider.baseURL) : null
+  const geminiReplay =
+    resolvedModel.transport === 'openai' &&
+    selectedProvider &&
+    isGeminiEndpoint(selectedProvider.baseURL) &&
+    /^(?:models\/)?gemini-/i.test(selection.modelId)
+      ? { ...selection, providerFingerprint: resolvedModel.providerFingerprint }
+      : undefined
   const metaResult = await getProviderModelMetaWithStatus(selection.modelId, selectedCatalogProviderId)
   const meta = metaResult.meta
   // Tool results obey the same capability decision as user attachments. The callback is only invoked for
@@ -1257,8 +1270,8 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     : ''
   const maestroSwarmContext = mode === 'maestro' && args.maestro ? `\n\n${renderMaestroSwarmSection(args.maestro)}` : ''
 
-  // Reasoning/thinking: send only levels in the MODEL LIST (models.dev) — changing models will not send
-  // invalid inherited levels (e.g. xhigh on gemini), avoiding errors. 'off'/Default and nonreasoning models → none.
+  // Only send catalog-supported levels. For example, Gemini 4 Neon and Hydrogen can advertise xhigh.
+  // 'off'/Default and nonreasoning models → none.
   // Translate Maestrly Ultra to highest actual effort (resolveUltraEffort in buildProviderOptions);
   // raw `ultra` stays native when supported. Nonreasoning models receive no effort, though synthetic
   // orchestration still applies. Shared/testable buildProviderOptions resolves by KIND: anthropic → effort;
@@ -1491,6 +1504,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     // Unattended runs (isolated rounds, executors, routines) come back within minutes or never: five minutes is cheaper.
     longCacheTtl:
       isAnthropicProvider(selection.providerId) && !args.ephemeralSession && !autonomousPolicy(conversationId),
+    geminiReplay,
     ...(replayPolicy ? { reasoningReplay: replayPolicy, replayStats: persistedReplayStats } : {}),
   }
 
@@ -1888,7 +1902,9 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
                 toolName: p.toolName,
                 input: p.input,
               },
-              true
+              true,
+              undefined,
+              geminiReplay && p.providerMetadata?.[geminiReplay.providerId]?.thoughtSignature
             )
             apply(
               {
