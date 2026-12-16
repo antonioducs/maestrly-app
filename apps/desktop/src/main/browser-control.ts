@@ -1175,6 +1175,20 @@ const SCROLL_READ =
   '(()=>{const de=document.documentElement;return {x:Math.round(scrollX),y:Math.round(scrollY),' +
   'maxX:Math.round(Math.max(0,de.scrollWidth-innerWidth)),maxY:Math.round(Math.max(0,de.scrollHeight-innerHeight))};})()'
 
+const PAGE_PROGRESS_READ =
+  '(()=>{const de=document.documentElement;if(!de)return null;' +
+  'const out=[Math.round(scrollX||0),Math.round(scrollY||0),Math.round(de.scrollWidth||0),Math.round(de.scrollHeight||0)];' +
+  'const seen=new Set([de]);let el=document.activeElement;' +
+  'while(el&&el!==de&&out.length<34){' +
+  'if(el.scrollTop||el.scrollLeft){seen.add(el);' +
+  'out.push(-1,Math.round(el.scrollLeft||0),Math.round(el.scrollTop||0),Math.round(el.scrollWidth||0),Math.round(el.scrollHeight||0));}' +
+  'el=el.parentElement;}' +
+  'const all=document.getElementsByTagName("*");const limit=Math.min(all.length,5000);' +
+  'for(let i=0;i<limit&&out.length<80;i++){const n=all[i];' +
+  'if((n.scrollTop||n.scrollLeft)&&!seen.has(n)){' +
+  'out.push(i,Math.round(n.scrollLeft||0),Math.round(n.scrollTop||0),Math.round(n.scrollWidth||0),Math.round(n.scrollHeight||0));}}' +
+  'return out;})()'
+
 /** Read current scroll position to accompany screenshots. */
 export async function scrollPosition(
   wc: BrowserPage,
@@ -1188,6 +1202,30 @@ export async function scrollPosition(
     },
     opts,
     'reading screenshot position'
+  )
+}
+
+/**
+ * Read a private numeric fingerprint of document and nested scrollable containers for the loop guard.
+ * Bounded in DOM traversal so heavy pages never stall.
+ */
+export async function pageProgress(
+  wc: BrowserPage,
+  opts: BrowserControlOperationOptions = {}
+): Promise<number[] | null> {
+  return settleBrowserOperation(
+    async (signal) => {
+      await ensureAttached(wc)
+      signal.throwIfAborted()
+      const result = await evalJs<unknown>(wc, PAGE_PROGRESS_READ)
+      return Array.isArray(result) &&
+        result.length >= 4 &&
+        result.every((value) => typeof value === 'number' && Number.isFinite(value))
+        ? result
+        : null
+    },
+    opts,
+    'reading page progress'
   )
 }
 

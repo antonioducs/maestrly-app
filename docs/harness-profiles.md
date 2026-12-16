@@ -266,17 +266,24 @@ The loop guard keeps one state per run: a turn, or a subagent, which guards the 
 again, so a parent and its children count apart. A call is its tool plus canonical arguments; no
 progress means the same result, text and error flag, again.
 
-For `browser_evaluate`, a script can return the same value while scrolling or navigating.
-After a successful evaluation, the guard also compares a private hash of the tab URL and
-document scroll coordinates with the previous observation for that call. A change resets the
-repeat count. If either observation is unavailable, the guard compares results alone. The
-position read has a 250 ms deadline. Neither the observation nor its hash is added to the tool
-output or diagnostics. Scrolling inside an element alone does not change the document position.
+For `browser_evaluate` and `browser_press_key`, an action can return the same value while scrolling
+or navigating. After a successful call, the guard also compares a private hash of the tab URL,
+document scroll coordinates and dimensions, and scrolled nested containers with the previous
+observation for that call. A change resets the repeat count. If either observation is unavailable,
+the guard compares results alone. The read is bounded in DOM traversal and has a 250 ms deadline.
+Neither the observation nor its hash is added to the tool output or diagnostics.
+
+Interactive browser and desktop actions (`browser_evaluate`, `browser_scroll`, `browser_press_key`,
+`browser_click`, `computer_scroll`, `computer_key`, `computer_click`, and their siblings) do not
+encode the resulting UI state in their text response, so successful repeats skip the 3rd-call note
+and 5th-call refusal and only stop after 30 identical calls with no observed progress. Repeated
+identical failures on these tools still warn, refuse, and stop on the standard failure schedule.
 
 | Situation | Note on the result | Refused | Stop |
 |---|---|---|---|
 | Identical call, identical result | 3rd | 5th | Retrying a refused call, or 3 refusals in the turn |
 | Identical failure | 2nd | 3rd | 4th |
+| Interactive UI actions (`browser_evaluate`, `browser_scroll`, `browser_press_key`, `computer_scroll`…) | — | — | 30 identical results without progress (failures still 2nd / 3rd / 4th) |
 | Pollers (`wait_conversation`, `terminal_read`, `browser_wait_for`…) | — | — | 30 identical results |
 | Steps with only invalid calls (BYOK) | Error to the model | — | 3 steps in a row |
 
