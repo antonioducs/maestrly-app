@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CodexAppServerClient, CodexAppServerConnectOptions } from '../../src/main/chat/codex-subscription/client'
+import { CodexAppServerRpcError, type CodexAppServerClient, type CodexAppServerConnectOptions } from '../../src/main/chat/codex-subscription/client'
 import {
   CodexCompatibilityError,
   validateCodexRuntime,
@@ -69,7 +69,7 @@ function execFixture(overrides: Partial<Record<string, string | Error>> = {}): R
   })
 }
 
-function fakeClient(responses: { models?: unknown; thread?: unknown } = {}) {
+function fakeClient(responses: { models?: unknown; thread?: unknown; settings?: unknown; steerError?: string } = {}) {
   const close = vi.fn(async () => undefined)
   const client = {
     request: vi.fn(
@@ -79,7 +79,10 @@ function fakeClient(responses: { models?: unknown; thread?: unknown } = {}) {
     startThread: vi.fn(
       async (_params: unknown, _options?: unknown) => responses.thread ?? { thread: { id: 'thread-1' } }
     ),
-    deleteThread: vi.fn(async (_params: unknown, _options?: unknown) => ({})),
+    updateTurnSettings: vi.fn(async () => responses.settings ?? { status: 'targetUnavailable' }),
+    steerTurn: vi.fn(async () => {
+      throw new CodexAppServerRpcError(responses.steerError ?? 'no active turn to steer', -32600, 'turn/steer', 1)
+    }),
     close,
   }
   return client as typeof client & CodexAppServerClient
@@ -136,9 +139,26 @@ describe('validateCodexRuntime', () => {
     expect(client.request).toHaveBeenCalledWith('model/list', { limit: 100, includeHidden: false }, expect.anything())
     expect(client.startThread.mock.calls[0][0]).toMatchObject({
       ephemeral: true,
+      sandbox: 'read-only',
+      environments: [],
+      config: { 'features.step_model_switching': true, 'features.config_tools': false },
       dynamicTools: [{ type: 'namespace', tools: [{ deferLoading: true }] }],
     })
-    expect(client.deleteThread).toHaveBeenCalledWith({ threadId: 'thread-1' }, expect.anything())
+    expect(client.updateTurnSettings).toHaveBeenCalledWith(
+      { threadId: 'thread-1', turnId: 'probe', effort: 'high' },
+      expect.anything()
+    )
+    expect(client.steerTurn).toHaveBeenCalledWith(
+      {
+        threadId: 'thread-1',
+        expectedTurnId: 'probe',
+        clientUserMessageId: 'probe',
+        input: [{ type: 'text', text: 'probe', text_elements: [] }],
+      },
+      expect.anything()
+    )
+    expect(client.request).toHaveBeenCalledWith('thread/unsubscribe', { threadId: 'thread-1' }, expect.anything())
+    expect(client.request).not.toHaveBeenCalledWith('turn/start', expect.anything(), expect.anything())
     expect(client.close).toHaveBeenCalled()
     expect(await readdir(tempRoot)).toEqual([])
   })
@@ -221,6 +241,8 @@ describe('validateCodexRuntime', () => {
   })
 
   it.each([
+    ['turn/settings/update', { settings: { applied: true } }, /turn\/settings\/update/],
+    ['turn/steer', { steerError: 'Invalid request: unknown field' }, /turn\/steer/],
     ['model/list', { models: { data: 'invalid' } }, /model\/list/],
     ['thread/start', { thread: { thread: {} } }, /thread id/],
   ])('rejects incompatible %s responses and closes the app-server', async (_name, responses, pattern) => {

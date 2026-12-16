@@ -24,9 +24,9 @@ export function codexAdapterCapabilities(facts: CodexRuntimeFacts): HarnessCapab
     reasoningContext: true,
     compaction: true,
     parallelTools: true,
-    steering: facts.turnSteerAvailable !== false,
+    steering: facts.turnSteerAvailable === true,
     asyncTools: facts.requestUserInputAsyncAvailable,
-    configurationUpdates: facts.turnSettingsUpdateAvailable !== false,
+    configurationUpdates: facts.turnSettingsUpdateAvailable === true,
     experimentalContext: true,
   }
 }

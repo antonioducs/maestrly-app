@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import readline from 'node:readline'
+import { CODEX_LIVE_SETTINGS_CONFIG, CODEX_NATIVE_INTEGRATIONS_OFF } from './app-server-contract'
 import { CodexProcessTree } from './process-tree'
+import { codexTextInput } from './protocol'
 import type {
   CodexAccountLoginStartParams,
   CodexAccountLoginStartResponse,
@@ -44,6 +46,8 @@ export interface CodexAppServerConnectOptions {
   /** Prefixes removed from the inherited environment. Explicit `env` is applied afterward and always wins. */
   unsetEnvPrefixes?: readonly string[]
   signal?: AbortSignal
+  /** App-owned directory for an optional idle-thread probe before publishing the connection. */
+  turnControlProbeCwd?: string
   defaultRequestTimeoutMs?: number
   stderrBufferLimit?: number
   serverRequestHandler?: CodexServerRequestHandler
@@ -187,6 +191,7 @@ export class CodexAppServerClient {
   private stderrTail = ''
   private didExit = false
   private terminalError: Error | null = null
+  private _turnControlCapabilities?: CodexTurnControlCapabilities
   private _initializeResult: CodexInitializeResponse | null = null
   private serverRequestHandler: CodexServerRequestHandler | undefined
   private _state: CodexAppServerState = 'starting'
@@ -283,6 +288,15 @@ export class CodexAppServerClient {
       client._initializeResult = result
       await client.writeMessage({ method: 'initialized', params: {} })
       client._state = 'ready'
+      if (options.turnControlProbeCwd) {
+        // A legacy runtime may reject the feature key. Keep login and ordinary chat available.
+        const deadline = AbortSignal.timeout(5_000)
+        client._turnControlCapabilities = await probeCodexTurnControls(client, options.turnControlProbeCwd, {
+          signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
+        }).catch(() => ({ turnSteer: false, turnSettingsUpdate: false }))
+        if (options.signal?.aborted) throw CodexAppServerClient.abortError(options.signal.reason)
+        if (client.state !== 'ready') throw client.failure ?? new CodexAppServerClosedError('Probe connection closed')
+      }
       return client
     } catch (error) {
       client.abort(error)
@@ -293,6 +307,10 @@ export class CodexAppServerClient {
 
   get state(): CodexAppServerState {
     return this._state
+  }
+
+  get turnControlCapabilities(): CodexTurnControlCapabilities | undefined {
+    return this._turnControlCapabilities
   }
 
   get initializeResult(): CodexInitializeResponse {
@@ -764,5 +782,53 @@ export class CodexAppServerClient {
     const result = await Promise.race([exited, timedOut])
     if (timer) clearTimeout(timer)
     return result
+  }
+}
+
+export interface CodexTurnControlCapabilities {
+  readonly turnSteer: boolean
+  readonly turnSettingsUpdate: boolean
+}
+
+/** Never probe a caller's thread. Only the exact idle-turn outcomes prove the server accepted each schema. */
+export async function probeCodexTurnControls(
+  client: CodexAppServerClient,
+  cwd: string,
+  options: CodexRequestOptions,
+  dynamicTools?: readonly unknown[]
+): Promise<CodexTurnControlCapabilities> {
+  const params = {
+    cwd,
+    ephemeral: true,
+    environments: [],
+    sandbox: 'read-only' as const,
+    config: { ...CODEX_NATIVE_INTEGRATIONS_OFF, ...CODEX_LIVE_SETTINGS_CONFIG },
+    ...(dynamicTools ? { dynamicTools } : {}),
+  }
+  const started = await client.startThread(params, options)
+  const threadId = started?.thread?.id
+  if (typeof threadId !== 'string' || !threadId.trim()) {
+    throw new CodexAppServerProtocolError('thread/start did not return a thread id')
+  }
+  try {
+    const [settings, steer] = await Promise.allSettled([
+      client.updateTurnSettings({ threadId, turnId: 'probe', effort: 'high' }, options),
+      client.steerTurn(
+        { threadId, expectedTurnId: 'probe', clientUserMessageId: 'probe', input: [codexTextInput('probe')] },
+        options
+      ),
+    ])
+    options.signal?.throwIfAborted()
+    return {
+      turnSettingsUpdate: settings.status === 'fulfilled' && settings.value?.status === 'targetUnavailable',
+      turnSteer:
+        steer.status === 'rejected' &&
+        steer.reason instanceof CodexAppServerRpcError &&
+        steer.reason.code === -32600 &&
+        steer.reason.message === 'no active turn to steer',
+    }
+  } finally {
+    // Ephemeral threads have no persisted record for thread/delete.
+    await client.request('thread/unsubscribe', { threadId }, options).catch(() => undefined)
   }
 }

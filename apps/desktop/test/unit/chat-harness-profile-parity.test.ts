@@ -225,6 +225,8 @@ describe('harness parity: Codex runtime policy', () => {
       eligibleChatGptSession: true,
       ephemeral: false,
       requestUserInputAsyncAvailable: true,
+      turnSteerAvailable: true,
+      turnSettingsUpdateAvailable: true,
     }
     const inputs: Array<{ name: string; modelId: string; flags?: Record<string, boolean>; facts?: Partial<typeof base>; effort?: string }> = [
       { name: 'astra/full', modelId: 'gpt-6-astra' },

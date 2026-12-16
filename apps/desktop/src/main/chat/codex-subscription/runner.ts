@@ -167,7 +167,7 @@ import {
   type DynamicToolFunctionSpec,
   type DynamicToolRegistrationSpec,
 } from './dynamic-tools'
-import { CODEX_NATIVE_INTEGRATIONS_OFF } from './app-server-contract'
+import { CODEX_LIVE_SETTINGS_CONFIG, CODEX_NATIVE_INTEGRATIONS_OFF } from './app-server-contract'
 import {
   CODEX_HOST_MCP_SERVER_NAME,
   CODEX_HOST_MCP_TOOL_NAMES,
@@ -2304,6 +2304,9 @@ export async function runCodexSubscriptionChat(
     eligibleChatGptSession = args.eligibleChatGptSession === true
   ): CodexThreadHarness => {
     const session = client.initializeResult?.capabilities
+    // Respect an explicit denial even if a server still recognizes the method on an idle thread.
+    const available = (key: 'turnSteer' | 'turnSettingsUpdate') =>
+      session?.[key] === false ? false : (client.turnControlCapabilities?.[key] ?? session?.[key])
     return buildCodexThreadHarness({
       modelId: currentModelId,
       flags: harnessFlagsAtAdmission,
@@ -2320,8 +2323,8 @@ export async function runCodexSubscriptionChat(
       ephemeral: Boolean(args.ephemeralSession),
       standalone: args.projectId === null,
       requestUserInputAsyncAvailable: session?.requestUserInputAsync === true,
-      turnSteerAvailable: session?.turnSteer,
-      turnSettingsUpdateAvailable: session?.turnSettingsUpdate,
+      turnSteerAvailable: available('turnSteer'),
+      turnSettingsUpdateAvailable: available('turnSettingsUpdate'),
       reasoningEffort: currentReasoningEffort,
       experimentalContextFallbackDisabled:
         experimentalContextFallbackDisabled || ASTRA_EXPERIMENTAL_CONTEXT_UNAVAILABLE.has(client),
@@ -2828,7 +2831,6 @@ export async function runCodexSubscriptionChat(
       // Maestrly discovers and budgets project docs for all runtimes. Zero prevents Codex from injecting
       // AGENTS.md twice with a root/budget that may differ from the canonical contract.
       project_doc_max_bytes: 0,
-      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
       // Maestrly owns deterministic subagent selection and accounting through the dynamic `task` tool.
       // These two flags cover only legacy multi-agent: for 5.6 models, catalog `multi_agent_version` enables
       // the native harness and is disabled only by the PROCESS `model_catalog_json` flag (manager.ts).
@@ -2864,18 +2866,23 @@ export async function runCodexSubscriptionChat(
     developerInstructions,
     ...(runtimeProfile.personality ? { personality: runtimeProfile.personality } : {}),
   }
-  const baseThreadConfig: Record<string, unknown> = { ...threadOptions.config }
-  delete baseThreadConfig.model_context_window
+  const baseThreadConfig = threadOptions.config
+  // A failover may select a different app-server. Never carry a previously probed feature into it.
+  const refreshThreadConfig = (): void => {
+    threadOptions.config = {
+      ...baseThreadConfig,
+      ...(runtimeProfile.capabilities.configurationUpdates ? CODEX_LIVE_SETTINGS_CONFIG : {}),
+      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
+    }
+  }
+  refreshThreadConfig()
   const disableExperimentalContext = (): void => {
     if (!runtimeProfile.experimentalContextEnabled) return
     experimentalContextFallbackDisabled = true
     ASTRA_EXPERIMENTAL_CONTEXT_UNAVAILABLE.add(currentClient)
     runtimeProfile = profileFor(args.runtimeModel, currentClient)
     baseThreadConfig['features.context_management.experimental_mode'] = false
-    threadOptions.config = {
-      ...baseThreadConfig,
-      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
-    }
+    refreshThreadConfig()
     instructionHash = structuralInstructionHash()
     chatDiag({
       kind: 'codex-subscription-experimental-context-fallback',
@@ -2886,10 +2893,7 @@ export async function runCodexSubscriptionChat(
   }
   const setRequestedContextWindow = (value: unknown): void => {
     currentRequestedContextWindow = positiveContextWindow(value) || null
-    threadOptions.config = {
-      ...baseThreadConfig,
-      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
-    }
+    refreshThreadConfig()
   }
   const applyTarget = (next: CodexFailoverRuntimeTarget): void => {
     args.onTurnControl?.(null)
@@ -4697,22 +4701,24 @@ export async function runCodexSubscriptionChat(
             const controlledThreadId = threadId
             const controlledTurnId = startedTurnId
             const controlledProfile = runtimeProfile
+            const isActiveTarget = (): boolean =>
+              rootAttemptActive &&
+              !rootTurnTerminal &&
+              !rootCompletionDecisionStarted &&
+              !args.signal.aborted &&
+              turnId === controlledTurnId &&
+              threadId === controlledThreadId &&
+              currentClient === controlledClient
             args.onTurnControl?.({
               harnessProfile: controlledProfile.modelHarnessProfileId,
               midTurnSteering: controlledProfile.capabilities.steering,
               liveReasoningUpdate: controlledProfile.capabilities.configurationUpdates,
               liveReasoningEfforts: controlledProfile.validReasoningEfforts,
-              liveReasoningReset: controlledProfile.capabilities.configurationUpdates,
+              // A null effort leaves the active turn unchanged. Resets take effect on the next turn.
+              liveReasoningReset: false,
               steer: async (text, clientUserMessageId) => {
-                if (
-                  !controlledProfile.capabilities.steering ||
-                  !rootAttemptActive ||
-                  turnId !== controlledTurnId ||
-                  threadId !== controlledThreadId ||
-                  currentClient !== controlledClient
-                )
-                  return 'target-unavailable'
-                await controlledClient.steerTurn(
+                if (!controlledProfile.capabilities.steering || !isActiveTarget()) return 'target-unavailable'
+                const result = await controlledClient.steerTurn(
                   {
                     threadId: controlledThreadId,
                     expectedTurnId: controlledTurnId,
@@ -4721,7 +4727,9 @@ export async function runCodexSubscriptionChat(
                   },
                   { signal: args.signal, timeoutMs: 30_000 }
                 )
-                lastBindingMessageId = clientUserMessageId
+                if (result?.turnId !== controlledTurnId) return 'target-unavailable'
+                // The server already queued this message. Never prompt a duplicate retry after failover.
+                if (isActiveTarget()) lastBindingMessageId = clientUserMessageId
                 chatDiag({
                   kind: 'codex-subscription-steering',
                   profile: controlledProfile.modelHarnessProfileId,
@@ -4732,29 +4740,21 @@ export async function runCodexSubscriptionChat(
                 return 'accepted'
               },
               updateReasoning: async (effort) => {
-                if (
-                  !controlledProfile.capabilities.configurationUpdates ||
-                  !rootAttemptActive ||
-                  turnId !== controlledTurnId ||
-                  threadId !== controlledThreadId ||
-                  currentClient !== controlledClient
-                )
-                  return 'target-unavailable'
+                if (!controlledProfile.capabilities.configurationUpdates || !isActiveTarget()) return 'target-unavailable'
                 const sent = serializableReasoningEffort(controlledProfile.harness.reasoning, effort)
-                if (effort !== 'off' && effort !== 'default' && !sent) return 'invalid-effort'
-                if (sent && !controlledProfile.validReasoningEfforts.includes(sent)) {
+                if (!sent || !controlledProfile.validReasoningEfforts.includes(sent)) {
                   return 'invalid-effort'
                 }
                 const result = await controlledClient.updateTurnSettings(
                   {
                     threadId: controlledThreadId,
-                    expectedTurnId: controlledTurnId,
+                    turnId: controlledTurnId,
                     effort: sent,
                   },
                   { signal: args.signal, timeoutMs: 30_000 }
                 )
-                if (result.applied === false) return 'target-unavailable'
-                currentReasoningEffort = sent ?? undefined
+                if (result?.status !== 'applied' || !isActiveTarget()) return 'target-unavailable'
+                currentReasoningEffort = sent
                 chatDiag({
                   kind: 'codex-subscription-live-reasoning',
                   profile: controlledProfile.modelHarnessProfileId,

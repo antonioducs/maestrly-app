@@ -124,6 +124,22 @@ lines.on('line', (line) => {
       })
       success(message.id, {})
       break
+    case 'thread/start':
+      if (!message.params.ephemeral || !message.params.config?.['features.step_model_switching']) {
+        send({ id: message.id, error: { code: -32600, message: 'Missing probe config' } })
+      } else {
+        success(message.id, { thread: { id: 'probe-thread' } })
+      }
+      break
+    case 'turn/settings/update':
+      success(message.id, { status: 'targetUnavailable' })
+      break
+    case 'turn/steer':
+      send({ id: message.id, error: { code: -32600, message: 'no active turn to steer' } })
+      break
+    case 'thread/unsubscribe':
+      success(message.id, { status: 'unsubscribed' })
+      break
     case 'thread/delete':
       deletedThreadIds.push(message.params.threadId)
       success(message.id, {})
@@ -254,6 +270,25 @@ describe('CodexSubscriptionManager', () => {
     await manager?.dispose()
     manager = null
     await rm(directory, { recursive: true, force: true })
+  })
+
+  it('checks controls once per connection and does not reuse evidence after a runtime change', async () => {
+    const [first, concurrent] = await Promise.all([manager!.getClient(), manager!.getClient()])
+    expect(first).toBe(concurrent)
+    expect(first.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: true })
+    await writeFile(fixturePath, fixtureSource.replace("case 'thread/start':", "case 'unsupported':"))
+    await manager!.request('test/crash').catch(() => undefined)
+    await first.waitForExit()
+    const next = await manager!.getClient()
+    expect(next.state).toBe('ready')
+    expect(next.turnControlCapabilities).toEqual({ turnSteer: false, turnSettingsUpdate: false })
+    expect(connectClient).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps steering available if the server rejects live settings', async () => {
+    await writeFile(fixturePath, fixtureSource.replace("case 'turn/settings/update':", "case 'unsupported':"))
+    const client = await manager!.getClient()
+    expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: false })
   })
 
   it('starts a lazy isolated Codex singleton with sanitized cached status', async () => {

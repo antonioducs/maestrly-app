@@ -25,6 +25,15 @@ export const CODEX_NATIVE_INTEGRATIONS_OFF = {
   'features.tool_suggest': false,
 } as const
 
+/**
+ * Thread overrides keep unknown features out of CLI startup. Use the same settings for the
+ * compatibility probe and live turns. Only Maestrly may offer effort changes to the user.
+ */
+export const CODEX_LIVE_SETTINGS_CONFIG = {
+  'features.step_model_switching': true,
+  'features.config_tools': false,
+} as const
+
 /** This provider is exclusively first-party ChatGPT; host-injected credentials/endpoints are not accepted. */
 export const CODEX_SUBSCRIPTION_UNSET_ENV = [
   'OPENAI_API_KEY',

@@ -39,6 +39,7 @@ import {
   TASK_TOOL_DESCRIPTION_MAX_BYTES,
   toolSetRuntimes,
   currentUserInputs,
+  type CodexActiveTurnControlPort,
   type RunCodexSubscriptionChatArgs,
 } from '../../src/main/chat/codex-subscription/runner'
 import { pdfFallbackText } from '../../src/main/chat/pdf-attachments'
@@ -570,14 +571,17 @@ class FakeCodexClient {
     await this.interruptTurnHook?.(params)
   }
 
-  async steerTurn(params: unknown): Promise<{ accepted: true }> {
+  async steerTurn(params: { expectedTurnId: string }): Promise<{ turnId: string }> {
     this.steerTurnCalls.push(params)
-    return { accepted: true }
+    return { turnId: params.expectedTurnId }
   }
 
-  async updateTurnSettings(params: unknown): Promise<{ applied: true }> {
+  turnControlCapabilities?: { turnSteer: boolean; turnSettingsUpdate: boolean }
+  settingsResponse: unknown = { status: 'applied' }
+
+  async updateTurnSettings(params: unknown): Promise<unknown> {
     this.updateTurnSettingsCalls.push(params)
-    return { applied: true }
+    return this.settingsResponse
   }
 
   onNotification(listener: NotificationListener): () => void {
@@ -10082,12 +10086,10 @@ describe('Codex subscription runner', () => {
     expect((client.startThreadCalls[2] as Record<string, any>).personality).toBe('pragmatic')
   })
 
-  it('publishes Astra steering and live-effort controls only for the active turn', async () => {
+  async function startControlledTurn(client: FakeCodexClient) {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_astra_controls', 'start long task', 1)
-    const client = new FakeCodexClient()
-    client.initializeResult = { capabilities: { turnSteer: true, turnSettingsUpdate: true } }
     client.queueTurn({
       turnId: 'turn_astra_controls',
       notifications: [
@@ -10097,7 +10099,7 @@ describe('Codex subscription runner', () => {
         },
       ],
     })
-    const controls: Array<NonNullable<Parameters<NonNullable<RunCodexSubscriptionChatArgs['onTurnControl']>>[0]>> = []
+    const controls: CodexActiveTurnControlPort[] = []
     const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
     args.selection = { providerId: 'builtin_codex_subscription', modelId: 'gpt-6-astra' }
     args.runtimeModel = astraRuntimeModel()
@@ -10107,9 +10109,60 @@ describe('Codex subscription runner', () => {
 
     const running = runCodexSubscriptionChat(args)
     await vi.waitFor(() => expect(controls).toHaveLength(1))
-    await expect(controls[0].steer('also inspect tests', 'client-steer-1')).resolves.toBe('accepted')
-    await expect(controls[0].updateReasoning('ultra')).resolves.toBe('applied')
-    await expect(controls[0].updateReasoning('minimal')).resolves.toBe('invalid-effort')
+    return {
+      control: controls[0],
+      finish: async () => {
+        client.emit(completedNotification('thread_1', 'turn_astra_controls'))
+        await running
+      },
+    }
+  }
+
+  it.each(['unknown', 'denied'])('keeps both turn controls disabled when %s', async (evidence) => {
+    const client = new FakeCodexClient()
+    if (evidence === 'denied') {
+      client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+      client.initializeResult = { capabilities: { turnSteer: false, turnSettingsUpdate: false } }
+    }
+    const { control, finish } = await startControlledTurn(client)
+    expect(control).toMatchObject({ midTurnSteering: false, liveReasoningUpdate: false, liveReasoningReset: false })
+    expect((client.startThreadCalls[0] as { config: object }).config).not.toHaveProperty(['features.step_model_switching'])
+    await expect(control.steer('extra', 'client-steer-1')).resolves.toBe('target-unavailable')
+    await expect(control.updateReasoning('high')).resolves.toBe('target-unavailable')
+    expect(client.steerTurnCalls).toEqual([])
+    expect(client.updateTurnSettingsCalls).toEqual([])
+    await finish()
+  })
+
+  it('ignores a settings reply that arrives after the target turn finishes', async () => {
+    const client = new FakeCodexClient()
+    client.initializeResult = { capabilities: { turnSettingsUpdate: true } }
+    const { control, finish } = await startControlledTurn(client)
+    expect(control).toMatchObject({ midTurnSteering: false, liveReasoningUpdate: true })
+    let resolveUpdate!: () => void
+    client.settingsResponse = new Promise((resolve) => {
+      resolveUpdate = () => resolve({ status: 'applied' })
+    })
+    const pending = control.updateReasoning('high')
+    expect(client.updateTurnSettingsCalls).toHaveLength(1)
+    await finish()
+    resolveUpdate()
+    await expect(pending).resolves.toBe('target-unavailable')
+  })
+
+  it('publishes Astra steering and live-effort controls only for the active turn', async () => {
+    const client = new FakeCodexClient()
+    client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    const { control, finish } = await startControlledTurn(client)
+    expect(client.startThreadCalls[0]).toMatchObject({
+      config: { 'features.step_model_switching': true, 'features.config_tools': false },
+    })
+    expect(control).toMatchObject({ midTurnSteering: true, liveReasoningUpdate: true, liveReasoningReset: false })
+    await expect(control.updateReasoning('off')).resolves.toBe('invalid-effort')
+    await expect(control.updateReasoning('default')).resolves.toBe('invalid-effort')
+    await expect(control.steer('also inspect tests', 'client-steer-1')).resolves.toBe('accepted')
+    await expect(control.updateReasoning('ultra')).resolves.toBe('applied')
+    await expect(control.updateReasoning('minimal')).resolves.toBe('invalid-effort')
     expect(client.steerTurnCalls).toEqual([
       {
         threadId: 'thread_1',
@@ -10119,11 +10172,14 @@ describe('Codex subscription runner', () => {
       },
     ])
     expect(client.updateTurnSettingsCalls).toEqual([
-      { threadId: 'thread_1', expectedTurnId: 'turn_astra_controls', effort: 'ultra' },
+      { threadId: 'thread_1', turnId: 'turn_astra_controls', effort: 'ultra' },
     ])
-    client.emit(completedNotification('thread_1', 'turn_astra_controls'))
-    await running
-    await expect(controls[0].steer('too late', 'client-steer-2')).resolves.toBe('target-unavailable')
+    for (const response of [{ applied: true }, { status: 'targetUnavailable' }, { status: 'unknown' }, null]) {
+      client.settingsResponse = response
+      await expect(control.updateReasoning('high')).resolves.toBe('target-unavailable')
+    }
+    await finish()
+    await expect(control.steer('too late', 'client-steer-2')).resolves.toBe('target-unavailable')
   })
 
   it.each(['before', 'after'] as const)(

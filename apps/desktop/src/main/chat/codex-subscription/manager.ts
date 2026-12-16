@@ -1077,6 +1077,8 @@ export class CodexSubscriptionManager {
           version: this.dependencies.getAppVersion(),
         },
         capabilities: { experimentalApi: true },
+        // Only the long-lived connection serves chat. Probe once before sharing it across turns.
+        turnControlProbeCwd: codexHome,
         // The host MCP bearer token stays in the process environment; thread config only names the variable.
         env: { CODEX_HOME: codexHome, ...codexHostMcpProcessEnv() },
         unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
