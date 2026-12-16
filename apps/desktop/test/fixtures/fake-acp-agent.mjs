@@ -201,7 +201,12 @@ const configOptions = (model) => [
     category: 'mode',
     type: 'select',
     currentValue: 'default',
-    options: [{ value: 'default', name: 'Default' }],
+    options: [
+      { value: 'default', name: 'Default' },
+      { value: 'plan', name: 'Plan' },
+      { value: 'accept-edits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+    ],
   },
 ]
 const openSession = (id, params) => {
@@ -397,7 +402,12 @@ async function runPrompt(session, prompt, turn) {
   if (verb === 'NATIVE') {
     const decision = await requestClient('session/request_permission', {
       sessionId: session.id,
-      toolCall: { toolCallId: 'native-1', title: 'Run list_resources?', kind: 'other', rawInput: { ServerName: 'x' } },
+      toolCall: {
+        toolCallId: 'native-1',
+        title: `Run ${rest[0] || 'list_resources'}?`,
+        kind: rest[0] === 'run_command' ? 'execute' : rest[0] === 'write_to_file' ? 'edit' : 'other',
+        rawInput: { ServerName: 'x' },
+      },
       options: [
         { optionId: 'allow_always', name: 'Allow Always', kind: 'allow_always' },
         { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
@@ -651,6 +661,14 @@ async function handle(message) {
       }
       const session = openSession(params.sessionId, params)
       return reply(id, { configOptions: configOptions(session.model) })
+    }
+    case 'test/late_permission': {
+      const outcome = await requestClient('session/request_permission', {
+        sessionId: params.sessionId,
+        toolCall: { toolCallId: 'late', title: 'Run mcp_maestrly_write?' },
+        options: PERMISSION_OPTIONS,
+      })
+      return reply(id, outcome)
     }
     case 'session/set_config_option': {
       const session = sessions.get(params.sessionId)

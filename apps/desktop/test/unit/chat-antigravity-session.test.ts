@@ -82,8 +82,7 @@ describe('Antigravity prompt blocks', () => {
     const positions = order.map((marker) => value.indexOf(marker))
     expect(positions.every((position) => position >= 0)).toBe(true)
     expect(positions).toEqual([...positions].sort((a, b) => a - b))
-    // The full instructions already carry what the reminder restates.
-    expect(value).not.toContain('REMINDER')
+    expect(value.indexOf('REMINDER')).toBeGreaterThan(value.indexOf('<maestrly_turn_context>'))
     expect(value.endsWith(`${ANTIGRAVITY_MESSAGE_ANCHOR}\n\nfollow-up`)).toBe(true)
   })
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -6,6 +6,8 @@ import {
   ANTIGRAVITY_CHAT_AGENT,
   ANTIGRAVITY_IMAGE_AGENT,
   antigravityAccountRoot,
+  antigravityAgentsDir,
+  ensureAntigravityAgentProfiles,
   antigravityFingerprint,
   antigravityLaunchArgs,
   antigravityTokenPath,
@@ -28,6 +30,12 @@ describe('Antigravity account paths', () => {
     expect(antigravityAccountRoot('acc_1', temporary)).toBe(path.join(temporary, 'antigravity', 'accounts', 'acc_1'))
     expect(() => antigravityAccountRoot('../x', temporary)).toThrow(/invalid/i)
     expect(() => antigravityAccountRoot('a/b', temporary)).toThrow(/invalid/i)
+  })
+
+  it('disables every built-in tool in the shared chat agent profile', async () => {
+    await ensureAntigravityAgentProfiles(temporary)
+    const profile = path.join(antigravityAgentsDir(temporary), `${ANTIGRAVITY_CHAT_AGENT}.md`)
+    expect(readFileSync(profile, 'utf8')).toMatch(/^tools: \[\]$/m)
   })
 
   it('builds a closed process environment isolated in the account home', () => {

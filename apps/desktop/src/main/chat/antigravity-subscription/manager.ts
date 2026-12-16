@@ -141,6 +141,8 @@ export interface AntigravityLiveSession {
   toolSignature: string
   instructionHash: string
   modelValue: string | null
+  /** Last catalogs actually sent, never a source of execution authority. */
+  turnSections?: import('./session').AntigravityInstructions['turnSections']
 }
 
 export interface AntigravityManagerOptions {
@@ -859,7 +861,13 @@ export class AntigravitySubscriptionManager {
   private decidePermission(request: unknown): AcpPermissionOutcome {
     const sessionId = (request as { sessionId?: unknown } | null)?.sessionId
     const policy = typeof sessionId === 'string' ? this.permissionPolicies.get(sessionId) : undefined
-    return policy ? policy(request) : decideAntigravityPermission(request)
+    if (policy) return policy(request)
+    // A kept chat with no active turn cannot grant even a one-shot MCP approval. Disposable sessions
+    // (including subagents) have their own toolsets and retain the default host-only policy.
+    for (const live of this.liveSessions.values()) {
+      if (live.sessionId === sessionId) return decideAntigravityPermission(request, () => false)
+    }
+    return decideAntigravityPermission(request)
   }
 
   /**

@@ -422,7 +422,7 @@ function dispatchedArguments(value: unknown): unknown {
 
 async function callTool(state: ToolsetState, params: Record<string, unknown>): Promise<McpCallResult> {
   const turn = state.activeTurn
-  if (!turn) return errorResult('No active Maestrly turn for this session.')
+  if (!turn || turn.signal.aborted) return errorResult('No active Maestrly turn for this session.')
   const pages = state.pages
   let name = typeof params.name === 'string' ? params.name : ''
   let args: unknown = params.arguments ?? {}
@@ -441,13 +441,19 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
   }
   // Served by the host itself: it reads the catalog's own specs and runs nothing, so it leaves no tool card.
   if (name === ANTIGRAVITY_TOOL_SCHEMAS_TOOL && state.summarized.size) {
-    const text = antigravityToolSchemasText(state.specs, args)
+    const enabled = state.specs.filter((spec) => Object.hasOwn(turn.tools, spec.name))
+    const text = antigravityToolSchemasText(enabled, args)
     return { content: [{ type: 'text', text: pages ? pages.first(name, text) : text }] }
   }
   const pageable = pages && PAGEABLE_TOOLS.has(name)
-  const tool = turn.tools[name] as Tool | undefined
   if (!state.specs.some((spec) => spec.name === name)) {
     return errorResult(`Maestrly tool "${name || '(missing)'}" is not available in this session.`)
+  }
+  // A declaration is not a grant. Resolve aliases first and refuse before emitting events or running hooks.
+  const tool = turn.tools[name] as Tool
+  const continuation = pages && name === CONTINUE_OUTPUT.name
+  if (!continuation && (!Object.hasOwn(turn.tools, name) || typeof tool?.execute !== 'function')) {
+    return errorResult(`Maestrly tool "${name}" is not available in this turn.`)
   }
   const toolCallId = `agy_${randomUUID()}`
   turn.onToolStart({ toolCallId, toolName: name, input: args })
@@ -458,13 +464,11 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
   }
   try {
     turn.signal.throwIfAborted()
-    if (pages && name === CONTINUE_OUTPUT.name) {
+    if (continuation) {
       const text = pages.next(isRecord(args) ? args.cursor : undefined)
       turn.onToolResult({ toolCallId, toolName: name, output: text, isError: false })
       return { content: [{ type: 'text', text }] }
     }
-    if (!tool || typeof tool.execute !== 'function')
-      return fail(`Maestrly tool "${name}" is not available in this session.`)
     const schema = asSchema(tool.inputSchema)
     let parsed: unknown = args
     if (schema.validate) {
@@ -493,6 +497,8 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
       parsed = { ...parsed, path: fileURLToPath(url) }
     }
     const offset = isRecord(parsed) && typeof parsed.offset === 'number' ? parsed.offset : 1
+    // Schema validation may have yielded while the session was reassigned or cancelled.
+    if (state.activeTurn !== turn || turn.signal.aborted) return errorResult('Maestrly turn ended.')
     const output = await (tool.execute as unknown as (input: unknown, options: Record<string, unknown>) => unknown)(
       parsed,
       {
@@ -524,7 +530,11 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
   }
 }
 
-async function handleMessage(state: ToolsetState, message: Record<string, unknown>) {
+async function handleMessage(
+  state: ToolsetState,
+  message: Record<string, unknown>,
+  turn: AntigravityActiveTurn | null
+) {
   const id = message.id
   const method = typeof message.method === 'string' ? message.method : ''
   const params = isRecord(message.params) ? message.params : {}
@@ -544,6 +554,7 @@ async function handleMessage(state: ToolsetState, message: Record<string, unknow
     case 'tools/list':
       return respond({ tools: state.declared })
     case 'tools/call':
+      if (state.activeTurn !== turn) return respond(errorResult('Maestrly turn ended.'))
       return respond(await callTool(state, params))
     default:
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unsupported method: ${method}` } }
@@ -575,6 +586,8 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       res.writeHead(405, { Allow: 'POST' }).end()
       return
     }
+    // Pin the request (including every call in a batch) before waiting for its body.
+    const turn = state.activeTurn
     let payload: unknown
     try {
       const body = await readBody(req)
@@ -591,7 +604,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
     const responses: Record<string, unknown>[] = []
     for (const message of messages) {
       if (!isRecord(message)) continue
-      const response = await handleMessage(state, message)
+      const response = await handleMessage(state, message, turn)
       if (response) responses.push(response)
     }
     if (!responses.length) {
@@ -633,9 +646,14 @@ async function ensureServer(): Promise<number> {
  */
 export async function registerAntigravityHostToolset(
   tools: ToolSet,
-  options: { summarizable?: readonly (readonly string[])[]; deferred?: readonly string[] } = {}
+  options: {
+    summarizable?: readonly (readonly string[])[]
+    deferred?: readonly string[]
+    /** App schemas from the registry, independent of which wrappers are executable this turn. */
+    appDeclarations?: readonly HostToolSpec[]
+  } = {}
 ): Promise<AntigravityHostToolset> {
-  const available = (await hostToolSpecs(tools)).map(withSearchOffset)
+  const available = [...(await hostToolSpecs(tools)), ...(options.appDeclarations ?? [])].map(withSearchOffset)
   const paging = available.some((spec) => PAGEABLE_TOOLS.has(spec.name)) && !Object.hasOwn(tools, CONTINUE_OUTPUT.name)
   if (paging) available.push(CONTINUE_OUTPUT)
   const { specs, declared, summarized, catalog } = planAntigravityToolCatalog(

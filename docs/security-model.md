@@ -1215,16 +1215,27 @@ stays in the main process: the voice sends the text of an answer to be read, and
 Realtime exchanges the person's speech and the model's with OpenAI and hands
 requests to the assistant conversation as the person's own words.
 
-The Google Antigravity ACP server's native tools are all disabled, including its
-file viewer, which would otherwise read its working directory and the account
-home without asking. Its permission requests are approved once only for calls
-to Maestrly's own tool endpoint and rejected otherwise. The one exception is an
-image session started by `generate_image`: it has no tool endpoint, enables only
-the server's built-in image tool, and approves that tool's first call once, so a
-second call or any other native tool is still rejected. The image bytes are
-stored like other generated images, and the session's files are then deleted.
-The server's working directory is an app-owned folder, never the project, so it
-does not load hooks or settings from repository files.
+Google Antigravity chat runs with the managed `maestrly-chat` agent profile
+(`tools: []`) in an app-owned working directory. This disables native tools,
+including the file viewer, and keeps project hooks and settings out of the
+server. Maestrly never enables native tools when switching modes or permissions.
+It rejects native command, file and other permission requests even in Agent
+with full permissions. Separate image and search sessions enable just
+`generate_image` or `search_web` respectively and grant one use of that tool.
+
+The ACP session keeps a stable MCP catalog. A one-time ACP approval lets the
+server contact the host tool endpoint. The endpoint resolves the target of
+`call_tool` and checks the same turn-specific executor set as a direct call
+before running hooks or tools. The host binds requests to the turn that
+received them, checks again after asynchronous validation and discards result
+pages at the turn boundary. Each turn gets its own permission checks and
+delegation limits. A previous grant cannot enable a disabled tool.
+
+Ask and Plan keep their restricted readers, safe recording and navigation
+tools. Neither can write project files, run commands or delegate implementation.
+The existing exceptions for authorized Ask handoffs and Plan submission still
+apply. External MCP calls in these modes require a live, read-only declaration
+even when the same session previously called the tool in Agent.
 
 ## Runtime and package provenance
 

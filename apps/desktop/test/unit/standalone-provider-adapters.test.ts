@@ -353,12 +353,12 @@ it('gives a Cursor Maestro orchestrator the swarm contract once with Agent subag
 })
 it('tells an Antigravity session which shell runs its commands', async () => {
   h.git.mockResolvedValue(null)
-  const { instructions } = await buildAntigravityInstructions({
+  const { turnReminder } = await buildAntigravityInstructions({
     projectId: null,
     cwd,
     conversationId: 'fork',
     mode: 'agent',
     modelId: 'antigravity-model',
   })
-  expect(instructions).toContain(commandShellEnvironment())
+  expect(turnReminder).toContain(commandShellEnvironment())
 })

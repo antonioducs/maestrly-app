@@ -215,7 +215,12 @@ async function runnerPrompts(input: (typeof matrix)[number], cwd: string, conver
   }
   const antigravity = await buildAntigravityInstructions(args)
   expect(antigravity.agents.length > 0).toBe(hasAgents)
-  prompts.Antigravity = antigravity.instructions + '\n' + antigravity.environment
+  prompts.Antigravity = [
+    antigravity.instructions,
+    antigravity.turnReminder,
+    ...Object.values(antigravity.turnSections),
+    antigravity.environment,
+  ].join('\n')
   return prompts
 }
 

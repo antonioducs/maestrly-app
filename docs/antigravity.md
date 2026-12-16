@@ -91,10 +91,17 @@ retain the original runtime summary in Overview until updated. The server settin
 
 Antigravity's own tools, including file reading, are disabled. The model works
 through Maestrly's tools, served to the Antigravity server by a loopback-only MCP
-endpoint that requires a per-session token. Every tool call goes through
-Maestrly's permission prompts, plan and ask modes, and conversation controls. The
-server only receives automatic approval for calls to that endpoint; other
-permission requests are rejected, except for the image tool described below.
+endpoint that requires a per-session token. Maestrly checks each call against
+the current turn's tools and permission policy. Dedicated image generation and
+web search sessions have their own restricted profiles.
+
+Switching between Ask, Plan, Agent, Design and Maestro keeps the conversation's
+ACP session and its native history. Changing permissions between ask, auto and
+full also keeps the session. The model sees a stable catalog across these
+switches. Each message names the tools enabled for that turn and supersedes the
+previous mode instructions. Ask and Plan still refuse file changes and commands,
+even with full permissions. Plan can submit a plan for review. Ask can hand off
+work to other conversations under the usual authorization checks.
 
 Vision-capable Antigravity turns and subagents receive tool images (such as
 `browser_screenshot`, `computer_screenshot`, `preview_interface`, and external
@@ -184,17 +191,29 @@ natively over ACP:
 Older installations below `1.5.27` do not advertise `promptCapabilities.audio`
 and degrade cleanly to the configured multimodal interpreter or a text notice.
 
+## Session continuity
+
 The server always runs in an app-owned working directory, never in your
 project, so project files such as `.agents/hooks.json` cannot run commands
 through it. The project directory is passed to the model in its instructions and
 used by Maestrly's tools. Because the server ignores project rule files,
-Maestrly attaches the project's instructions (`AGENTS.md` or `CLAUDE.md`), the
-conversation's pinned memory, and the skill and subagent catalogs via the
-session's `_meta.antigravity.systemPrompt.append` field; the date and git branch
-come with every message. A change to the memory section (a personal chat
-refreshes it on every message, a project chat after a compaction) does not start
-a new session: the next message carries the current memory section instead.
-Changes to the instructions or the tool list do start a new session.
+Maestrly attaches the project's instructions (`AGENTS.md` or `CLAUDE.md`),
+the initial memory section and the host tool catalog through
+`_meta.antigravity.systemPrompt.append`. Each turn carries its date, git state,
+mode, tool access and any Ultra or Maestro guidance. Skill and subagent catalogs
+and generated-interface instructions travel with the first message, on resume
+and when they change. Changes to the memory section, app tool switches or
+generated interfaces take effect without replaying the conversation.
+
+After a process restart Maestrly resumes a matching session with a fresh
+endpoint. A missing session, a different account, a changed history boundary,
+changes to the stable instructions (including the workspace path, project
+rules or model profile), or a different catalog signature require a new
+session. The signature covers tool names, descriptions, schemas and which
+tools are deferred. For example, changing the external MCP server directory
+can change the signature. Tools within those servers are discovered through
+`mcp_search` under the current mode. Older sessions with mode-specific
+instructions start fresh once on upgrade.
 
 When a new session imports a long conversation and the prompt exceeds
 Antigravity's text limit, Maestrly reduces the imported history in steps when
@@ -243,11 +262,11 @@ Antigravity declares every tool of Maestrly's MCP server to the model with its
 description and schema. Past its own budget of about 20,000 tokens it silently
 drops the largest declarations, and the model then gets
 `unknown tool: "mcp_maestrly_…" — check spelling`. Maestrly therefore declares
-only what fits in 45 KB: core, skill and delegation tools, and the app tools the
-model uses unprompted (memory, history, the plan). The other app tools are never
-declared. When the declarations still exceed the budget, MCP tools stop being
-declared first, then app tools, then the largest remaining tools. The tools that
-are not declared appear in the session's appended system prompt as
+up to 45 KB of core, skill and delegation tools and the app tools the model uses
+unprompted (memory, history, the plan). The other app tools, `routine_propose`
+and `swarm_update` are looked up on demand. If the declarations still exceed
+the budget, Maestrly defers MCP tools first, then app tools, then the largest
+remaining tools. Deferred tools appear in the session's system prompt as
 `<maestrly_tools>`, one line each. The model fetches their schemas with
 `get_tool_schemas` and runs them through `call_tool`; each call still shows
 under the tool's own name and goes through its own permission check. A call

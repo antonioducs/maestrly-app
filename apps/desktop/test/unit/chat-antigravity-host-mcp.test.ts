@@ -147,6 +147,64 @@ describe('Antigravity host MCP server', () => {
     toolset.dispose()
   })
 
+  it('rejects direct and wrapped calls before events and hides schemas when the current turn lacks the executor', async () => {
+    const toolset = await registerAntigravityHostToolset(tools, { deferred: ['echo'] })
+    const turn = { ...activeTurn(), tools: {} }
+    toolset.setActiveTurn(turn)
+    execute.mockClear()
+    for (const params of [
+      { name: 'echo', arguments: { text: 'hi' } },
+      { name: 'call_tool', arguments: { name: 'mcp_maestrly_echo', arguments: { text: 'hi' } } },
+    ]) {
+      expect(await rpc(toolset, 'tools/call', params)).toMatchObject({ isError: true })
+    }
+    const schemas = await rpc(toolset, 'tools/call', { name: 'get_tool_schemas', arguments: { names: ['echo'] } })
+    expect(JSON.stringify(schemas)).not.toContain('arguments:')
+    expect(turn.starts).toEqual([])
+    expect(execute).not.toHaveBeenCalled()
+    toolset.dispose()
+  })
+
+  it('does not execute a call that crossed a turn boundary during validation', async () => {
+    const toolset = await registerAntigravityHostToolset(tools)
+    const next = { ...activeTurn(), tools: {} }
+    const delayed = tool({
+      inputSchema: z.object({ text: z.string() }).refine(async () => {
+        toolset.setActiveTurn(next)
+        return true
+      }),
+      execute,
+    })
+    toolset.setActiveTurn({ ...activeTurn(), tools: { echo: delayed } })
+    execute.mockClear()
+    const result = await rpc(toolset, 'tools/call', { name: 'echo', arguments: { text: 'hi' } })
+    expect(result.isError).toBe(true)
+    expect(execute).not.toHaveBeenCalled()
+    expect(next.starts).toEqual([])
+    toolset.dispose()
+  })
+
+  it('never lends a later turn to a batch already in flight', async () => {
+    const toolset = await registerAntigravityHostToolset(tools)
+    const next = activeTurn()
+    const first = tool({
+      inputSchema: z.object({}),
+      execute: async () => {
+        toolset.setActiveTurn(next)
+        return 'done'
+      },
+    })
+    toolset.setActiveTurn({ ...activeTurn(), tools: { echo: first } })
+    const message = { jsonrpc: '2.0', method: 'tools/call', params: { name: 'echo', arguments: { text: 'one' } } }
+    const response = await post(toolset, [
+      { ...message, id: 1 },
+      { ...message, id: 2 },
+    ])
+    expect((await response.json())[1]).toMatchObject({ result: { isError: true } })
+    expect(next.starts).toEqual([])
+    toolset.dispose()
+  })
+
   it('replaces tool images the model cannot see with a notice', async () => {
     const toolset = await registerAntigravityHostToolset(tools)
     const turn = activeTurn()
