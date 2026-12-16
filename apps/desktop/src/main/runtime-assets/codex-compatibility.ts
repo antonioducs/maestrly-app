@@ -244,7 +244,7 @@ export async function validateCodexRuntime(
     })
 
     await step('Dynamic tool registration and turn controls', async () => {
-      const controls = await probeCodexTurnControls(active, temporary, { signal: combined }, [
+      const controls = await probeCodexTurnControls(active, { cwd: temporary, version }, { signal: combined }, [
         {
           type: 'namespace',
           name: 'maestrly_validation',
@@ -261,11 +261,11 @@ export async function validateCodexRuntime(
         },
       ])
       combined.throwIfAborted()
-      if (!controls.turnSettingsUpdate) {
-        throw new CodexCompatibilityError('turn/settings/update did not report targetUnavailable on an idle thread')
+      if (controls.turnSettingsUpdate === false) {
+        throw new CodexCompatibilityError('Incompatible turn/settings/update contract')
       }
-      if (!controls.turnSteer) {
-        throw new CodexCompatibilityError('turn/steer did not report an idle thread')
+      if (controls.turnSteer === false) {
+        throw new CodexCompatibilityError('Incompatible turn/steer contract')
       }
     })
   } catch (error) {

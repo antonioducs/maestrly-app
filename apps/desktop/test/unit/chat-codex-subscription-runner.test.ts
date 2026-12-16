@@ -576,6 +576,7 @@ class FakeCodexClient {
     return { turnId: params.expectedTurnId }
   }
 
+  ensureTurnControls?: () => Promise<void>
   turnControlCapabilities?: { turnSteer: boolean; turnSettingsUpdate: boolean }
   settingsResponse: unknown = { status: 'applied' }
 
@@ -10152,7 +10153,10 @@ describe('Codex subscription runner', () => {
 
   it('publishes Astra steering and live-effort controls only for the active turn', async () => {
     const client = new FakeCodexClient()
-    client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    client.ensureTurnControls = vi.fn(async () => {
+      await waitImmediate()
+      client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    })
     const { control, finish } = await startControlledTurn(client)
     expect(client.startThreadCalls[0]).toMatchObject({
       config: { 'features.step_model_switching': true, 'features.config_tools': false },

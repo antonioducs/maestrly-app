@@ -167,7 +167,11 @@ import {
   type DynamicToolFunctionSpec,
   type DynamicToolRegistrationSpec,
 } from './dynamic-tools'
-import { CODEX_LIVE_SETTINGS_CONFIG, CODEX_NATIVE_INTEGRATIONS_OFF } from './app-server-contract'
+import {
+  CODEX_LIVE_SETTINGS_CONFIG,
+  CODEX_NATIVE_INTEGRATIONS_OFF,
+  CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS,
+} from './app-server-contract'
 import {
   CODEX_HOST_MCP_SERVER_NAME,
   CODEX_HOST_MCP_TOOL_NAMES,
@@ -2298,6 +2302,29 @@ export async function runCodexSubscriptionChat(
   let experimentalContextFallbackDisabled = false
   // Flags are captured once, at admission: a later toggle never mutates this execution.
   const harnessFlagsAtAdmission = captureHarnessFlags()
+  // Share one wait budget across failovers. A cancelled waiter must not cancel another turn's probe.
+  let probeBudgetMs = CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS
+  const awaitTurnControls = async (client: CodexAppServerClient): Promise<void> => {
+    if (!client.ensureTurnControls || args.signal.aborted || probeBudgetMs <= 0) return
+    const startedAt = performance.now()
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        args.signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, probeBudgetMs)
+      args.signal.addEventListener('abort', done, { once: true })
+      void client.ensureTurnControls().then(done, done)
+    })
+    probeBudgetMs -= performance.now() - startedAt
+  }
+  await awaitTurnControls(currentClient)
+  if (args.signal.aborted) {
+    releaseCurrentClient()
+    settleInitialLeaseAsOther()
+    throw new Error('Turn aborted before Codex started')
+  }
   const profileFor = (
     model: Partial<CodexSubscriptionModel> | null | undefined,
     client: CodexAppServerClient,
@@ -2895,7 +2922,7 @@ export async function runCodexSubscriptionChat(
     currentRequestedContextWindow = positiveContextWindow(value) || null
     refreshThreadConfig()
   }
-  const applyTarget = (next: CodexFailoverRuntimeTarget): void => {
+  const applyTarget = async (next: CodexFailoverRuntimeTarget): Promise<void> => {
     args.onTurnControl?.(null)
     releaseCurrentClient()
     currentClient = next.client
@@ -2907,14 +2934,16 @@ export async function runCodexSubscriptionChat(
     currentSupportsAudio = codexModelSupportsAudio(next.model)
     currentReasoningEffort = next.reasoningEffort
     currentModelId = next.runtimeModelId
+    currentLease = next.availabilityLease
+    currentAttemptSettled = false
+    await awaitTurnControls(currentClient)
+    args.signal.throwIfAborted()
     runtimeProfile = profileFor(
       next.model,
       next.client,
       next.manager?.getStatusSnapshot?.()?.account?.type === 'chatgpt'
     )
     currentReasoningEffort = runtimeProfile.reasoningEffort ?? undefined
-    currentLease = next.availabilityLease
-    currentAttemptSettled = false
     threadOptions.model = currentModelId
     threadOptions.serviceTier = currentServiceTier
     developerInstructions = developerInstructionsFor(runtimeProfile)
@@ -3085,7 +3114,7 @@ export async function runCodexSubscriptionChat(
             throw new Error('Turn aborted during Codex account failover')
           }
           const fromProviderId = currentProviderId
-          applyTarget(next)
+          await applyTarget(next)
           args.onFailoverTransition?.({
             scope: 'root',
             fromProviderId,
@@ -3165,7 +3194,7 @@ export async function runCodexSubscriptionChat(
             throw error
           }
           const fromProviderId = currentProviderId
-          applyTarget(next)
+          await applyTarget(next)
           args.onFailoverTransition?.({
             scope: 'root',
             fromProviderId,
@@ -5257,7 +5286,7 @@ export async function runCodexSubscriptionChat(
           throw error
         }
 
-        applyTarget(next)
+        await applyTarget(next)
         notifyEffectiveTargetChanged(next)
 
         rebindRouteAndNotifications('')

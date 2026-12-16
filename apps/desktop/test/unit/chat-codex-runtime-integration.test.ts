@@ -127,8 +127,9 @@ describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime'
         env: { CODEX_HOME: home, HOME: home, HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1' },
         unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
         unsetEnvPrefixes: CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
-        turnControlProbeCwd: home,
+        turnControlProbe: { cwd: home },
       })
+      await client.ensureTurnControls()
       expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: true })
     } finally {
       await client?.close()

@@ -69,7 +69,13 @@ function execFixture(overrides: Partial<Record<string, string | Error>> = {}): R
   })
 }
 
-function fakeClient(responses: { models?: unknown; thread?: unknown; settings?: unknown; steerError?: string } = {}) {
+function fakeClient(responses: {
+  models?: unknown
+  thread?: unknown
+  settings?: unknown
+  steerError?: string
+  steerCode?: number
+} = {}) {
   const close = vi.fn(async () => undefined)
   const client = {
     request: vi.fn(
@@ -79,9 +85,12 @@ function fakeClient(responses: { models?: unknown; thread?: unknown; settings?: 
     startThread: vi.fn(
       async (_params: unknown, _options?: unknown) => responses.thread ?? { thread: { id: 'thread-1' } }
     ),
-    updateTurnSettings: vi.fn(async () => responses.settings ?? { status: 'targetUnavailable' }),
+    updateTurnSettings: vi.fn(async () => {
+      if (responses.settings instanceof Error) throw responses.settings
+      return responses.settings ?? { status: 'targetUnavailable' }
+    }),
     steerTurn: vi.fn(async () => {
-      throw new CodexAppServerRpcError(responses.steerError ?? 'no active turn to steer', -32600, 'turn/steer', 1)
+      throw new CodexAppServerRpcError(responses.steerError ?? 'no active turn to steer', responses.steerCode ?? -32600, 'turn/steer', 1)
     }),
     close,
   }
@@ -241,6 +250,32 @@ describe('validateCodexRuntime', () => {
   })
 
   it.each([
+    { steerError: 'This feature requires an active turn.' },
+    { settings: { status: 'applied' } },
+    { settings: new CodexAppServerRpcError('Turn is idle', -32600, 'turn/settings/update', 1) },
+  ])('accepts reworded idle errors and inconclusive settings results (%j)', async (responses) => {
+    await writeManifest()
+    await expect(
+      validateCodexRuntime(installation, definition(), new AbortController().signal, {
+        target: TARGET,
+        execFile: execFixture(),
+        connect: async () => fakeClient(responses),
+        tempRoot,
+      })
+    ).resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['turn/steer', { steerError: 'Missing method', steerCode: -32601 }, /turn\/steer/],
+    ['turn/steer', { steerError: 'Invalid request: missing field `expectedTurnId`' }, /turn\/steer/],
+    ['turn/steer', { steerError: 'Invalid request: unknown variant `turn/steer`' }, /turn\/steer/],
+    ['turn/steer', { steerError: 'Invalid request: invalid type: integer' }, /turn\/steer/],
+    ['turn/steer', { steerError: 'turn/steer requires experimentalApi capability' }, /turn\/steer/],
+    [
+      'turn/settings/update',
+      { settings: new CodexAppServerRpcError('turn settings updates require the step_model_switching feature', -32600, 'turn/settings/update', 1) },
+      /turn\/settings\/update/,
+    ],
     ['turn/settings/update', { settings: { applied: true } }, /turn\/settings\/update/],
     ['turn/steer', { steerError: 'Invalid request: unknown field' }, /turn\/steer/],
     ['model/list', { models: { data: 'invalid' } }, /model\/list/],
