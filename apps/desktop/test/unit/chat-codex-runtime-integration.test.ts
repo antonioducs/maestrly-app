@@ -10,6 +10,11 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
+import {
+  CODEX_SUBSCRIPTION_APP_SERVER_ARGS,
+  CODEX_SUBSCRIPTION_UNSET_ENV,
+  CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
+} from '../../src/main/chat/codex-subscription/app-server-contract'
 import { CodexAppServerClient } from '../../src/main/chat/codex-subscription/client'
 import { PermissionBroker } from '../../src/main/chat/permission'
 import { dynamicToolRegistrations } from '../../src/main/chat/codex-subscription/dynamic-tools'
@@ -79,14 +84,7 @@ async function removeTemporaryDirectory(directory: string): Promise<void> {
  * CODEX_HOME locked. Production conversations keep plugins; only chosen threads turn them off.
  */
 const NO_PLUGIN_SYNC = ['--disable', 'plugins'] as const
-const APP_SERVER_ARGS = [
-  'app-server',
-  '--disable',
-  'multi_agent',
-  '--disable',
-  'multi_agent_v2',
-  ...NO_PLUGIN_SYNC,
-] as const
+const APP_SERVER_ARGS = [...CODEX_SUBSCRIPTION_APP_SERVER_ARGS, ...NO_PLUGIN_SYNC] as const
 
 /** Minimal pinned-runtime model fields; production overrides copy official catalogs. */
 function modelFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -116,6 +114,29 @@ function modelFixture(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime', () => {
+  it('recognizes both turn controls on an idle ephemeral thread without a model turn', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'maestrly-turn-controls-'))
+    let client: CodexAppServerClient | undefined
+    try {
+      client = await CodexAppServerClient.connect({
+        binaryPath: expectedBinary,
+        binaryArgs: APP_SERVER_ARGS,
+        clientInfo: { name: 'maestrly', title: 'Maestrly', version: 'test' },
+        capabilities: { experimentalApi: true },
+        cwd: home,
+        env: { CODEX_HOME: home, HOME: home, HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1' },
+        unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
+        unsetEnvPrefixes: CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
+        turnControlProbe: { cwd: home },
+      })
+      await client.ensureTurnControls()
+      expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: true })
+    } finally {
+      await client?.close()
+      await removeTemporaryDirectory(home)
+    }
+  }, 30_000)
+
   it.each(['exec', 'direct', 'denied'] as const)(
     'delivers host MCP image through %s',
     async (mode) => {

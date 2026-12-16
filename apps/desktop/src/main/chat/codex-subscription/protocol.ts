@@ -268,26 +268,29 @@ export interface CodexTurnSteerParams {
   threadId: string
   expectedTurnId: string
   input: readonly CodexUserInput[]
-  clientUserMessageId: string
+  clientUserMessageId?: string | null
 }
 
 /** A successful RPC means the input was queued; it does not claim the model has consumed it. */
 export interface CodexTurnSteerResponse {
-  turnId?: string
-  accepted?: boolean
-  [key: string]: unknown
+  turnId: string
 }
 
 export interface CodexTurnSettingsUpdateParams {
   threadId: string
-  expectedTurnId: string
+  turnId: string
+  approvalsReviewer?: 'user' | 'auto_review' | 'guardian_subagent' | null
+  environments?: readonly { environmentId: string; cwd: string; runtimeWorkspaceRoots?: readonly string[] | null }[] | null
   model?: string | null
+  /** Omission or null preserves the current effort. */
   effort?: string | null
+  summary?: CodexReasoningSummary | null
+  serviceTier?: string | null
 }
 
-export type CodexTurnSettingsUpdateResponse =
-  | { applied: true; [key: string]: unknown }
-  | { applied: false; targetUnavailable: true; [key: string]: unknown }
+export interface CodexTurnSettingsUpdateResponse {
+  status: 'applied' | 'targetUnavailable'
+}
 
 export type CodexEmptyResponse = Record<string, never>
 

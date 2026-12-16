@@ -60,7 +60,7 @@ describe('adding a model is a folder', () => {
     const { config, prompt, hook } = documentedExample()
     const root = catalogWith({ 'config.json': config, 'prompt.md': prompt, 'read-batching.md': hook })
     const registry = validateHarnessCatalog(root)
-    const facts = { requestUserInputAsyncAvailable: true }
+    const facts = { requestUserInputAsyncAvailable: true, turnSteerAvailable: true }
     const harness = resolve(registry, { adapterCapabilities: codexAdapterCapabilities(facts) })
 
     expect(harness.profileId).toBe(MODEL)
@@ -126,11 +126,11 @@ describe('adding a model is a folder', () => {
     const parsed = JSON.parse(config)
     parsed.bindings[1].overrides.capabilities.steering = false
     const before = resolve(validateHarnessCatalog(catalogWith({ 'config.json': config, 'prompt.md': prompt, 'read-batching.md': hook })), {
-      adapterCapabilities: codexAdapterCapabilities({ requestUserInputAsyncAvailable: true }),
+      adapterCapabilities: codexAdapterCapabilities({ requestUserInputAsyncAvailable: true, turnSteerAvailable: true }),
     })
     const after = resolve(
       validateHarnessCatalog(catalogWith({ 'config.json': JSON.stringify(parsed), 'prompt.md': prompt, 'read-batching.md': hook })),
-      { adapterCapabilities: codexAdapterCapabilities({ requestUserInputAsyncAvailable: true }) }
+      { adapterCapabilities: codexAdapterCapabilities({ requestUserInputAsyncAvailable: true, turnSteerAvailable: true }) }
     )
     expect(before.capabilities.steering).toBe(true)
     expect(after.capabilities.steering).toBe(false)

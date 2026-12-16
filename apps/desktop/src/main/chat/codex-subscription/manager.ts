@@ -39,6 +39,7 @@ import type {
 import { isMethodNotFoundError, mergeRateLimits, parseCodexRateLimits } from './rate-limits'
 import {
   CODEX_SUBSCRIPTION_APP_SERVER_ARGS,
+  redactCodexSecrets,
   CODEX_SUBSCRIPTION_UNSET_ENV,
   CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
 } from './app-server-contract'
@@ -272,14 +273,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-function redactSecrets(message: string): string {
-  return message
-    .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [REDACTED]')
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED]')
-    .replace(/([?&](?:access_token|refresh_token|id_token|token|code)=)[^&\s]+/gi, '$1[REDACTED]')
-}
-
 /**
  * `code=1, signal=null` tells the user nothing. When rejecting configuration, the runtime explains why on stderr
  * and exits before `initialize`; append the last line to expose that reason. The client already bounds the buffer;
@@ -301,7 +294,7 @@ function publicError(error: unknown): CodexSubscriptionPublicError {
   const rawCode = record?.code
   const code = typeof rawCode === 'string' || typeof rawCode === 'number' ? rawCode : undefined
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Codex runtime error'
-  return { ...(code !== undefined ? { code } : {}), message: redactSecrets(`${message}${processFailureDetail(error)}`) }
+  return { ...(code !== undefined ? { code } : {}), message: redactCodexSecrets(`${message}${processFailureDetail(error)}`) }
 }
 
 function sanitizeAccount(account: CodexAccount | null): CodexSubscriptionPublicAccount | null {
@@ -1077,6 +1070,8 @@ export class CodexSubscriptionManager {
           version: this.dependencies.getAppVersion(),
         },
         capabilities: { experimentalApi: true },
+        // Only the long-lived connection serves chat.
+        turnControlProbe: { cwd: codexHome, version: runtime.version },
         // The host MCP bearer token stays in the process environment; thread config only names the variable.
         env: { CODEX_HOME: codexHome, ...codexHostMcpProcessEnv() },
         unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
@@ -1385,7 +1380,7 @@ export class CodexSubscriptionManager {
     const completion: CodexSubscriptionLoginCompletion = {
       loginId: params.loginId,
       success: params.success,
-      error: typeof params.error === 'string' ? redactSecrets(params.error) : null,
+      error: typeof params.error === 'string' ? redactCodexSecrets(params.error) : null,
     }
     record.completion = completion
     this.loginRecords.set(params.loginId, record)

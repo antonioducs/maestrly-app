@@ -7,12 +7,16 @@ import {
   CodexAppServerClient,
   CodexAppServerProcessError,
   CodexAppServerRpcError,
+  CodexAppServerTimeoutError,
   CodexRuntimeNotFoundError,
   CodexSubscriptionManager,
   type CodexAppServerConnectOptions,
   type CodexNotification,
   type CodexRuntimeResolution,
 } from '../../src/main/chat/codex-subscription'
+import { chatDiag } from '../../src/main/chat/diag-log'
+
+vi.mock('../../src/main/chat/diag-log', () => ({ chatDiag: vi.fn() }))
 
 const fixtureSource = String.raw`
 import readline from 'node:readline'
@@ -123,6 +127,22 @@ lines.on('line', (line) => {
         params: message.params ?? { authMode: null, planType: null },
       })
       success(message.id, {})
+      break
+    case 'thread/start':
+      if (!message.params.ephemeral || !message.params.config?.['features.step_model_switching']) {
+        send({ id: message.id, error: { code: -32600, message: 'Missing probe config' } })
+      } else {
+        success(message.id, { thread: { id: 'probe-thread' } })
+      }
+      break
+    case 'turn/settings/update':
+      success(message.id, { status: 'targetUnavailable' })
+      break
+    case 'turn/steer':
+      send({ id: message.id, error: { code: -32600, message: 'no active turn to steer' } })
+      break
+    case 'thread/unsubscribe':
+      success(message.id, { status: 'unsubscribed' })
       break
     case 'thread/delete':
       deletedThreadIds.push(message.params.threadId)
@@ -254,6 +274,95 @@ describe('CodexSubscriptionManager', () => {
     await manager?.dispose()
     manager = null
     await rm(directory, { recursive: true, force: true })
+  })
+
+  it('probes on demand, shares retries and only caches decisive results', async () => {
+    const diag = vi.mocked(chatDiag)
+    diag.mockClear()
+    const client = await manager!.getClient()
+    expect(diag).not.toHaveBeenCalled()
+    const updates = vi.spyOn(client, 'updateTurnSettings')
+    let timeout!: () => void
+    updates.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        timeout = () => reject(new CodexAppServerTimeoutError('turn/settings/update', 5_000))
+      })
+    )
+    try {
+      const pending = client.ensureTurnControls()
+      await vi.waitFor(() => expect(updates).toHaveBeenCalledTimes(1))
+      timeout()
+      await pending
+      expect(client.turnControlCapabilities?.turnSteer).toBe(true)
+      expect(client.turnControlCapabilities?.turnSettingsUpdate).toBeUndefined()
+      expect(diag).toHaveBeenCalledTimes(1)
+      expect(diag).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'codex-subscription-turn-controls-probe',
+        runtimeVersion: '0.153.4-fixture',
+        durationMs: expect.any(Number),
+        turnSteer: expect.objectContaining({ outcome: 'supported', code: -32600 }),
+        turnSettingsUpdate: expect.objectContaining({ outcome: 'indeterminate', code: 'timeout' }),
+      }))
+      await Promise.all([client.ensureTurnControls(), client.ensureTurnControls()])
+      await client.ensureTurnControls()
+      expect(updates).toHaveBeenCalledTimes(2)
+      expect(diag).toHaveBeenCalledTimes(2)
+      expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: true })
+    } finally {
+      updates.mockRestore()
+    }
+  })
+
+  it('recovers from a transport failure at thread start and an overloaded steering handler', async () => {
+    const client = await manager!.getClient()
+    vi.spyOn(client, 'startThread').mockRejectedValueOnce(new Error('Connection unavailable'))
+    vi.spyOn(client, 'steerTurn').mockRejectedValueOnce(new CodexAppServerRpcError('Overloaded', -32001, 'turn/steer', 1))
+    await client.ensureTurnControls()
+    expect(client.turnControlCapabilities).toBeUndefined()
+    await client.ensureTurnControls()
+    expect(client.turnControlCapabilities?.turnSteer).toBeUndefined()
+    expect(client.turnControlCapabilities?.turnSettingsUpdate).toBe(true)
+    await client.ensureTurnControls()
+    expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: true })
+  })
+
+  it('sanitizes probe errors without depending on idle wording', async () => {
+    const diag = vi.mocked(chatDiag)
+    diag.mockClear()
+    const message = 'Already idle: probe-thread Bearer fixture-private ' + 'z'.repeat(500)
+    await writeFile(fixturePath, fixtureSource.replace('no active turn to steer', message))
+    const client = await manager!.getClient()
+    await client.ensureTurnControls()
+    expect(client.turnControlCapabilities?.turnSteer).toBe(true)
+    expect(diag).toHaveBeenCalledTimes(1)
+    const entry = diag.mock.calls[0][0]
+    expect(JSON.stringify(entry)).not.toMatch(/probe-thread|fixture-private/)
+    expect((entry.turnSteer as { message: string }).message.length).toBeLessThanOrEqual(160)
+  })
+
+  it('checks controls once per connection and does not reuse evidence after a runtime change', async () => {
+    const [first, concurrent] = await Promise.all([manager!.getClient(), manager!.getClient()])
+    expect(first).toBe(concurrent)
+    await first.ensureTurnControls()
+    expect(first.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: true })
+    await writeFile(fixturePath, fixtureSource.replace("case 'thread/start':", "case 'unsupported':"))
+    await manager!.request('test/crash').catch(() => undefined)
+    await first.waitForExit()
+    const next = await manager!.getClient()
+    expect(next.state).toBe('ready')
+    await next.ensureTurnControls()
+    expect(next.turnControlCapabilities).toEqual({ turnSteer: false, turnSettingsUpdate: false })
+    expect(connectClient).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps steering available if the server rejects live settings', async () => {
+    await writeFile(fixturePath, fixtureSource.replace("case 'turn/settings/update':", "case 'unsupported':"))
+    const client = await manager!.getClient()
+    const probe = vi.spyOn(client, 'startThread')
+    await client.ensureTurnControls()
+    await client.ensureTurnControls()
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: false })
   })
 
   it('starts a lazy isolated Codex singleton with sanitized cached status', async () => {
