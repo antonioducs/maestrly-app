@@ -9,6 +9,7 @@ import {
   antigravityFingerprint,
   antigravityLaunchArgs,
   antigravityTokenPath,
+  antigravityUnifiedTokenPath,
   buildAntigravityProcessEnv,
   isStrictlyInside,
   readAntigravityProjectId,
@@ -67,6 +68,26 @@ describe('Antigravity account paths', () => {
     expect(readAntigravityProjectId(root)).toBeNull()
     writeFileSync(antigravityTokenPath(root), JSON.stringify({ refresh_token: 's', project_id: '' }))
     expect(readAntigravityProjectId(root)).toBeNull()
+  })
+
+  it('prefers the unified token file of Antigravity 1.5.32+ over the legacy one', () => {
+    const root = antigravityAccountRoot(null, temporary)
+    mkdirSync(path.dirname(antigravityUnifiedTokenPath(root)), { recursive: true })
+    // 1.5.32 writes only the unified file for a new sign-in, with the token nested under `token`.
+    writeFileSync(
+      antigravityUnifiedTokenPath(root),
+      JSON.stringify({ token: { refresh_token: 's' }, unified: true, id_token_email: 'new@example.test' })
+    )
+    expect(readAntigravityProjectId(root)).toBe('new@example.test')
+    writeFileSync(
+      antigravityTokenPath(root),
+      JSON.stringify({ refresh_token: 's', id_token_email: 'old@example.test' })
+    )
+    expect(readAntigravityProjectId(root)).toBe('new@example.test')
+    writeFileSync(antigravityUnifiedTokenPath(root), '{not json')
+    expect(readAntigravityProjectId(root)).toBe('old@example.test')
+    writeFileSync(antigravityUnifiedTokenPath(root), JSON.stringify({ token: { refresh_token: 's' }, unified: true }))
+    expect(readAntigravityProjectId(root)).toBe('old@example.test')
   })
 
   it('derives a stable fingerprint that does not reveal the account identity', () => {
