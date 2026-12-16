@@ -8,11 +8,9 @@ import type { SubagentExecutionSnapshotV1 } from '../../shared/subagent-profiles
 import type { ChatAgent } from './agents'
 import { getProvider } from './catalog'
 import { chatDiag } from './diag-log'
-import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from './memory-tool-guidance'
 import { isOpenAIHarnessActive, openAIHarnessProviderOptions, openAIPromptCacheKey } from './harness/adapters/responses'
 import { captureHarnessFlags } from './harness/flags'
-import { harnessSubagentPrompt } from './harness/host-contracts'
-import { buildHarnessPrompt } from './harness/prompt-builder'
+import { harnessSubagentPrompt, hostSubagentMemory } from './harness/host-contracts'
 import { serializableReasoningEffort } from './harness/policies'
 import { catalogProviderForBaseURL, getProviderModelMetaWithStatus } from './model-meta'
 import { describeProviderError, providerErrorContext } from './provider-error'
@@ -35,7 +33,7 @@ import {
   OPENAI_APPLY_PATCH_TOOL_NAME,
   OPENAI_LOCAL_SHELL_TOOL_NAME,
 } from './openai/native-tools'
-import { openAINativeToolsPromptOverlay } from './harness/strategies/prompt-layout'
+import { composeOpenAIChildPrompt, openAINativeToolsPromptOverlay } from './harness/strategies/prompt-layout'
 import type { OpenAILedgerReplayResult, OpenAIResponsesLedger, OpenAIStreamEventLike } from './openai/types'
 import { optimizeOpenAITools } from './openai/tools'
 import {
@@ -474,10 +472,9 @@ export async function runSubagent(args: {
       args.messageOwnership?.kind === 'standalone'
         ? `# Environment\n\nHost-managed settings surface. No project or workspace context is available. ${environmentLine({ commandShell: 'bash' in tools })}`
         : `# Environment\n\n${delegatedEnvironment()}`
+    const memory = hostSubagentMemory(standalone, subagentReadOnly, Object.keys(tools))
     let subSystem = `${harnessSubagentPrompt(
-      [def.prompt, args.projectId === null ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE]
-        .filter(Boolean)
-        .join('\n\n'),
+      [def.prompt, memory].filter(Boolean).join('\n\n'),
       subHarness
     )}\n\n${environmentSection()}`
     chatDiag({
@@ -516,44 +513,34 @@ export async function runSubagent(args: {
       }
       tools = { ...tools, ...nativeTools }
       const projectContext = standalone ? '' : await buildOpenAIProjectContext(args.projectId, args.cwd)
-      const genericStablePrefix = [
-        def.prompt,
-        subagentCanMutate ? '' : 'This delegated run is read-only.',
-        standalone ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE,
-        standalone
-          ? ''
-          : openAINativeToolsPromptOverlay(
-              {
-                localShell: nativeTools[OPENAI_LOCAL_SHELL_TOOL_NAME] != null,
-                applyPatch: nativeTools[OPENAI_APPLY_PATCH_TOOL_NAME] != null,
-              },
-              subagentCanMutate ? 'agent' : 'ask'
-            ),
-        projectContext,
-      ]
-        .filter(Boolean)
-        .join('\n\n')
-      let promptStablePrefix = genericStablePrefix
-      subSystem = `${genericStablePrefix}\n\n${environmentSection()}`
-      if (!standalone && subHarness.prompts.layout !== 'maestrly-base') {
-        const prompt = buildHarnessPrompt({
-          harness: subHarness,
-          cwd: args.cwd,
-          mode: subagentCanMutate ? 'agent' : 'ask',
-          appToolsEnabled: false,
-          hasNotesTab: false,
-          projectContext,
-          agentsContext: `${subagentCanMutate ? '' : 'This delegated run is read-only.\n\n'}${def.prompt}`,
-          envContext: delegatedEnvironment(),
-          generatedInterfaces: false,
-          nativeTools: {
-            localShell: nativeTools[OPENAI_LOCAL_SHELL_TOOL_NAME] != null,
-            applyPatch: nativeTools[OPENAI_APPLY_PATCH_TOOL_NAME] != null,
-          },
-        })
-        subSystem = prompt.instructions
-        promptStablePrefix = prompt.stablePrefix
+      const promptMode = subagentCanMutate ? 'agent' : 'ask'
+      const native = {
+        localShell: nativeTools[OPENAI_LOCAL_SHELL_TOOL_NAME] != null,
+        applyPatch: nativeTools[OPENAI_APPLY_PATCH_TOOL_NAME] != null,
       }
+      const prompt = standalone
+        ? null
+        : composeOpenAIChildPrompt(subHarness, {
+            cwd: args.cwd,
+            mode: promptMode,
+            projectContext,
+            child: { prompt: def.prompt, memory },
+            envContext: delegatedEnvironment(),
+            generatedInterfaces: false,
+            nativeTools: native,
+          })
+      const promptStablePrefix =
+        prompt?.stablePrefix ??
+        [
+          def.prompt,
+          subagentCanMutate ? '' : 'This delegated run is read-only.',
+          memory,
+          standalone ? '' : openAINativeToolsPromptOverlay(native, promptMode),
+          projectContext,
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      subSystem = prompt?.instructions ?? `${promptStablePrefix}\n\n${environmentSection()}`
       const optimized = await optimizeOpenAITools(tools, {
         conversationId: args.conversationId,
         enableToolSearch: false,

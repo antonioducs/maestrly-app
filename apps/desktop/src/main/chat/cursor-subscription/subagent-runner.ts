@@ -13,7 +13,7 @@ import { selectSubagentToolNames } from '../tools'
 import { subagentEnvironment } from '../tools/command-shell'
 import { PARENT_ONLY_CONVERSATION_TOOL_NAMES } from '../tool-policy'
 import { recordModelCallUsage } from '../usage-diagnostics'
-import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
+import { hostDelegatedPrompt } from '../harness/host-contracts'
 import { createCursorStreamMapper, resolveCursorTerminalEvidence } from '../cursor-sdk/stream-map'
 import { estimateCursorPublishedCostUsd } from '../cursor-sdk/models'
 import { cursorSdkErrorMessage, redactCursorCredentials } from '../cursor-sdk/errors'
@@ -100,21 +100,23 @@ async function runCursorSubagentInScope(args: RunCursorSubagentArgs): Promise<{
   const fastMode = effective.fastMode === true
   let model: ChatModelRef = { providerId: effective.providerId, modelId: effective.modelId }
   const allowedNames = childToolNames(args.definition, args.readOnly, args.tools, args.allowSkillLoader)
+  const standalone = getConversation(args.conversationId)?.scope === 'standalone'
   const tools: ToolSet = Object.fromEntries(
     Object.entries(args.tools).filter(([name]) => allowedNames.has(name) && !FORBIDDEN_CHILD_TOOLS.has(name))
   )
 
   const systemPrompt = [
     (args.harness ?? resolveCursorHarness(effective.modelId)).prompts.subagent ?? '',
-    args.definition.prompt,
-    `You are the delegated Maestrly subagent "${args.agentName}". Work only on the supplied task.`,
-    getConversation(args.conversationId)?.scope === 'standalone' ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE,
-    args.readOnly
-      ? 'This delegated run is strictly read-only. Do not modify files, execute mutating commands, or spawn subagents.'
-      : 'You are a worker. Do not spawn subagents. Return a concise result to the parent when the task is complete.',
+    hostDelegatedPrompt({
+      agentName: args.agentName,
+      definition: args.definition,
+      readOnly: args.readOnly,
+      standalone,
+      toolNames: Object.keys(tools),
+    }),
     subagentEnvironment({
       cwd: args.cwd,
-      standalone: getConversation(args.conversationId)?.scope === 'standalone',
+      standalone,
       commandShell: 'bash' in tools,
     }),
   ].join('\n\n')

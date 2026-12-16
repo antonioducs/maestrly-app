@@ -21,7 +21,7 @@ import { createSubagentTextEmitter, type SubagentTextUpdateHandler } from '../su
 import { selectSubagentToolNames } from '../tools'
 import { subagentEnvironment } from '../tools/command-shell'
 import { recordModelCallUsage } from '../usage-diagnostics'
-import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
+import { hostDelegatedPrompt, harnessSubagentPrompt } from '../harness/host-contracts'
 import { claudeRuntimeErrorMessage } from './errors'
 import type { ClaudeSubscriptionAccountIdentity, ClaudeSubscriptionManager } from './manager'
 import { buildClaudeToolBridge, CLAUDE_DISALLOWED_NATIVE_TOOLS, type ClaudeToolBridge } from './tools'
@@ -31,7 +31,6 @@ import { normalizeClaudeUsage } from './usage'
 import { claudeServedModelMismatch } from './served-model'
 import { harnessFor } from '../harness/execution'
 import { captureHarnessFlags } from '../harness/flags'
-import { harnessSubagentPrompt } from '../harness/host-contracts'
 import { createHarnessPostToolUseHooks } from '../harness/adapters/claude'
 import type { ResolvedHarness } from '../harness/types'
 import { chatDiag } from '../diag-log'
@@ -194,14 +193,13 @@ async function runClaudeSubagentAttempt(
     args.signal.removeEventListener('abort', onAbort)
     throw error
   }
-  const legacySystemPrompt = [
-    args.definition.prompt,
-    `You are the delegated Maestrly subagent "${args.agentName}". Work only on the supplied task.`,
-    args.conversationScope === 'standalone' ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE,
-    args.readOnly
-      ? 'This delegated run is strictly read-only. Do not modify files, execute mutating commands, or spawn subagents.'
-      : 'You are a worker. Do not spawn subagents. Return a concise result to the parent when the task is complete.',
-  ].join('\n\n')
+  const legacySystemPrompt = hostDelegatedPrompt({
+    agentName: args.agentName,
+    definition: args.definition,
+    readOnly: args.readOnly,
+    standalone: args.conversationScope === 'standalone',
+    toolNames: Object.keys(tools),
+  })
   const harness =
     args.harness ??
     harnessFor('claude-subscription', effective.modelId, {

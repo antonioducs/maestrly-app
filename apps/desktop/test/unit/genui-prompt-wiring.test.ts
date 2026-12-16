@@ -50,8 +50,8 @@ describe('generated interfaces in the system prompt', () => {
     const sites: Record<string, number> = {
       'runner.ts': 2,
       'claude-agent-sdk/runner.ts': 1,
-      'codex-subscription/runner.ts': 3,
-      'github-copilot/runner.ts': 2,
+      'codex-subscription/runner.ts': 2,
+      'github-copilot/runner.ts': 1,
       'cursor-subscription/session.ts': 1,
       'antigravity-subscription/session.ts': 1,
     }

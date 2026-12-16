@@ -156,6 +156,7 @@ describe('BYOK subagent prompt cache contract', () => {
 
     expect(streamTextMock).toHaveBeenCalledTimes(2)
     for (const [options] of streamTextMock.mock.calls) {
+      expect(options.system).not.toContain('memory_upsert')
       // Read-only `explore` has no `bash`, so the shell is left out.
       expect(options.system).toContain(
         `# Environment\n\nDelegated subagent: explore. ${environmentLine({ cwd: '/repo', commandShell: false })}`

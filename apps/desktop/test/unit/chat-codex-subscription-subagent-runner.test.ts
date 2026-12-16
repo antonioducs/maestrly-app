@@ -123,6 +123,21 @@ describe('Codex subagent quota classification', () => {
     )
   })
 
+  it('limits read-only developer instructions to inherited memory readers', async () => {
+    const { client, args } = harness()
+    const reader = { name: 'memory_read', description: 'Read memory.', inputSchema: { type: 'object', properties: {} } }
+    await runCodexSubagent({
+      ...args,
+      readOnly: true,
+      dynamicTools: [reader] as RunCodexSubagentArgs['dynamicTools'],
+    }).catch(() => undefined)
+    const [{ developerInstructions }] = client.startThread.mock.calls[0] as unknown as [
+      { developerInstructions: string },
+    ]
+    expect(developerInstructions).toContain('memory_read')
+    expect(developerInstructions).not.toMatch(/memory_search|memory_upsert/)
+  })
+
   it("tells the child its environment, naming the shell only when Maestrly's bash is bridged", async () => {
     const instructions = async (dynamicTools: RunCodexSubagentArgs['dynamicTools']) => {
       const { client, args } = harness()

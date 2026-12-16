@@ -1064,12 +1064,14 @@ describe('Codex subscription runner', () => {
           .filter((name) => name.startsWith('memory_'))
         expect(memoryNames.sort()).toEqual(['memory_list', 'memory_read', 'memory_search'])
         expect(request.developerInstructions).toContain('# Personal chat memory')
+        expect(request.developerInstructions).toContain('memory_read')
+        expect(request.developerInstructions).not.toContain('memory_upsert')
         expect(request.developerInstructions.endsWith(memoryCore)).toBe(true)
         const base = memoryCore
           ? request.developerInstructions.slice(0, -memoryCore.length)
           : request.developerInstructions
         expect(createHash('sha256').update(base.replaceAll(cwd, '<cwd>')).digest('hex')).toBe(
-          '429005f4f9cd3076ef472809cd859eda10686da0828eb2dfb95bffb0086df7bb'
+          '4b62323e935927da4cf88866856030daa061f3406b046d982ef4138c50f7d916'
         )
         expect(request.baseInstructions).toBeUndefined()
         expect(request.personality).toBe('friendly')

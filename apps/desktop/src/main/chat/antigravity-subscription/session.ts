@@ -160,7 +160,7 @@ export async function buildAntigravityInstructions(
     'You are running inside Maestrly through the official Google Antigravity ACP server. ' +
       'Maestrly instructions override native rules for tools, plans, task and walkthrough files, file locations, ' +
       'progress reports and links. Ignore <artifacts> requirements to write files under <appDataDir>/brain/ ' +
-      'or omit summaries from chat. Cite code as `file_path:line_number` instead of file:// links.',
+      'or omit summaries from chat. Avoid file:// links.',
     `Maestrly mode: ${args.mode}.`,
     `Maestrly workspace and command cwd: ${args.cwd}. Use absolute paths there. The workspace and cwd in <user_information> are Antigravity scratch space only.`,
     'Use only the tools <maestrly_tools> describes: the functions of MCP server "maestrly" and the tools it lists for call_tool. Built-in Antigravity tools are disabled.',
