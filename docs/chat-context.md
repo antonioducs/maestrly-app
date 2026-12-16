@@ -965,10 +965,16 @@ to save, search and read memory and conversation history stay loaded.
 
 Changing between Ask, Plan, Agent and Design or changing permission levels keeps
 the same Codex thread and its native history. This also applies to standalone chats.
-Maestro keeps its own project experience. When native shell or web search availability
-changes, Maestrly unloads the in-memory session and resumes the same saved thread.
-Background terminals can close during that transition. Codex can append updated tool
-declarations and permissions to history. Cache hits depend on the service.
+Maestro keeps its own project experience. With permissions and settings unchanged,
+a behavior change keeps the native shell and search configuration. Ask and Plan
+select no execution environment, even when the shell appears in the tool list.
+
+When permissions or settings change native shell or web search availability,
+Maestrly unloads the in-memory session and resumes the same saved thread.
+Background terminals can close during that transition. On compatible Responses
+Lite models in Code Mode, Codex updates individual entries inside `functions.exec`
+instead of appending the entire namespace. Older runtimes can rebuild the tool
+prefix on each request. Cache hits depend on the service.
 
 The first turn after upgrading an older binding starts a new thread using the usual
 context transfer. A different account, incompatible harness, changed project

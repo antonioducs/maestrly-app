@@ -2881,6 +2881,46 @@ describe('Codex subscription runner', () => {
     expect(approvalConfig('ask', 'auto')).toEqual({ sandbox: 'read-only', approvalPolicy: 'untrusted' })
   })
 
+  it.each(['ask', 'auto', 'full'] as const)(
+    'keeps native declarations fixed across modes with %s permission',
+    async (permMode) => {
+      const workspace = makeWorkspace()
+      const conversation = makeConversation(workspace.id, {})
+      const client = new FakeCodexClient()
+      client.requestHook = async (method) => {
+        if (method === 'experimentalFeature/list')
+          return { data: [{ name: 'incremental_exec_tools', stage: 'underDevelopment' }] }
+        throw new Error('Unexpected RPC ' + method)
+      }
+      const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
+      const modes = ['ask', 'agent', 'plan', 'ask', 'design', 'maestro'] as const
+      for (const [index, mode] of modes.entries()) {
+        persistUser(conversation.id, 'user_' + index, 'turn ' + index, index * 2 + 1)
+        client.queueTurn({
+          turnId: 'turn_' + index,
+          notifications: [completedNotification('thread_1', 'turn_' + index)],
+        })
+        await runCodexSubscriptionChat({ ...args, mode, permMode })
+        const { config } = (index ? client.resumeThreadCalls[index - 1] : client.startThreadCalls[0]) as {
+          config: Record<string, unknown>
+        }
+        expect(config['features.shell_tool'] === false).toBe(permMode !== 'full')
+        expect(config.web_search === 'disabled').toBe(permMode === 'ask')
+        expect(config['features.incremental_exec_tools']).toBe(true)
+        const turn = client.startTurnCalls[index]
+        const local = mode !== 'ask' && mode !== 'plan'
+        expect(turn).toMatchObject({
+          threadId: 'thread_1',
+          environments: local ? [{ environmentId: 'local', cwd: conversation.cwd }] : [],
+        })
+        expect(enabledTools(turn).includes('web_search')).toBe(permMode === 'ask')
+        expect(enabledTools(turn).includes('bash')).toBe(local && permMode !== 'full')
+      }
+      expect(client.startThreadCalls).toHaveLength(1)
+      expect(client.requestCalls.map(({ method }) => method)).toEqual(['experimentalFeature/list'])
+    }
+  )
+
   it('keeps a single thread across modes, permission changes and app toggles', async () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
@@ -2932,8 +2972,9 @@ describe('Codex subscription runner', () => {
         config: Record<string, unknown>
       }
       const controlled = ['agent', 'design'].includes(mode) && permMode !== 'full'
-      expect(options.config['features.shell_tool'] === false).toBe(controlled)
-      expect(options.config.web_search === 'disabled').toBe(mode === 'ask' || permMode === 'ask')
+      expect(options.config['features.shell_tool'] === false).toBe(permMode !== 'full')
+      expect(options.config).not.toHaveProperty(['features.incremental_exec_tools'])
+      expect(options.config.web_search === 'disabled').toBe(permMode === 'ask')
       expect(enabledTools(turn).includes('bash')).toBe(controlled)
       if (mode === 'design') {
         expect(turnGuidance(turn).match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
