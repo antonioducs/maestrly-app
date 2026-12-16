@@ -171,6 +171,37 @@ describe('harness resolver: frozen executions', () => {
 })
 
 describe('harness resolver: capabilities and efforts', () => {
+  it.each(['codex-subscription', 'openai-responses'] as const)(
+    'never grants a behavior-only profile extra capabilities from positive runtime facts on %s',
+    (kind) => {
+      const options = {
+        adapterCapabilities: codexAdapter,
+        runtimeCapabilities: { experimentalContext: true, compaction: true, reasoningContext: true },
+      }
+      const baseline = resolveChatHarness(kind, 'unprofiled', OFFICIAL, { adapterCapabilities: codexAdapter }).harness
+      const profile = resolveChatHarness(kind, 'claude-opus-5', OFFICIAL, options).harness
+      expect(profile.profileId).toBe('claude-opus-5')
+      expect(profile.modelCapabilities).toEqual(baseline.modelCapabilities)
+      expect(profile.capabilities).toEqual(baseline.capabilities)
+    }
+  )
+
+  it.each(['gpt-5.6-sol', 'gpt-6-astra'])('preserves runtime-only Codex controls for inactive %s', (modelId) => {
+    const { harness } = resolveChatHarness('codex-subscription', modelId, undefined, {
+      flags: { 'chat.astraHarness': false },
+      adapterCapabilities: codexAdapter,
+      runtimeCapabilities: { parallelTools: true, experimentalContext: true },
+    })
+    expect(harness.profileId).toBe('default')
+    expect(harness.capabilities).toMatchObject({
+      parallelTools: true,
+      experimentalContext: false,
+      steering: false,
+      configurationUpdates: false,
+      asyncTools: false,
+    })
+  })
+
   it('offers portable controls to unprofiled Codex models without opting into provider context', () => {
     const thread = buildCodexThreadHarness({
       modelId: 'gpt-6.3-astra',
