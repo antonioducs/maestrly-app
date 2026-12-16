@@ -1908,7 +1908,8 @@ describe('Claude official chat runner', () => {
       expect(clean.binding?.promptHash).toBe(dirty.binding?.promptHash)
       expect(clean.options.systemPrompt).not.toContain('# Environment')
       expect(clean.prompt).toContain('# Current environment')
-      expect(clean.prompt).toContain(commandShellEnvironment())
+      expect(clean.prompt).not.toContain(commandShellEnvironment())
+      expect(clean.options.systemPrompt).toMatch(/<system-reminder>.*hook.*application.*user/)
       expect(clean.prompt).toContain('Git branch: main (clean)')
       expect(dirty.prompt).toContain('Git branch: main (uncommitted changes)')
       if (family === 'fable') {

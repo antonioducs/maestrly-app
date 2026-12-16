@@ -95,7 +95,13 @@ describe('Antigravity instructions', () => {
 
   it('let Maestrly instructions take precedence over the native Antigravity agent prompt', async () => {
     const { instructions } = await build()
-    expect(instructions).toContain('Antigravity adds its own agent instructions')
+    expect(instructions).toContain('Maestrly instructions override')
+    expect(instructions).toContain('<artifacts>')
+    expect(instructions).toContain('brain/')
+    expect(instructions).toContain('file_path:line_number')
+    expect(instructions).toContain('file://')
+    expect(instructions).toContain('<user_information>')
+    expect(instructions).toContain(`workspace and command cwd: ${cwd}`)
     expect(instructions).toContain('Use only the tools <maestrly_tools> describes')
     expect(instructions).toContain('Built-in Antigravity tools are disabled')
   })

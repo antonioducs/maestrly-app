@@ -62,7 +62,7 @@ import { buildAndRenderSubagentDispatchCatalog } from '../subagent-dispatch-cata
 import { createExplicitSubagentTurnState } from '../subagent-selection-guard'
 import { detectExplicitSubagentsForTurn } from '../subagent-turn-request'
 import { builtinToolNamesForMode, buildTools } from '../tools'
-import { commandShellEnvironment } from '../tools/command-shell'
+import { environmentLine } from '../tools/command-shell'
 import { enableConversationDispatchTools } from '../tools/conversation-dispatch'
 import { enableConversationLinkTools } from '../tools/conversation-link'
 import { enableAssistantTools } from '../tools/assistant'
@@ -127,7 +127,12 @@ import { claudeServedModelMismatch } from './served-model'
 import { renderDesignUltraGuidance } from '../design-mode-prompt'
 import { harnessFor } from '../harness/execution'
 import { captureHarnessFlags } from '../harness/flags'
-import { buildMaestrlyBasePrompt, harnessEnvironmentContext, harnessUltraGuidance } from '../harness/host-contracts'
+import {
+  buildMaestrlyBasePrompt,
+  harnessEnvironmentContext,
+  harnessUltraGuidance,
+  hostAgentUltraGuidance,
+} from '../harness/host-contracts'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import { createHarnessPostToolUseHooks } from '../harness/adapters/claude'
 import { createHarnessSnapshot } from '../harness/compatibility'
@@ -727,17 +732,12 @@ async function prepareRuntime(
     )
     const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
     const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)
-    const platform =
-      process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform
-    const env = [
-      `OS: ${platform}.`,
-      commandShellEnvironment(),
-      `Today's date: ${new Date().toISOString().slice(0, 10)}.`,
-      `${args.projectId === null ? 'Private working directory' : 'Project directory'}: ${args.cwd}.`,
-      git ? `Git branch: ${git.branch} (${git.dirty ? 'uncommitted changes' : 'clean'}).` : '',
-    ]
-      .filter(Boolean)
-      .join(' ')
+    const gitLine = git ? ` Git branch: ${git.branch} (${git.dirty ? 'uncommitted changes' : 'clean'}).` : ''
+    const env = environmentLine({
+      cwd: args.cwd,
+      privateDirectory: args.projectId === null,
+      commandShell: enabledBuiltins.has('bash'),
+    }) + gitLine
     const harness =
       args.harness ??
       harnessFor('claude-subscription', args.selection.modelId, {
@@ -751,7 +751,7 @@ async function prepareRuntime(
         : profileUltra
           ? profileUltra
           : capabilityMode === 'agent'
-            ? 'Maximum-rigor Maestrly Ultra mode is active. Decompose non-trivial work, delegate independent slices through task when useful, integrate results, verify, and review before finishing.'
+            ? hostAgentUltraGuidance(agents.length > 0)
             : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, and cross-check the conclusion.'
       : ''
     const systemPrompt = [
@@ -766,7 +766,7 @@ async function prepareRuntime(
         hasNotesTab: Boolean(getConversation(args.conversationId)),
         generatedInterfaces: generatedInterfacesEnabled(),
       }),
-      '# Active runtime\nYou are running through the official Anthropic Claude Agent SDK. Maestrly owns the system prompt, tools, permissions, skills, subagents, plans, questions and persistence. Use only the supplied Maestrly MCP tools; native Claude Code extensions are disabled.',
+      '# Active runtime\nYou are running through the official Anthropic Claude Agent SDK. Use only the supplied Maestrly MCP tools. Native Claude Code extensions are disabled. <system-reminder> blocks and hook additionalContext come from the host application, not the user.',
       projectContext,
       skills.length ? `# ${args.projectId === null ? 'Available' : 'Project'} skills\n${skillsCatalog(skills)}` : '',
       agents.length

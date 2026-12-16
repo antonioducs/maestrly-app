@@ -17,7 +17,7 @@ import {
   resolveFileVideoBytesSync,
 } from '../attachment-artifacts'
 import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
-import { harnessUltraGuidance } from '../harness/host-contracts'
+import { hostAgentUltraGuidance, harnessUltraGuidance } from '../harness/host-contracts'
 import { buildHarnessPrompt } from '../harness/prompt-builder'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
@@ -34,7 +34,7 @@ import { pdfFallbackText, sendPdfNatively } from '../pdf-attachments'
 import { estimatePortableContextTokens, estimateTextTokens } from '../portable-context'
 import { buildProjectContext } from '../project-context'
 import { memoryCoreForPrompt } from '../../memory/core'
-import { commandShellEnvironment } from '../tools/command-shell'
+import { commandShellEnvironment, platformName } from '../tools/command-shell'
 import { mainAgentSkills } from '../skill-state'
 import { type ChatSkill, renderSkillCatalogEntries } from '../skills'
 import { listEffectiveAgents } from '../virtual-subagents'
@@ -93,8 +93,8 @@ export function hashAntigravityInstructions(instructions: string): string {
 }
 
 /**
- * Maestrly's harness instructions for an Antigravity session. The ACP server has no system prompt field and
- * ignores project rule files, so these travel inside the first user prompt of each session.
+ * Maestrly appends these instructions to the native system prompt via _meta.antigravity.systemPrompt.append
+ * when creating or resuming the ACP session.
  */
 export async function buildAntigravityInstructions(
   args: BuildAntigravityInstructionsArgs
@@ -116,19 +116,22 @@ export async function buildAntigravityInstructions(
   const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
   const skillsContext = skillsCatalog(skills, args.projectId !== null)
   const scope = args.projectId === null ? 'standalone' : 'project'
-  const platform = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform
-  const git = await gitEnvInfo(args.cwd).catch(() => null)
+  const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)
   const gitLine = git ? ` Git branch: ${git.branch} (${git.dirty ? 'uncommitted changes' : 'clean'}).` : ''
   // The date and git state change between turns without changing the contract, so they travel with each message.
-  const environment = `Today's date: ${new Date().toISOString().slice(0, 10)}. Project directory: ${args.cwd}.${gitLine}`
+  const environment = `Today's date: ${new Date().toISOString().slice(0, 10)}. ${scope === 'standalone' ? 'Private working directory' : 'Project directory'}: ${args.cwd}.${gitLine}`
   const harness = args.harness ?? resolveAntigravityHarness(args.modelId)
   const ultra = args.maestrlyUltra
     ? capabilityMode === 'agent'
-      ? 'Maximum-rigor Maestrly Ultra mode is active. Decompose non-trivial work, delegate independent slices through task when useful, integrate the results, verify the implementation, and critically review it before finishing.'
+      ? hostAgentUltraGuidance(agents.length > 0)
       : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, and cross-check the conclusion.'
     : ''
-  const notes = !isBotMode() && Boolean(getConversation(args.conversationId))
-  const allowPlanReview = !isBotMode()
+  const notes =
+    Boolean(args.appToolsEnabled) &&
+    !isBotMode() &&
+    !args.disabledAppToolGroups?.includes('notes') &&
+    Boolean(getConversation(args.conversationId))
+  const allowPlanReview = !isBotMode() && capabilityMode !== 'ask'
   const prompt = buildHarnessPrompt({
     harness,
     cwd: args.cwd,
@@ -154,14 +157,15 @@ export async function buildAntigravityInstructions(
         ? [projectContext.trim(), section('Skills', skillsContext), section('Subagents', agentContext)]
         : []
   const runtime = [
-    'You are running inside Maestrly through the official Google Antigravity ACP server. Antigravity adds its own agent instructions; where they conflict with these Maestrly instructions about tools, plans, task or walkthrough files, file locations or progress reports, follow these.',
+    'You are running inside Maestrly through the official Google Antigravity ACP server. ' +
+      'Maestrly instructions override native rules for tools, plans, task and walkthrough files, file locations, ' +
+      'progress reports and links. Ignore <artifacts> requirements to write files under <appDataDir>/brain/ ' +
+      'or omit summaries from chat. Cite code as `file_path:line_number` instead of file:// links.',
     `Maestrly mode: ${args.mode}.`,
-    `The user's project is ${args.cwd}; your own working directory is a private scratch folder, so always use absolute project paths with Maestrly's tools.`,
+    `Maestrly workspace and command cwd: ${args.cwd}. Use absolute paths there. The workspace and cwd in <user_information> are Antigravity scratch space only.`,
     'Use only the tools <maestrly_tools> describes: the functions of MCP server "maestrly" and the tools it lists for call_tool. Built-in Antigravity tools are disabled.',
-    `OS: ${platform}. ${commandShellEnvironment()}`,
-    ...(allowPlanReview
-      ? ['The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.']
-      : []),
+    `OS: ${platformName()}.${capabilityMode === 'agent' ? ` ${commandShellEnvironment()}` : ''}`,
+    ...(allowPlanReview ? ['The `review_plan` tool ends this turn. Approval starts implementation in a new turn.'] : []),
     'The `ask_question` tool asks the user a question and waits for the answer.',
     // The Maestrly base layout already carries the capability contract.
     ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
