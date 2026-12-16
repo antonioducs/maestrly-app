@@ -9,11 +9,13 @@ const CACHE_TTL_MS = 15 * 60 * 1000
 const MODEL_ID = /^claude-(fable|opus|sonnet|haiku)-[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MAX_MODELS = 200
 
-const BEHAVES_AS: Record<AnthropicModelFamily, string> = {
-  fable: 'claude-fable-5',
-  opus: 'claude-opus-4-6',
-  sonnet: 'claude-sonnet-4-6',
-  haiku: 'claude-haiku-4-5-20251001',
+// Verified against supportedModels() in the bundled CLI smoke test. The public feed can
+// include newer models that this Claude Code version cannot use as behavior defaults.
+const BUNDLED_MODELS: Record<AnthropicModelFamily, string> = {
+  fable: 'claude-fable-5-2',
+  opus: 'claude-opus-5-5',
+  sonnet: 'claude-sonnet-5-5',
+  haiku: 'claude-haiku-5-5',
 }
 
 export interface ClaudeRemoteCatalogModel {
@@ -97,7 +99,7 @@ function sanitizeModel(value: unknown): ClaudeRemoteCatalogModel | null {
     family,
     label,
     description,
-    behavesAs: BEHAVES_AS[family],
+    behavesAs: BUNDLED_MODELS[family],
     createdAt: normalizeIso(value.createdAt ?? value.created_at),
     capabilities: [...new Set(capabilities)].sort(),
   }
@@ -115,6 +117,10 @@ export function sanitizeClaudeRemoteCatalog(values: readonly unknown[]): ClaudeR
   })
 }
 
+function bundledModels(): ClaudeRemoteCatalogModel[] {
+  return sanitizeClaudeRemoteCatalog(Object.values(BUNDLED_MODELS).map((id) => ({ id })))
+}
+
 function seedFromDisk(): void {
   if (seeded) return
   seeded = true
@@ -122,7 +128,10 @@ function seedFromDisk(): void {
     const raw = getAppSetting(CACHE_KEY)
     if (!raw) return
     const parsed = JSON.parse(raw) as Partial<PersistedClaudeCatalog>
-    const models = sanitizeClaudeRemoteCatalog(Array.isArray(parsed.models) ? parsed.models : [])
+    const models =
+      parsed.source === 'bundled'
+        ? bundledModels()
+        : sanitizeClaudeRemoteCatalog(Array.isArray(parsed.models) ? parsed.models : [])
     if (!models.length || typeof parsed.at !== 'number') return
     cache = {
       at: parsed.at,
@@ -175,7 +184,7 @@ async function refresh(): Promise<ClaudeRemoteCatalogModel[]> {
         at: Date.now(),
         fetchedAt: null,
         source: 'bundled',
-        models: sanitizeClaudeRemoteCatalog(Object.values(BEHAVES_AS).map((id) => ({ id }))),
+        models: bundledModels(),
       })
     } finally {
       inflight = null
