@@ -1,3 +1,4 @@
+import type { ChatAgent } from './agents'
 import { hasPersonalMemoryTools, PERSONAL_MEMORY_TOOLS } from './mcp'
 import { deferredLoadingToolNames } from './tool-policy'
 import type { PermissionScope } from '../../shared/conversation-scope'
@@ -34,6 +35,7 @@ import type {
   SubagentRunMeta,
 } from '../../shared/chat'
 import { chatDiag } from './diag-log'
+import { isGeminiEndpoint } from './tool-robustness/gemini-signatures'
 import { makeContextGuard } from './context-guard'
 import {
   liveSummaryOutputTokens,
@@ -132,7 +134,7 @@ import { stagePlan } from '../plan-broker'
 import type { PermissionBroker } from './permission'
 import { isOpenAIHarnessActive, openAIHarnessProviderOptions, openAIPromptCacheKey } from './harness/adapters/responses'
 import { buildHarnessPrompt } from './harness/prompt-builder'
-import { buildMaestrlyBasePrompt, harnessUltraGuidance } from './harness/host-contracts'
+import { buildMaestrlyBasePrompt, harnessUltraGuidance, hostAgentUltraGuidance } from './harness/host-contracts'
 import { generatedInterfacesEnabled } from './generated-interfaces'
 import { openAINativeToolsPromptOverlay } from './harness/strategies/prompt-layout'
 import { withEnvironmentOnLastUserMessage } from './harness/strategies/environment'
@@ -201,7 +203,54 @@ const MAX_TOTAL_CONTINUES = 24
 export const IN_TURN_COMPACT_RATIO = 0.9
 const MAX_IN_TURN_COMPACTS = 2
 
-// The mode-aware base prompt is a host contract composed outside the replaceable profile text.
+export function byokAgentsCatalog(
+  agents: readonly ChatAgent[],
+  conversationId: string,
+  subagentsReadOnly: boolean
+): string {
+  if (!agents.length) return ''
+  if (subagentsReadOnly) {
+    return (
+      '\n\n# Subagents\nDelegate independent read-only exploration via `task` with a self-contained prompt.\n' +
+      buildAndRenderSubagentDispatchCatalog({ agents, conversationId, forceReadOnly: true })
+    )
+  }
+  return (
+    '\n\n# Subagents\nDelegate work to an isolated subagent with the `task` tool ' +
+    '(agent="<name>", prompt="<the full task, with ALL context it needs — it does NOT see this conversation>"); ' +
+    'it runs in its OWN context and returns just its result. Two ways to use it: (1) offload broad searches or ' +
+    "deep investigation that would otherwise flood your context with file dumps you won't reuse; (2) for a LARGE " +
+    'task, DECOMPOSE it into self-contained slices and delegate each to a worker agent — the slices run isolated ' +
+    '(and independent ones can run in parallel: emit several `task` calls in one response). Keep the parent thread ' +
+    'as the orchestrator: split the work, delegate, then integrate and verify the results. Give each subagent a ' +
+    'precise, self-contained prompt (it sees nothing but what you pass). Skip delegation for trivial work you can ' +
+    'do in a step or two.\n' +
+    buildAndRenderSubagentDispatchCatalog({
+      agents,
+      conversationId,
+      forceReadOnly: false,
+    })
+  )
+}
+
+export function byokUltraBlock(
+  harness: ResolvedHarness,
+  mode: ChatBehavior,
+  ultra: boolean,
+  hasAgents: boolean
+): string {
+  if (!ultra) return ''
+  const profile = harnessUltraGuidance(harness, mode)
+  const guidance =
+    mode === 'design'
+      ? [renderDesignUltraGuidance(mode), profile].filter(Boolean).join('\n\n')
+      : (profile ??
+        (capabilityBehaviorFor(mode) === 'agent'
+          ? hostAgentUltraGuidance(hasAgents)
+          : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, and cross-check the conclusion.'))
+  return `\n\n# ULTRA MODE\n${guidance}`
+}
+
 export { buildMaestrlyBasePrompt } from './harness/host-contracts'
 
 const PERMISSION_ERROR_NAMES = new Set(['PermissionRejectedError', 'PermissionCorrectedError', 'PermissionDeniedError'])
@@ -587,12 +636,17 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
    * usage events, caller supplies public projection here. Otherwise coalescer receives `ev`
    * (no usage or already public).
    */
-  const apply = (ev: ChatStreamEvent, force = false, publicEv?: ChatStreamEvent) => {
+  const apply = (ev: ChatStreamEvent, force = false, publicEv?: ChatStreamEvent, thoughtSignature?: unknown) => {
     // Shared fold never creates/discards the bubble under construction (msgs[0] exists from start;
     // message-start finds it by ID → spread patch `...m`), so internal fingerprint + contextIdentity
     // survive intact; cast only supplies typing (public ChatMessage/ChatUsage omit them).
     if (ev.kind === 'text-start' || ev.kind === 'reasoning-start') backgroundPrefix.open(ev.partId)
     msgs = applyChatEvent(msgs, ev) as StoredChatMessage[]
+    // Only the newly folded tool part receives the signature. Keep it out of the public event and tool input.
+    if (ev.kind === 'tool-call' && typeof thoughtSignature === 'string' && thoughtSignature) {
+      const tool = msgs[0].parts.find((p) => p.type === 'tool' && p.toolCallId === ev.toolCallId)
+      if (tool?.type === 'tool') tool.geminiThoughtSignature = thoughtSignature
+    }
     coalescer.push(publicEv ?? ev)
     if (force) persistNow()
     else if (Date.now() - lastPersistAt > 300) persistNow()
@@ -646,6 +700,13 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   // Same dynamic metadata as selector: exact provider when present, otherwise canonical model ID.
   const selectedProvider = getProvider(selection.providerId)
   const selectedCatalogProviderId = selectedProvider ? catalogProviderForBaseURL(selectedProvider.baseURL) : null
+  const geminiReplay =
+    resolvedModel.transport === 'openai' &&
+    selectedProvider &&
+    isGeminiEndpoint(selectedProvider.baseURL) &&
+    /^(?:models\/)?gemini-/i.test(selection.modelId)
+      ? { ...selection, providerFingerprint: resolvedModel.providerFingerprint }
+      : undefined
   const metaResult = await getProviderModelMetaWithStatus(selection.modelId, selectedCatalogProviderId)
   const meta = metaResult.meta
   // Tool results obey the same capability decision as user attachments. The callback is only invoked for
@@ -1239,26 +1300,11 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
       'to load the full instructions BEFORE acting:\n' +
       renderSkillCatalogEntries(skills)
     : ''
-  const agentsCatalog = agents.length
-    ? '\n\n# Subagents\nDelegate work to an isolated subagent with the `task` tool ' +
-      '(agent="<name>", prompt="<the full task, with ALL context it needs — it does NOT see this conversation>"); ' +
-      'it runs in its OWN context and returns just its result. Two ways to use it: (1) offload broad searches or ' +
-      "deep investigation that would otherwise flood your context with file dumps you won't reuse; (2) for a LARGE " +
-      'task, DECOMPOSE it into self-contained slices and delegate each to a worker agent — the slices run isolated ' +
-      '(and independent ones can run in parallel: emit several `task` calls in one response). Keep the parent thread ' +
-      'as the orchestrator: split the work, delegate, then integrate and verify the results. Give each subagent a ' +
-      'precise, self-contained prompt (it sees nothing but what you pass). Skip delegation for trivial work you can ' +
-      'do in a step or two.\n' +
-      buildAndRenderSubagentDispatchCatalog({
-        agents,
-        conversationId,
-        forceReadOnly: subagentsReadOnly,
-      })
-    : ''
+  const agentsCatalog = byokAgentsCatalog(agents, conversationId, subagentsReadOnly)
   const maestroSwarmContext = mode === 'maestro' && args.maestro ? `\n\n${renderMaestroSwarmSection(args.maestro)}` : ''
 
-  // Reasoning/thinking: send only levels in the MODEL LIST (models.dev) — changing models will not send
-  // invalid inherited levels (e.g. xhigh on gemini), avoiding errors. 'off'/Default and nonreasoning models → none.
+  // Only send catalog-supported levels. For example, Gemini 4 Neon and Hydrogen can advertise xhigh.
+  // 'off'/Default and nonreasoning models → none.
   // Translate Maestrly Ultra to highest actual effort (resolveUltraEffort in buildProviderOptions);
   // raw `ultra` stays native when supported. Nonreasoning models receive no effort, though synthetic
   // orchestration still applies. Shared/testable buildProviderOptions resolves by KIND: anthropic → effort;
@@ -1365,29 +1411,11 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     commandShell: !allTools[OPENAI_LOCAL_SHELL_TOOL_NAME],
   })}${gitLine}`
   const envContext = `\n\n# Environment\n${envDetails}`
-  // Profile-declared extended-reasoning guidance; the synthetic host blocks below stay with the runner.
-  const profileUltra = harnessUltraGuidance(harness, mode)
-  // Mode-adapted ULTRA block: agent encourages full cycle (plan → decompose → delegate in
-  // parallel → integrate → verify); plan/ask only parallel `explore` investigation (read-only).
-  const ultraBlock = !ultra
-    ? ''
-    : mode === 'design'
-      ? `\n\n# ULTRA MODE\n${renderDesignUltraGuidance(mode)}${profileUltra ? `\n\n${profileUltra}` : ''}`
-      : profileUltra
-        ? `\n\n# ULTRA MODE\n${profileUltra}`
-        : capabilityMode === 'agent'
-          ? '\n\n# ULTRA MODE\nThe user opted into maximum effort (and cost) for maximum quality on this conversation. ' +
-            'Work accordingly: plan before executing (todo_write) and investigate deeply before concluding. For any ' +
-            'non-trivial task, actively look for independent slices and DELEGATE them via the `task` tool — emit ' +
-            'multiple `task` calls in one response so they run in parallel — using `explore` subagents for broad ' +
-            'investigation and worker agents for self-contained implementation slices. Then integrate the results, ' +
-            'VERIFY the work (run tests/build when possible) and finish with a critical review of your own changes ' +
-            'looking for gaps or regressions. Delegation is encouraged, not mandatory: still do trivial work directly.'
-          : '\n\n# ULTRA MODE\nThe user opted into maximum effort (and cost) for maximum quality on this conversation. ' +
-            'Investigate deeply before answering: besides your read tools, you have the `task` tool with the read-only ' +
-            '`explore` subagent — delegate broad or independent investigation lines to it (emit multiple `task` calls ' +
-            'in one response so they run in parallel) and keep your own context for synthesis. Cross-check findings ' +
-            'and be critical of your first conclusion before finishing.'
+  const ultraBlock = byokUltraBlock(harness, mode, Boolean(ultra), agents.length > 0)
+  const nativeTools = {
+    localShell: allTools[OPENAI_LOCAL_SHELL_TOOL_NAME] != null,
+    applyPatch: allTools[OPENAI_APPLY_PATCH_TOOL_NAME] != null,
+  }
   const basePrompt = buildMaestrlyBasePrompt({
     harness,
     scope: projectId === null ? 'standalone' : 'project',
@@ -1397,6 +1425,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     disabledAppToolGroups: appAccess.disabledGroups,
     mode,
     hasNotesTab,
+    nativeTools,
     generatedInterfaces: generatedInterfacesEnabled(),
   })
   const systemEnvContext = harness.prompts.environment.placement === 'system' ? envContext : ''
@@ -1406,13 +1435,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     // Responses protocol and textual prompt are separate axes. Pinned Codex has templates per
     // slug; only exact gpt-5.6-sol binding receives its port. Others retain the generic
     // Maestrly prompt, with stable prefix/volatile environment and the entire new Responses harness.
-    const nativeToolsPrompt = openAINativeToolsPromptOverlay(
-      {
-        localShell: allTools[OPENAI_LOCAL_SHELL_TOOL_NAME] != null,
-        applyPatch: allTools[OPENAI_APPLY_PATCH_TOOL_NAME] != null,
-      },
-      mode === 'maestro' ? 'agent' : mode
-    )
+    const nativeToolsPrompt = openAINativeToolsPromptOverlay(nativeTools, mode === 'maestro' ? 'agent' : mode)
     let promptStablePrefix =
       basePrompt +
       (nativeToolsPrompt ? `\n\n${nativeToolsPrompt}` : '') +
@@ -1443,10 +1466,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
           harness.reasoning.nativeUltra && reasoningEffort === 'ultra'
             ? null
             : ultraBlock.replace(/^\s*# ULTRA MODE\s*/i, ''),
-        nativeTools: {
-          localShell: allTools[OPENAI_LOCAL_SHELL_TOOL_NAME] != null,
-          applyPatch: allTools[OPENAI_APPLY_PATCH_TOOL_NAME] != null,
-        },
+        nativeTools,
       })
       system = prompt.instructions
       promptStablePrefix = prompt.stablePrefix
@@ -1491,6 +1511,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     // Unattended runs (isolated rounds, executors, routines) come back within minutes or never: five minutes is cheaper.
     longCacheTtl:
       isAnthropicProvider(selection.providerId) && !args.ephemeralSession && !autonomousPolicy(conversationId),
+    geminiReplay,
     ...(replayPolicy ? { reasoningReplay: replayPolicy, replayStats: persistedReplayStats } : {}),
   }
 
@@ -1888,7 +1909,9 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
                 toolName: p.toolName,
                 input: p.input,
               },
-              true
+              true,
+              undefined,
+              geminiReplay && p.providerMetadata?.[geminiReplay.providerId]?.thoughtSignature
             )
             apply(
               {

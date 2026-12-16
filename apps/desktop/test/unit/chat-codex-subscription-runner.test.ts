@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setImmediate as waitImmediate } from 'node:timers/promises'
 import { tool, type ToolSet } from 'ai'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { z } from 'zod'
 
 import {
@@ -42,6 +42,8 @@ import {
   type CodexActiveTurnControlPort,
   type RunCodexSubscriptionChatArgs,
 } from '../../src/main/chat/codex-subscription/runner'
+import * as harnessCatalog from '../../src/main/chat/harness/catalog'
+import { legacyAstraRegistry } from '../helpers/legacy-astra'
 import { pdfFallbackText } from '../../src/main/chat/pdf-attachments'
 import { storedPdfPart } from '../helpers/pdf-parts'
 import { saveGeneratedImage } from '../../src/main/chat/generated-images'
@@ -623,6 +625,17 @@ function persistUser(conversationId: string, id: string, text: string, createdAt
   return message
 }
 
+function ultraGuidance(turn: unknown): string {
+  expect(turn).toMatchObject({
+    collaborationMode: { settings: { developer_instructions: null } },
+    additionalContext: { maestrly_ultra: { kind: 'application', value: expect.any(String) } },
+  })
+  const { value } = (turn as { additionalContext: { maestrly_ultra: { value: string } } }).additionalContext.maestrly_ultra
+  // Codex 0.155.1 and 0.163.0 silently truncate each entry after 4,000 UTF-8 bytes.
+  expect(Buffer.byteLength(value)).toBeLessThanOrEqual(4_000)
+  return value
+}
+
 function runArgs(
   conversationId: string,
   projectId: string | null,
@@ -1064,12 +1077,14 @@ describe('Codex subscription runner', () => {
           .filter((name) => name.startsWith('memory_'))
         expect(memoryNames.sort()).toEqual(['memory_list', 'memory_read', 'memory_search'])
         expect(request.developerInstructions).toContain('# Personal chat memory')
+        expect(request.developerInstructions).toContain('memory_read')
+        expect(request.developerInstructions).not.toContain('memory_upsert')
         expect(request.developerInstructions.endsWith(memoryCore)).toBe(true)
         const base = memoryCore
           ? request.developerInstructions.slice(0, -memoryCore.length)
           : request.developerInstructions
         expect(createHash('sha256').update(base.replaceAll(cwd, '<cwd>')).digest('hex')).toBe(
-          '429005f4f9cd3076ef472809cd859eda10686da0828eb2dfb95bffb0086df7bb'
+          '4b62323e935927da4cf88866856030daa061f3406b046d982ef4138c50f7d916'
         )
         expect(request.baseInstructions).toBeUndefined()
         expect(request.personality).toBe('friendly')
@@ -2254,7 +2269,7 @@ describe('Codex subscription runner', () => {
     }
   )
 
-  it('compacts portably at the threshold, replaces the root and continues in the same bubble with cumulative usage', async () => {
+  it.each(['gpt-5.6-sol', 'gpt-6-astra'])('compacts %s portably and continues with cumulative usage', async (modelId) => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_portable', 'Run a long task', 1)
@@ -2326,6 +2341,8 @@ describe('Codex subscription runner', () => {
       }
     })
     const args = runArgs(conversation.id, workspace.id, conversation.cwd, client, (event) => emitted.push(event))
+    args.selection = { ...args.selection, modelId }
+    if (modelId === 'gpt-6-astra') args.runtimeModel = astraRuntimeModel()
     args.contextWindow = 1_000
     args.compactHistory = compactHistory
     args.onThreadReady = vi.fn(() => true)
@@ -2333,6 +2350,7 @@ describe('Codex subscription runner', () => {
     await expect(runCodexSubscriptionChat(args)).resolves.toEqual({ planSubmitted: false, threadId: 'thread_2' })
 
     expect(compactHistory).toHaveBeenCalledOnce()
+    expect(client.requestCalls.some((call) => call.method === 'thread/compact/start')).toBe(false)
     expect(client.interruptTurnCalls).toEqual([{ threadId: 'thread_1', turnId: 'turn_portable_1' }])
     expect(client.startThreadCalls).toHaveLength(2)
     expect(client.deleteThreadCalls).toEqual([{ threadId: 'thread_1' }])
@@ -2477,12 +2495,13 @@ describe('Codex subscription runner', () => {
         mode: 'default',
         settings: {
           reasoning_effort: 'max',
-          developer_instructions: expect.stringMatching(
-            /Maestrly Ultra mode is active[\s\S]*actively look for independent slices[\s\S]*multiple independent `task` calls in the same response[\s\S]*run in parallel[\s\S]*Delegation is encouraged, not mandatory/
-          ),
+          developer_instructions: null,
         },
       },
     })
+    expect(ultraGuidance(client.startTurnCalls[0])).toMatch(
+      /Maestrly Ultra mode is active[\s\S]*actively look for independent slices[\s\S]*multiple independent `task` calls in the same response[\s\S]*run in parallel[\s\S]*Delegation is encouraged, not mandatory/
+    )
 
     const invalid = runArgs(conversation.id, workspace.id, conversation.cwd, new FakeCodexClient())
     invalid.reasoningEffort = MAESTRLY_ULTRA_EFFORT
@@ -2597,10 +2616,8 @@ describe('Codex subscription runner', () => {
     await runCodexSubscriptionChat(args)
 
     expect((await hostMcpTools(client.startThreadCalls[0])).map((spec) => spec.name)).toEqual(['read_media', 'task'])
-    const turn = client.startTurnCalls[0] as {
-      collaborationMode: { settings: { developer_instructions: string } }
-    }
-    const instructions = turn.collaborationMode.settings.developer_instructions
+    const instructions = ultraGuidance(client.startTurnCalls[0])
+    expect(client.startTurnCalls[0]).toMatchObject({ collaborationMode: { mode: mode === 'plan' ? 'plan' : 'default' } })
     expect(instructions).toContain(investigationKind)
     expect(instructions).toContain('multiple independent `task` calls in the same response')
     expect(instructions).toContain('run in parallel')
@@ -2618,11 +2635,9 @@ describe('Codex subscription runner', () => {
       mode: 'ask',
       maestrlyUltra: true,
     })
-    const turn = client.startTurnCalls[0] as {
-      collaborationMode: { settings: { developer_instructions: string } }
-    }
-    expect(turn.collaborationMode.settings.developer_instructions).toContain('Ultra')
-    expect(turn.collaborationMode.settings.developer_instructions).not.toContain('`task`')
+    const instructions = ultraGuidance(client.startTurnCalls[0])
+    expect(instructions).toContain('Ultra')
+    expect(instructions).not.toContain('`task`')
   })
 
   it('Ask exposes only readers, disables native tools and rejects approvals without consulting the broker', async () => {
@@ -2866,13 +2881,10 @@ describe('Codex subscription runner', () => {
         writableRoots: [conversation.cwd],
         networkAccess: false,
       },
-      collaborationMode: {
-        mode: 'default',
-        settings: {
-          developer_instructions: expect.stringContaining('## Design + Ultra guidance'),
-        },
-      },
+      collaborationMode: { mode: 'default' },
     })
+    expect(ultraGuidance(client.startTurnCalls[1])).toContain('## Design + Ultra guidance')
+    expect((client.startTurnCalls[2] as { additionalContext: unknown }).additionalContext).toEqual({})
     expect(client.startTurnCalls[2]).toMatchObject({
       collaborationMode: { mode: 'default', settings: { developer_instructions: null } },
     })
@@ -4217,6 +4229,9 @@ describe('Codex subscription runner', () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     const client = new FakeCodexClient()
+    client.initializeResult = {
+      capabilities: { turnSteer: true, turnSettingsUpdate: true, requestUserInputAsync: true },
+    }
     persistUser(conversation.id, 'user_model_1', 'first', 1)
     client.queueTurn({
       turnId: 'turn_model_1',
@@ -4282,6 +4297,16 @@ describe('Codex subscription runner', () => {
       modelId: 'gpt-5.6-luna',
       lastMessageId: secondAssistant.id,
     })
+
+    persistUser(conversation.id, 'user_model_3', 'return to Sol', 5)
+    client.queueTurn({
+      turnId: 'turn_model_3',
+      notifications: [completedNotification('thread_1', 'turn_model_3')],
+    })
+    await runCodexSubscriptionChat(runArgs(conversation.id, workspace.id, conversation.cwd, client))
+    expect(client.resumeThreadCalls[1]).toMatchObject({ threadId: 'thread_1', model: 'gpt-5.6-sol' })
+    expect(client.startThreadCalls).toHaveLength(1)
+    expect(client.deleteThreadCalls).toEqual([])
   })
 
   it('registers the route before resumeThread to handle approval replay during resume', async () => {
@@ -7890,7 +7915,10 @@ describe('Codex subscription runner', () => {
       })
 
       const emitted: ChatStreamEvent[] = []
-      const resolveNextTarget = vi.fn(async () => failoverTarget(clientB, FALLBACK, 'acc_b'))
+      const resolveNextTarget = vi.fn(async () => ({
+        ...failoverTarget(clientB, FALLBACK, 'acc_b'),
+        runtimeModelId: 'gpt-6-astra',
+      }))
       const onFailoverTransition = vi.fn()
       const onEffectiveTargetChanged = vi.fn()
       const args = runArgs(conversation.id, workspace.id, conversation.cwd, clientA, (e) => emitted.push(e))
@@ -7914,6 +7942,10 @@ describe('Codex subscription runner', () => {
       expect(emitted.filter((e) => e.kind === 'error')).toEqual([])
       expect(clientA.startThreadCalls).toHaveLength(1)
       expect(clientB.startThreadCalls).toHaveLength(1)
+      expect(clientB.startTurnCalls[0]).toMatchObject({
+        model: 'gpt-6-astra',
+        collaborationMode: { settings: { model: 'gpt-6-astra' } },
+      })
       expect(getCodexThreadBinding(conversation.id)?.accountId).toBe('acc_b')
       expect(assistantMessages(conversation.id)).toHaveLength(1)
     })
@@ -8006,6 +8038,11 @@ describe('Codex subscription runner', () => {
         }
       })
       await runCodexSubscriptionChat(args)
+      for (const client of [clientA, clientB]) {
+        const { config } = client.startThreadCalls[0] as { config: Record<string, unknown> }
+        expect(config).toMatchObject(ROOT_THREAD_NATIVE_AUTO_COMPACTION_CONFIG)
+        expect(config).not.toHaveProperty(['features.context_management.experimental_mode'])
+      }
       expect(args.resolveNextTarget).toHaveBeenCalledOnce()
       expect(
         emitted.filter((event) => event.kind === 'compaction-progress').map((event) => event.progress.status)
@@ -10092,8 +10129,8 @@ describe('Codex subscription runner', () => {
     expect(getCodexThreadBinding(conversation.id)?.harnessProfile).toBe('openai-gpt-6-astra-v1')
     const astraThread = client.startThreadCalls[1] as Record<string, any>
     expect(astraThread.personality).toBeUndefined()
-    expect(astraThread.config.model_auto_compact_token_limit).toBeUndefined()
-    expect(astraThread.config['features.context_management.experimental_mode']).toBe(true)
+    expect(astraThread.config).toMatchObject(ROOT_THREAD_NATIVE_AUTO_COMPACTION_CONFIG)
+    expect(astraThread.config).not.toHaveProperty(['features.context_management.experimental_mode'])
     expect(astraThread.developerInstructions).toContain('Native multi-agent tools are disabled')
     expect((client.startTurnCalls[1] as Record<string, unknown>).personality).toBeUndefined()
     expect(client.startTurnCalls[1]).toMatchObject({ effort: 'ultra' })
@@ -10453,7 +10490,14 @@ describe('Codex subscription runner', () => {
     }
   )
 
-  it('compacts Astra natively in the same thread and bypasses the portable fallback on success', async () => {
+  // Keep exercising the runner's native paths without making any shipped profile opt into them.
+  function useLegacyContextPolicy() {
+    const spy = vi.spyOn(harnessCatalog, 'harnessRegistry').mockReturnValue(legacyAstraRegistry())
+    onTestFinished(() => spy.mockRestore())
+  }
+
+  it('compacts natively in the same thread under the legacy policy and bypasses the portable fallback on success', async () => {
+    useLegacyContextPolicy()
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_astra_compaction', 'long astra task', 1)
@@ -10569,8 +10613,9 @@ describe('Codex subscription runner', () => {
   })
 
   it.each(['failed', 'cancelled'] as const)(
-    'reports native compaction %s without inventing a reduced context',
+    'reports legacy native compaction %s without inventing a reduced context',
     async (status) => {
+      useLegacyContextPolicy()
       const workspace = makeWorkspace()
       const conversation = makeConversation(workspace.id, {})
       persistUser(conversation.id, 'user_native_failure', 'Long Astra task', 1)
@@ -10634,7 +10679,8 @@ describe('Codex subscription runner', () => {
     }
   )
 
-  it('retries one fresh Astra thread with experimental context disabled when the account is ineligible', async () => {
+  it('retries a legacy thread with experimental context disabled when the account is ineligible', async () => {
+    useLegacyContextPolicy()
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_astra_context_fallback', 'run with astra', 1)

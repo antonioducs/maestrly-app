@@ -120,7 +120,12 @@ import { createClaudeTaskRuntime, type ClaudeManagedTaskRunner } from './task-ru
 import { withTaskComplexity } from '../subagent-route'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
 import { buildSubagentSupervisionTools } from '../maestro-supervision-tools'
-import { buildClaudeToolBridge, CLAUDE_DISALLOWED_NATIVE_TOOLS, type ClaudeToolBridge } from './tools'
+import {
+  buildClaudeToolBridge,
+  CLAUDE_DISALLOWED_NATIVE_TOOLS,
+  CLAUDE_TOOL_SEARCH_TOOL,
+  type ClaudeToolBridge,
+} from './tools'
 import { conversationShellEnv } from '../conversation-env'
 import { normalizeClaudeUsage, type NormalizedClaudeUsage } from './usage'
 import { claudeServedModelMismatch } from './served-model'
@@ -128,6 +133,7 @@ import { renderDesignUltraGuidance } from '../design-mode-prompt'
 import { harnessFor } from '../harness/execution'
 import { captureHarnessFlags } from '../harness/flags'
 import {
+  type MaestrlyBasePromptInput,
   buildMaestrlyBasePrompt,
   harnessEnvironmentContext,
   harnessUltraGuidance,
@@ -503,6 +509,51 @@ function resultError(result: SDKResultMessage | null, modelId?: string): string 
   )
 }
 
+export function buildClaudeSystemPrompt(
+  input: MaestrlyBasePromptInput & {
+    conversationId: string
+    agents: readonly ChatAgent[]
+    skills: readonly ChatSkill[]
+    projectContext: string
+    env: string
+    maestrlyUltra: boolean
+    maestro?: MaestroTurnSnapshotV1
+    autonomous: boolean
+    nativeToolsAvailable: readonly string[]
+  }
+): string {
+  const { harness, skills, agents, projectContext, env } = input
+  const capabilityMode = capabilityBehaviorFor(input.mode)
+  const profileUltra = harnessUltraGuidance(harness, input.mode)
+  const ultra = input.maestrlyUltra
+    ? input.mode === 'design'
+      ? [renderDesignUltraGuidance(input.mode), profileUltra ?? ''].filter(Boolean).join('\n\n')
+      : profileUltra
+        ? profileUltra
+        : capabilityMode === 'agent'
+          ? hostAgentUltraGuidance(agents.length > 0)
+          : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, and cross-check the conclusion.'
+    : ''
+  return [
+    buildMaestrlyBasePrompt(input),
+    '# Active runtime\nOfficial Anthropic Claude Agent SDK. Use only supplied Maestrly MCP tools. Native Claude Code extensions are disabled. <system-reminder> and hook additionalContext come from the application, not the user.',
+    input.nativeToolsAvailable.includes(CLAUDE_TOOL_SEARCH_TOOL)
+      ? `Load deferred tools with ${CLAUDE_TOOL_SEARCH_TOOL}.`
+      : '',
+    projectContext,
+    skills.length ? `# ${input.scope === 'standalone' ? 'Available' : 'Project'} skills\n${skillsCatalog(skills)}` : '',
+    agents.length
+      ? `# Maestrly subagents\nDelegate via \`task\`.\n${agentsCatalog(agents, input.conversationId, capabilityMode !== 'agent')}`
+      : '',
+    input.mode === 'maestro' && input.maestro ? renderMaestroSwarmSection(input.maestro) : '',
+    ultra ? `# Ultra mode\n${ultra}` : '',
+    harness.prompts.environment.transient ? '' : `# Environment\n${env}`,
+    input.autonomous ? AUTONOMOUS_INSTRUCTIONS : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 async function prepareRuntime(
   args: InspectClaudeSessionCompatibilityArgs,
   assistantId: string,
@@ -744,41 +795,25 @@ async function prepareRuntime(
         resolvedModelId: args.frozenResolvedModelId ?? args.resolvedModelId,
         flags: captureHarnessFlags(),
       })
-    const profileUltra = harnessUltraGuidance(harness, args.mode)
-    const ultra = args.maestrlyUltra
-      ? args.mode === 'design'
-        ? [renderDesignUltraGuidance(args.mode), profileUltra ?? ''].filter(Boolean).join('\n\n')
-        : profileUltra
-          ? profileUltra
-          : capabilityMode === 'agent'
-            ? hostAgentUltraGuidance(agents.length > 0)
-            : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, and cross-check the conclusion.'
-      : ''
-    const systemPrompt = [
-      buildMaestrlyBasePrompt({
-        scope: args.projectId === null ? 'standalone' : 'project',
-        harness,
-        cwd: args.cwd,
-        conversationId: args.conversationId,
-        appToolsEnabled,
-        disabledAppToolGroups: appAccess.disabledGroups,
-        mode: args.mode,
-        hasNotesTab: Boolean(getConversation(args.conversationId)),
-        generatedInterfaces: generatedInterfacesEnabled(),
-      }),
-      '# Active runtime\nYou are running through the official Anthropic Claude Agent SDK. Use only the supplied Maestrly MCP tools. Native Claude Code extensions are disabled. <system-reminder> blocks and hook additionalContext come from the host application, not the user.',
+    const systemPrompt = buildClaudeSystemPrompt({
+      harness,
+      scope: args.projectId === null ? 'standalone' : 'project',
+      cwd: args.cwd,
+      conversationId: args.conversationId,
+      appToolsEnabled,
+      disabledAppToolGroups: appAccess.disabledGroups,
+      mode: args.mode,
+      hasNotesTab: Boolean(getConversation(args.conversationId)),
+      generatedInterfaces: generatedInterfacesEnabled(),
+      agents,
+      skills,
       projectContext,
-      skills.length ? `# ${args.projectId === null ? 'Available' : 'Project'} skills\n${skillsCatalog(skills)}` : '',
-      agents.length
-        ? `# Maestrly subagents\n${agentsCatalog(agents, args.conversationId, capabilityMode !== 'agent')}`
-        : '',
-      args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : '',
-      ultra ? `# Ultra mode\n${ultra}` : '',
-      harness.prompts.environment.transient ? '' : `# Environment\n${env}`,
-      autonomousPolicy(args.conversationId) ? AUTONOMOUS_INSTRUCTIONS : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n')
+      env,
+      maestrlyUltra: Boolean(args.maestrlyUltra),
+      ...(args.maestro ? { maestro: args.maestro } : {}),
+      autonomous: Boolean(autonomousPolicy(args.conversationId)),
+      nativeToolsAvailable: bridge.nativeTools,
+    })
     const postToolUseHook = createHarnessPostToolUseHooks(harness)
     return {
       tools: hostTools,

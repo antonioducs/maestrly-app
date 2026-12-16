@@ -129,7 +129,8 @@ describe('OpenAI Codex prompt port', () => {
     expect(ask).toContain('restricted catalog')
     for (const prompt of [withNotes, withoutNotes, disabled, ask]) {
       expect(prompt).toContain('# Durable project memory')
-      expect(prompt).toContain('Relevant memories are also recalled automatically')
+      expect(prompt.includes('memory_read')).toBe(prompt !== disabled)
+      expect(prompt.includes('memory_upsert')).toBe(prompt === withNotes || prompt === withoutNotes)
     }
   })
 
@@ -152,10 +153,10 @@ describe('OpenAI Codex prompt port', () => {
   it('provides the same native-tool correction for the generic Responses prompt', () => {
     const both = openAINativeToolsPromptOverlay({ localShell: true, applyPatch: true }, 'agent')
     expect(both).toContain('`local_shell`')
-    expect(both).toContain('legacy `bash` tool is not exposed')
+    expect(both).not.toContain('`bash`')
     expect(both).toContain('`apply_patch`')
-    expect(both).toContain('legacy `edit` and `write` tools are not exposed')
-    expect(both).toContain('supersedes any earlier guidance')
+    expect(both).not.toMatch(/`(edit|write)`/)
+    expect(both).toContain('supersede generic tool guidance')
 
     const patchOnly = openAINativeToolsPromptOverlay({ localShell: false, applyPatch: true }, 'agent')
     expect(patchOnly).not.toContain('`local_shell`')

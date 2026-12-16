@@ -59,7 +59,7 @@ describe('Maestro orchestrator capability boundary', () => {
       const maestro = SYSTEM_PROMPT('/repo', true, 'maestro', true, modelId)
       const agent = SYSTEM_PROMPT('/repo', true, 'agent', true, modelId)
       expect(maestro, modelId).toBe(agent)
-      expect(maestro, modelId).toContain('`edit`/`write` to change them')
+      expect(maestro, modelId).toContain('`edit`/`write` for changes')
       expect(maestro, modelId).not.toContain('parent is structurally read-only')
       expect(maestro, modelId).not.toContain('Workers change code and run checks')
     }

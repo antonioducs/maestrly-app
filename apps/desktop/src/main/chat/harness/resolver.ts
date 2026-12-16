@@ -231,13 +231,7 @@ export function resolveHarness(input: ResolveHarnessInput, registry: HarnessRegi
 
   const effectiveProfile = usesSpecific ? selected.profile : fallback
   const modelBaseline = applyCapabilityClaims(NO_HARNESS_CAPABILITIES, overrides.capabilities)
-  // A known but disabled or unsupported Codex profile keeps its old runtime-only claims.
-  // This is a per-model restriction, not a different session contract (e.g. Sol and Luna).
-  const defaultCodex = input.providerKind === 'codex-subscription' && effectiveProfile === fallback
-  const runtimeClaims = applyCapabilityClaims(
-    defaultCodex && selected.profile !== fallback ? NO_HARNESS_CAPABILITIES : modelBaseline,
-    input.runtimeCapabilities
-  )
+  const runtimeClaims = applyCapabilityClaims(modelBaseline, input.runtimeCapabilities)
   // Runtime facts may restrict a profile's claims, never grant undeclared capabilities.
   const modelCapabilities = intersectCapabilities(modelBaseline, runtimeClaims)
   const adapterCapabilities: HarnessCapabilities = applyCapabilityClaims(

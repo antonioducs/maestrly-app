@@ -9,6 +9,7 @@ import {
   CodexAppServerProtocolError,
   type CodexAppServerConnectOptions,
   type CodexRequestOptions,
+  type CodexTurnControlCacheEntry,
 } from './client'
 import {
   codexLongContextWindowOverride,
@@ -460,6 +461,7 @@ function loginSnapshot(record: LoginRecord): CodexSubscriptionLoginAttempt {
 
 export class CodexSubscriptionManager {
   private readonly dependencies: CodexSubscriptionManagerDependencies
+  private readonly turnControls = new Map<string, CodexTurnControlCacheEntry>()
   private readonly loginRecords = new Map<string, LoginRecord>()
   private readonly accountUpdatedListeners = new Set<() => void>()
   private readonly rateLimitsUpdatedListeners = new Set<(limits: CodexAccountRateLimits) => void>()
@@ -1060,6 +1062,10 @@ export class CodexSubscriptionManager {
     overridePath: string | null,
     signal: AbortSignal
   ): Promise<CodexAppServerClient> {
+    // A development PATH executable without a manifest may change in place between connections.
+    const key = runtime.version && JSON.stringify([runtime.version, runtime.executablePath])
+    const cache = key ? (this.turnControls.get(key) ?? {}) : {}
+    if (key) this.turnControls.set(key, cache)
     const connect = (catalogArgs: readonly string[]): Promise<CodexAppServerClient> =>
       this.dependencies.connectClient({
         binaryPath: runtime.executablePath,
@@ -1071,7 +1077,7 @@ export class CodexSubscriptionManager {
         },
         capabilities: { experimentalApi: true },
         // Only the long-lived connection serves chat.
-        turnControlProbe: { cwd: codexHome, version: runtime.version },
+        turnControlProbe: { cwd: codexHome, version: runtime.version, cache },
         // The host MCP bearer token stays in the process environment; thread config only names the variable.
         env: { CODEX_HOME: codexHome, ...codexHostMcpProcessEnv() },
         unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,

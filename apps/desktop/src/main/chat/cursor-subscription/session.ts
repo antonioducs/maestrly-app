@@ -158,14 +158,16 @@ export async function buildCursorHarnessContext(
     basePrompt,
     'You are running inside Maestrly through the official Cursor Agent SDK runtime.',
     `Maestrly mode: ${args.mode}.`,
-    'Use ONLY the custom tools offered to you; do not attempt tools you were not given.',
-    ...(allowPlanReview ? ['The `review_plan` tool ends this turn. Approval starts implementation in a new turn.'] : []),
+    'Use only the supplied custom tools.',
+    ...(allowPlanReview
+      ? ['The `review_plan` tool ends this turn. Approval starts implementation in a new turn.']
+      : []),
     'The `ask_question` tool asks the user a question and waits for the answer.',
     // The Maestrly base layout already carries the contract and the memory guidance.
     ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
     ...(ultra ? [harnessUltraGuidance(harness, args.mode) ?? ultra] : []),
     ...(notes ? ['The conversation has a Notes tab; use it when the user asks about notes.'] : []),
-    "You are an assistant on the user's machine. The Maestrly tool layer enforces permissions; never claim you executed something you did not.",
+    "You are an assistant on the user's machine. Maestrly enforces permissions.",
   ].join('\n')
   return {
     envelope: {

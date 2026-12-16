@@ -266,18 +266,64 @@ describe('validateCodexRuntime', () => {
   })
 
   it.each([
-    ['turn/steer', { steerError: 'Missing method', steerCode: -32601 }, /turn\/steer/],
-    ['turn/steer', { steerError: 'Invalid request: missing field `expectedTurnId`' }, /turn\/steer/],
-    ['turn/steer', { steerError: 'Invalid request: unknown variant `turn/steer`' }, /turn\/steer/],
-    ['turn/steer', { steerError: 'Invalid request: invalid type: integer' }, /turn\/steer/],
-    ['turn/steer', { steerError: 'turn/steer requires experimentalApi capability' }, /turn\/steer/],
-    [
-      'turn/settings/update',
-      { settings: new CodexAppServerRpcError('turn settings updates require the step_model_switching feature', -32600, 'turn/settings/update', 1) },
-      /turn\/settings\/update/,
-    ],
-    ['turn/settings/update', { settings: { applied: true } }, /turn\/settings\/update/],
-    ['turn/steer', { steerError: 'Invalid request: unknown field' }, /turn\/steer/],
+    { steerError: 'Missing method', steerCode: -32601 },
+    { steerError: 'Invalid request: missing field `expectedTurnId`' },
+    { steerError: 'Invalid request: unknown variant `turn/steer`' },
+    { steerError: 'Invalid request: invalid type: integer' },
+    { steerError: 'turn/steer requires experimentalApi capability' },
+    { settings: new CodexAppServerRpcError('turn settings updates require the step_model_switching feature', -32600, 'turn/settings/update', 1) },
+    { settings: { applied: true } },
+    { steerError: 'Invalid request: unknown field' },
+  ])('accepts a runtime without optional controls (%j)', async (responses) => {
+    await writeManifest()
+    const client = fakeClient(responses)
+    await expect(
+      validateCodexRuntime(installation, definition(), new AbortController().signal, {
+        target: TARGET,
+        execFile: execFixture(),
+        connect: async () => client,
+        tempRoot,
+      })
+    ).resolves.toBeUndefined()
+    expect(client.close).toHaveBeenCalled()
+    expect(await readdir(tempRoot)).toEqual([])
+  })
+
+  it.each([true, false])('retains dynamic tool validation without the optional config (supported: %s)', async (supported) => {
+    await writeManifest()
+    const client = fakeClient()
+    client.startThread.mockRejectedValueOnce(
+      new CodexAppServerRpcError('unknown field `step_model_switching`', -32600, 'thread/start', 1)
+    )
+    if (!supported) {
+      client.startThread.mockRejectedValueOnce(
+        new CodexAppServerRpcError('unknown field `dynamicTools`', -32600, 'thread/start', 2)
+      )
+    }
+    const validation = validateCodexRuntime(installation, definition(), new AbortController().signal, {
+      target: TARGET,
+      execFile: execFixture(),
+      connect: async () => client,
+      tempRoot,
+    })
+    if (supported) {
+      await expect(validation).resolves.toBeUndefined()
+      expect(client.steerTurn).toHaveBeenCalledOnce()
+    } else {
+      await expect(validation).rejects.toThrow(/dynamicTools/)
+      expect(client.steerTurn).not.toHaveBeenCalled()
+    }
+    expect(client.startThread.mock.calls[1][0]).toMatchObject({
+      ephemeral: true,
+      sandbox: 'read-only',
+      environments: [],
+      dynamicTools: [{ type: 'namespace', tools: [{ deferLoading: true }] }],
+    })
+    expect(client.updateTurnSettings).not.toHaveBeenCalled()
+    expect(client.close).toHaveBeenCalled()
+  })
+
+  it.each([
     ['model/list', { models: { data: 'invalid' } }, /model\/list/],
     ['thread/start', { thread: { thread: {} } }, /thread id/],
   ])('rejects incompatible %s responses and closes the app-server', async (_name, responses, pattern) => {

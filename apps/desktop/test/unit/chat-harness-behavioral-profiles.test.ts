@@ -21,7 +21,7 @@ const profiles = [
   { folder: 'gpt-6.3-astra', aliases: ['gpt-6.2-astra', 'gpt-6.2-sol'], kinds: astra },
 ]
 
-// Disabling a known profile on Codex has legacy semantics. Resolve the same inputs against a default-only catalog.
+// Compare with the same model on a default-only catalog, even for profiles without a feature flag.
 const baseline = createHarnessRegistry(
   Object.fromEntries(Object.entries(harnessCatalogSources()).filter(([path]) => path.startsWith('profiles/default/')))
 )
@@ -32,6 +32,17 @@ const facts = {
   eligibleChatGptSession: true,
   ephemeral: false,
 }
+
+it('keeps context management in Maestrly across every catalog binding', () => {
+  for (const profile of createHarnessRegistry(harnessCatalogSources()).list()) {
+    for (const { overrides } of profile.definition.bindings) {
+      expect(overrides.capabilities?.compaction, profile.folderId).not.toBe(true)
+      expect(overrides.capabilities?.experimentalContext, profile.folderId).not.toBe(true)
+      expect(overrides.runtime?.nativeCompactionFirst, profile.folderId).not.toBe(true)
+      expect(overrides.runtime?.experimentalContext, profile.folderId).not.toBe(true)
+    }
+  }
+})
 
 describe.each(profiles)('$folder behavioral contract', ({ folder, aliases, kinds }) => {
   it.each(kinds)('preserves the runtime catalog, capabilities and host policies on %s', (kind) => {

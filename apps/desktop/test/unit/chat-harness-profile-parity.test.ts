@@ -104,11 +104,12 @@ describe('harness parity: transport resolution', () => {
     })
     const denied = resolveChatHarness('codex-subscription', 'gpt-6-astra', undefined, {
       adapterCapabilities: adapter,
-      runtimeCapabilities: { experimentalContext: false },
+      runtimeCapabilities: { parallelTools: false },
     })
     expect(absent.capabilities.serializableReasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
     expect(empty.capabilities.serializableReasoningEfforts).toEqual([])
-    expect(denied.harness.capabilities.experimentalContext).toBe(false)
+    expect(absent.harness.capabilities.parallelTools).toBe(true)
+    expect(denied.harness.capabilities.parallelTools).toBe(false)
   })
 
   it('never lets a permissive profile override an adapter that cannot execute a capability', () => {
@@ -278,6 +279,8 @@ describe('harness parity: Codex runtime policy', () => {
         entry.name
       ).toBe(expected.developer)
       expect(execution.modelHarnessProfileId, entry.name).toBe(expected.profile.modelHarnessProfileId)
+      expect(execution.harness.modelCapabilities, entry.name).toEqual(expected.profile.modelCapabilities)
+      expect(execution.harness.adapterCapabilities, entry.name).toEqual(expected.profile.adapterCapabilities)
       expect(execution.harness.capabilities, entry.name).toEqual(
         Object.fromEntries(Object.entries(expected.profile.capabilities).filter(([key]) => key !== 'validReasoningEfforts'))
       )
