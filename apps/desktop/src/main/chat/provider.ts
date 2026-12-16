@@ -35,6 +35,7 @@ import { withOpenAIResponsesReplay } from './openai/replay-middleware'
 import { getGrokSubscriptionManager } from './grok-subscription/manager'
 import { GrokNotAuthenticatedError } from './grok-subscription/manager'
 import { chatDiag } from './diag-log'
+import { isGeminiEndpoint, withGeminiSignatures } from './tool-robustness/gemini-signatures'
 import { wrapToolRobustnessModel } from './tool-robustness/model-middleware'
 
 /** BYOK configuration error (missing key or unknown provider), presented as a readable UI message. */
@@ -150,7 +151,7 @@ function getProviderInstance(providerId: string): ModelResolver {
       name: descriptor.id,
       baseURL: descriptor.baseURL,
       apiKey: credential.apiKey,
-      fetch: credential.fetch,
+      fetch: isGeminiEndpoint(descriptor.baseURL) ? withGeminiSignatures(credential.fetch) : credential.fetch,
       includeUsage: true,
     })
     resolve = (modelId) =>
