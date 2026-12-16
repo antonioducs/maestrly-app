@@ -6,7 +6,7 @@ import type { ResolveChatHarnessOptions } from '../execution'
 import type { ResolvedHarness } from '../types'
 
 /**
- * The Antigravity ACP server keeps its own agent prompt; Maestrly's instructions travel in the first user prompt.
+ * The Antigravity ACP server keeps its native system prompt and appends Maestrly's instructions via session metadata.
  * It exposes no native compaction, persisted reasoning, steering, or configuration updates.
  */
 export function antigravityAdapterCapabilities(): HarnessCapabilityClaims {

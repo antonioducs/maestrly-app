@@ -67,7 +67,7 @@ import {
 } from '../subagent-selection-guard'
 import { detectExplicitSubagentsForTurn } from '../subagent-turn-request'
 import { builtinToolNamesForMode, buildTools, isSubagentReadOnly, selectSubagentToolNames } from '../tools'
-import { commandShellEnvironment } from '../tools/command-shell'
+import { environmentLine } from '../tools/command-shell'
 import { enableConversationDispatchTools } from '../tools/conversation-dispatch'
 import { enableConversationLinkTools } from '../tools/conversation-link'
 import { enableAssistantTools } from '../tools/assistant'
@@ -82,7 +82,7 @@ import {
 import { IN_TURN_COMPACT_RATIO } from '../runner'
 import { harnessFor } from '../harness/execution'
 import { captureHarnessFlags } from '../harness/flags'
-import { buildMaestrlyBasePrompt, harnessUltraGuidance } from '../harness/host-contracts'
+import { buildMaestrlyBasePrompt, hostAgentUltraGuidance, harnessUltraGuidance } from '../harness/host-contracts'
 import { buildHarnessPrompt } from '../harness/prompt-builder'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
@@ -693,19 +693,21 @@ async function prepareRuntime(
       capabilityMode === 'plan' || capabilityMode === 'ask'
     )
     const maestroSwarmContext = args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : ''
-    const platform =
-      process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform
     const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)
     const gitLine = git ? ` Git branch: ${git.branch} (${git.dirty ? 'uncommitted changes' : 'clean'}).` : ''
-    const env = `OS: ${platform}. ${commandShellEnvironment()} Today's date: ${new Date().toISOString().slice(0, 10)}. ${args.projectId === null ? 'Private working directory' : 'Project directory'}: ${args.cwd}.${gitLine}`
+    const env = environmentLine({
+      cwd: args.cwd,
+      privateDirectory: args.projectId === null,
+      commandShell: enabledBuiltins.has('bash'),
+    }) + gitLine
     const ultra = args.maestrlyUltra
       ? args.mode === 'design'
         ? [renderDesignUltraGuidance(args.mode), profileUltra ?? ''].filter(Boolean).join('\n\n')
         : profileUltra
           ? profileUltra
           : capabilityMode === 'agent'
-            ? 'Maximum-rigor Maestrly Ultra mode is active. Decompose non-trivial work, delegate independent slices through task when useful, integrate the results, verify the implementation, and critically review it before finishing.'
-            : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, delegate independent exploration when useful, and cross-check the conclusion.'
+            ? hostAgentUltraGuidance(agents.length > 0)
+            : `Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply,${agents.length ? ' delegate independent exploration when useful,' : ''} and cross-check the conclusion.`
       : ''
     const notes = Boolean(getConversation(args.conversationId))
     const runtimeOverlay =

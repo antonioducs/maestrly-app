@@ -1064,7 +1064,7 @@ describe('Codex subscription runner', () => {
           ? request.developerInstructions.slice(0, -memoryCore.length)
           : request.developerInstructions
         expect(createHash('sha256').update(base.replaceAll(cwd, '<cwd>')).digest('hex')).toBe(
-          '37115024b896e45e4ffc158baf48f27b774c29386bc62bafb24a5de7a9156e98'
+          '429005f4f9cd3076ef472809cd859eda10686da0828eb2dfb95bffb0086df7bb'
         )
         expect(request.baseInstructions).toBeUndefined()
         expect(request.personality).toBe('friendly')
@@ -2601,6 +2601,25 @@ describe('Codex subscription runner', () => {
     expect(instructions).toContain('run in parallel')
   })
 
+  it('omits Ultra delegation guidance when the task tool is disabled', async () => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, {})
+    patchConvUiPrefs(conversation.id, { chat: { subagentsEnabled: false } })
+    persistUser(conversation.id, 'user_solo', 'Investigate in depth', 1)
+    const client = new FakeCodexClient()
+    client.queueTurn({ turnId: 'solo', notifications: [completedNotification('thread_1', 'solo')] })
+    await runCodexSubscriptionChat({
+      ...runArgs(conversation.id, workspace.id, conversation.cwd, client),
+      mode: 'ask',
+      maestrlyUltra: true,
+    })
+    const turn = client.startTurnCalls[0] as {
+      collaborationMode: { settings: { developer_instructions: string } }
+    }
+    expect(turn.collaborationMode.settings.developer_instructions).toContain('Ultra')
+    expect(turn.collaborationMode.settings.developer_instructions).not.toContain('`task`')
+  })
+
   it('Ask exposes only readers, disables native tools and rejects approvals without consulting the broker', async () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
@@ -2635,6 +2654,9 @@ describe('Codex subscription runner', () => {
       },
       developerInstructions: expect.stringContaining('read-only Maestrly readers'),
     })
+    expect((client.startThreadCalls[0] as { developerInstructions: string }).developerInstructions).not.toMatch(
+      /`memory_(read|search|upsert)`/
+    )
     expect(toolNames(client.startThreadCalls[0])).toEqual(ASK_TOOL_NAMES)
     expect(client.startTurnCalls[0]).toMatchObject({
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
@@ -3340,7 +3362,7 @@ describe('Codex subscription runner', () => {
     expect(started.developerInstructions).toContain('# Maestro swarm contract')
     expect(started.developerInstructions).toContain('# Maestro Agent Pool')
     expect(started.developerInstructions).toContain('Strategy: balanced')
-    expect(started.developerInstructions).toContain('This turn is Agent mode:')
+    expect(started.developerInstructions).toContain('This turn is Maestro mode with Agent-equivalent capabilities')
     expect(started.developerInstructions).not.toContain('parent is structurally read-only')
     expect(client.startTurnCalls[0]).toMatchObject({ sandboxPolicy: { type: 'dangerFullAccess' } })
     expect(started.config['mcp_servers.maestrly']).toBeDefined()

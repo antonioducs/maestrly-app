@@ -1,7 +1,12 @@
 import { hasPersonalMemoryTools, PERSONAL_MEMORY_TOOLS } from '../mcp'
 import { deferredLoadingToolNames } from '../tool-policy'
 import { isBotMode } from '../../fleet/instance/config'
-import { buildMaestrlyBasePrompt, HOST_ASK_DISPATCH_GUIDANCE, hostGenUiSection } from '../harness/host-contracts'
+import {
+  buildMaestrlyBasePrompt,
+  HOST_ASK_DISPATCH_GUIDANCE,
+  hostGenUiSection,
+  hostProjectMemoryGuidance,
+} from '../harness/host-contracts'
 import type { PermissionScope } from '../../../shared/conversation-scope'
 import { autonomousPolicy, interactiveTool, AUTONOMOUS_INSTRUCTIONS, withAutonomousPolicy } from '../autonomous'
 import { remoteChatPolicy, withRemoteChatPolicy } from '../remote-policy'
@@ -53,7 +58,6 @@ import {
   type CodexToolContentItem,
 } from '../tool-output'
 import { chatDiag } from '../diag-log'
-import { MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
 import {
   clipPersistedToolOutput,
   droppedImageText,
@@ -709,20 +713,32 @@ function subagentCatalog(agents: readonly ChatAgent[], conversationId: string, f
   return (
     '\n\nMaestrly subagents are available through the dynamic `task` tool (agent="<name>", prompt="<the full ' +
     'task, with ALL context it needs — it does NOT see this conversation>"). Each run is isolated and returns ' +
-    'only its result. Use it to (1) offload broad searches or deep investigation that would flood your context ' +
-    'with file dumps, and (2) decompose a LARGE task into self-contained slices delegated to worker agents; ' +
-    'independent `task` calls may run in parallel. Keep yourself as the orchestrator: delegate, then integrate ' +
+    'only its result. Use it for broad searches or deep investigation. ' +
+    (forceReadOnly ? 'Delegation is read-only. ' : 'Delegate self-contained slices of large tasks to worker agents. ') +
+    'Independent `task` calls may run in parallel. Keep yourself as the orchestrator: delegate, then integrate ' +
     'and verify the results. Skip delegation for trivial work.\n' +
     catalog +
     '\n'
   )
 }
 
+function planInstructions(): string {
+  const handoff = isBotMode() ? 'present the plan in chat' : 'submit the plan with `review_plan` and stop'
+  return `Plan mode: investigate read-only, then ${handoff}.`
+}
+
+interface CodexPromptOptions {
+  conversationId?: string
+  maestro?: MaestroTurnSnapshotV1
+  generatedInterfaces?: boolean
+  memoryToolsEnabled?: boolean
+}
+
 export function maestrlyDeveloperInstructions(
   mode: ChatBehavior,
   skills: readonly ChatSkill[],
   agents: readonly ChatAgent[],
-  options: { conversationId?: string; maestro?: MaestroTurnSnapshotV1; generatedInterfaces?: boolean } = {}
+  options: CodexPromptOptions = {}
 ): string {
   const conversationId = options.conversationId ?? ''
   const designPrompt = renderDesignModePrompt(mode)
@@ -735,26 +751,22 @@ export function maestrlyDeveloperInstructions(
     maestrlySkillCatalog(skills) +
     subagentCatalog(agents, conversationId, mode === 'plan' || mode === 'ask') +
     (mode === 'maestro' && options.maestro ? `\n\n${renderMaestroSwarmSection(options.maestro)}` : '') +
-    `\n\n${MEMORY_TOOL_GUIDANCE}` +
+    `\n\n${hostProjectMemoryGuidance(mode, options.memoryToolsEnabled ?? true)}` +
     (designPrompt ? `\n\n${designPrompt}` : '')
-  if (mode === 'plan') {
-    return (
-      common +
-      ' This turn is Plan mode: investigate read-only, produce a concrete implementation plan, submit the final ' +
-      'plan with the `review_plan` dynamic tool, and stop. Do not modify files or execute mutating commands.'
-    )
-  }
+  if (mode === 'plan') return common + ' This turn is ' + planInstructions()
   if (mode === 'ask') {
     return (
       common +
       ' This turn is Ask mode: investigate with the supplied read-only Maestrly readers when useful and answer ' +
-      'from the real project. Do not modify files, run commands, or call mutating app, MCP, or skill tools. You may use ' +
-      'request_user_input only when the answer truly requires a decision from the user. ' +
+      'from the real project. Do not modify files, run commands, or call mutating app, MCP, or skill tools. ' +
       HOST_ASK_DISPATCH_GUIDANCE
     )
   }
   if (mode === 'design') {
     return common + ' This turn is Design mode with Agent-equivalent capabilities under the selected permissions.'
+  }
+  if (mode === 'maestro') {
+    return common + ' This turn is Maestro mode with Agent-equivalent capabilities under the selected permissions.'
   }
   return (
     common + ' This turn is Agent mode: carry the task through to a verified result within the selected permissions.'
@@ -765,23 +777,23 @@ export function maestrlyAstraHostInstructions(
   mode: ChatBehavior,
   skills: readonly ChatSkill[],
   agents: readonly ChatAgent[],
-  options: { conversationId: string; maestro?: MaestroTurnSnapshotV1; generatedInterfaces?: boolean }
+  options: CodexPromptOptions & { conversationId: string }
 ): string {
   const modeBoundary =
     mode === 'plan'
-      ? 'Plan mode is read-only: investigate, submit the final plan with review_plan, and stop.'
+      ? planInstructions()
       : mode === 'ask'
-        ? 'Ask mode is read-only unless the user explicitly changes the task.'
+        ? 'Ask mode is read-only. Do not edit files or run commands.'
         : mode === 'design'
           ? `Design mode has Agent-equivalent capabilities under the selected permissions.\n\n${renderDesignModePrompt(mode)}`
-          : 'Agent mode: carry authorized work through a verified result within the selected permissions.'
+          : `${mode === 'maestro' ? 'Maestro' : 'Agent'} mode: complete and verify authorized work within the selected permissions.`
   return (
     modeBoundary +
     hostGenUiSection(options.generatedInterfaces) +
     maestrlySkillCatalog(skills) +
     subagentCatalog(agents, options.conversationId, mode === 'plan' || mode === 'ask') +
     (mode === 'maestro' && options.maestro ? `\n\n${renderMaestroSwarmSection(options.maestro)}` : '') +
-    `\n\n${MEMORY_TOOL_GUIDANCE}`
+    `\n\n${hostProjectMemoryGuidance(mode, options.memoryToolsEnabled ?? true)}`
   )
 }
 
@@ -791,28 +803,31 @@ export function maestrlyAstraHostInstructions(
  */
 function collaborationModeFor(
   args: RunCodexSubscriptionChatArgs,
+  hasAgents: boolean,
   reasoningEffort: string | undefined = args.reasoningEffort
 ): CodexCollaborationMode {
   const ultraInstructions = args.maestrlyUltra
     ? args.mode === 'design'
       ? renderDesignUltraGuidance(args.mode)
-      : capabilityBehaviorFor(args.mode) === 'agent'
-        ? 'Maestrly Ultra mode is active for this turn. Use maximum rigor. For every non-trivial task, actively ' +
-          'look for independent slices before starting. When useful independent slices exist, DELEGATE them through ' +
-          'the Maestrly `task` tool and emit multiple independent `task` calls in the same response so they run in ' +
-          'parallel. Use `explore` for broad investigation and worker agents for self-contained implementation ' +
-          'slices. Keep yourself as the orchestrator: integrate the results, verify the implementation, and ' +
-          'critically review the outcome before finishing. Delegation is encouraged, not mandatory when there is no ' +
-          'meaningful independent slice.'
-        : args.mode === 'plan'
-          ? 'Maestrly Ultra mode is active for this Plan turn. Stay read-only, investigate deeply, and actively look ' +
-            'for independent research lines. When useful, delegate them through the Maestrly `task` tool and emit ' +
-            'multiple independent `task` calls in the same response so they run in parallel. Synthesize and ' +
-            'cross-check the results into a concrete plan, submit it through review_plan, and stop.'
-          : 'Maestrly Ultra mode is active for this Ask turn. Stay read-only, investigate deeply, and actively look ' +
-            'for broad or independent investigation lines. When useful, delegate them through the Maestrly `task` ' +
-            'tool and emit multiple independent `task` calls in the same response so they run in parallel. ' +
-            'Cross-check the findings, verify assumptions, and answer with maximum rigor.'
+      : !hasAgents
+        ? 'Maestrly Ultra mode is active. Investigate deeply and critically verify the result.'
+        : capabilityBehaviorFor(args.mode) === 'agent'
+          ? 'Maestrly Ultra mode is active for this turn. Use maximum rigor. For every non-trivial task, actively ' +
+            'look for independent slices before starting. When useful independent slices exist, DELEGATE them through ' +
+            'the Maestrly `task` tool and emit multiple independent `task` calls in the same response so they run in ' +
+            'parallel. Use `explore` for broad investigation and worker agents for self-contained implementation ' +
+            'slices. Keep yourself as the orchestrator: integrate the results, verify the implementation, and ' +
+            'critically review the outcome before finishing. Delegation is encouraged, not mandatory when there is no ' +
+            'meaningful independent slice.'
+          : args.mode === 'plan'
+            ? 'Maestrly Ultra mode is active for this Plan turn. Stay read-only, investigate deeply, and actively look ' +
+              'for independent research lines. When useful, delegate them through the Maestrly `task` tool and emit ' +
+              'multiple independent `task` calls in the same response so they run in parallel. Synthesize and ' +
+              'cross-check the results into a concrete plan.'
+            : 'Maestrly Ultra mode is active for this Ask turn. Stay read-only, investigate deeply, and actively look ' +
+              'for broad or independent investigation lines. When useful, delegate them through the Maestrly `task` ' +
+              'tool and emit multiple independent `task` calls in the same response so they run in parallel. ' +
+              'Cross-check the findings, verify assumptions, and answer with maximum rigor.'
     : null
   return {
     mode: args.mode === 'plan' ? 'plan' : 'default',
@@ -2726,15 +2741,18 @@ export async function runCodexSubscriptionChat(
         shellContext
       )
     }
+    const memoryToolsEnabled = specs.some((spec) => spec.name === 'memory_read')
     const base = profile.usesNativeOperatingPrompt
       ? maestrlyAstraHostInstructions(args.mode, dynamic.skills, dynamic.agents, {
           conversationId: args.conversationId,
           maestro: args.maestro,
+          memoryToolsEnabled,
           generatedInterfaces: generatedInterfacesEnabled(),
         })
       : maestrlyDeveloperInstructions(args.mode, dynamic.skills, dynamic.agents, {
           conversationId: args.conversationId,
           maestro: args.maestro,
+          memoryToolsEnabled,
           generatedInterfaces: generatedInterfacesEnabled(),
         })
     return (
@@ -5470,7 +5488,7 @@ export async function runCodexSubscriptionChat(
             effort: currentReasoningEffort && currentReasoningEffort !== 'off' ? currentReasoningEffort : null,
             summary: 'auto',
             ...(runtimeProfile.personality ? { personality: runtimeProfile.personality } : {}),
-            collaborationMode: collaborationModeFor(args, currentReasoningEffort),
+            collaborationMode: collaborationModeFor(args, dynamic.agents.length > 0, currentReasoningEffort),
           },
           { timeoutMs: 0 }
         )
