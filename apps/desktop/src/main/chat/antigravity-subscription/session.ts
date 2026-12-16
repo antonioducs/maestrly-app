@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import type { ChatMessage } from '../../../shared/chat'
+import { toolOutputText, type ChatMessage, type MessagePart } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
 import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
@@ -31,7 +31,6 @@ import {
   renderNativeSeedTranscript,
 } from '../message'
 import { pdfFallbackText, sendPdfNatively } from '../pdf-attachments'
-import { estimatePortableContextTokens, estimateTextTokens } from '../portable-context'
 import { buildProjectContext } from '../project-context'
 import { memoryCoreForPrompt } from '../../memory/core'
 import { commandShellEnvironment, platformName } from '../tools/command-shell'
@@ -200,13 +199,88 @@ export async function buildAntigravityInstructions(
   }
 }
 
-/** Antigravity's own system prompt and native tool declarations, ~15.6 KB on runtime 1.4.0. */
-const ANTIGRAVITY_RUNTIME_PROMPT_TOKENS = 5_500
+/** Antigravity's own system prompt and native tool declarations (~15.6 KB, conservatively ~4.2k tokens). */
+const ANTIGRAVITY_RUNTIME_PROMPT_TOKENS = 4_200
 
 /**
- * Occupancy of an Antigravity session as Maestrly estimates it. The server's `usage_update` is the difference between
- * two cumulative totals read at racy moments (runtime 1.4.0), so one report can fold two model calls together — about
- * twice the real window — and it cannot serve as a measurement.
+ * Conservative UTF-8 bytes/token for Antigravity prose, code, and JSON tool declarations.
+ * Calibrated across observed CLI 1.5.20+ sessions (0 underestimates; avoids the +26–38% initial inflation of `/3`).
+ */
+const ANTIGRAVITY_BYTES_PER_TOKEN = 3.5
+
+/**
+ * Antigravity CLI 1.5.20+ caps each MCP tool result inline at `McpToolConfig.MaxOutputBytes = 10_240` bytes
+ * (plus a short truncation notice), even though Maestrly persists up to 50,000 chars for portable history.
+ */
+export const ANTIGRAVITY_MCP_TOOL_OUTPUT_MAX_BYTES = 10_240 + 512
+
+/** Conservative per-image token allowance for Antigravity vision models (avoids 8k portable bloat per image). */
+const ANTIGRAVITY_IMAGE_TOKENS = 2_048
+
+function estimateAntigravityBytesTokens(bytes: number): number {
+  return bytes > 0 ? Math.ceil(bytes / ANTIGRAVITY_BYTES_PER_TOKEN) : 0
+}
+
+function estimateAntigravityTextTokens(text: string): number {
+  return text ? estimateAntigravityBytesTokens(Buffer.byteLength(text, 'utf8')) : 0
+}
+
+function antigravityToolOutputText(part: Extract<MessagePart, { type: 'tool' }>): string {
+  switch (part.state.status) {
+    case 'completed':
+    case 'running':
+      return toolOutputText(part.state.output)
+    case 'error':
+      return part.state.error
+    case 'denied':
+      return part.state.reason ?? ''
+    default:
+      return '(the tool did not finish)'
+  }
+}
+
+function estimateAntigravityPartsTokens(parts: readonly MessagePart[]): number {
+  let tokens = 0
+  for (const part of parts) {
+    if (part.type === 'text') {
+      if (part.checkpoint !== 'openai-native') tokens += estimateAntigravityTextTokens(part.text)
+    } else if (part.type === 'file') {
+      tokens +=
+        part.kind === 'image'
+          ? ANTIGRAVITY_IMAGE_TOKENS
+          : part.kind === 'pdf'
+            ? Math.max(estimateAntigravityTextTokens(part.data ?? ''), (part.pageCount ?? 0) * 2_000)
+            : estimateAntigravityTextTokens(part.data ?? '')
+      tokens += estimateAntigravityTextTokens(part.name) + 12
+    } else if (part.type === 'context' || part.type === 'compaction') {
+      tokens += estimateAntigravityTextTokens(part.text)
+    } else if (part.type === 'generated-image') {
+      tokens += estimateAntigravityTextTokens(part.name) + estimateAntigravityTextTokens(part.revisedPrompt ?? '') + 12
+    } else if (part.type === 'skill-invocation') {
+      tokens += estimateAntigravityTextTokens(part.body) + estimateAntigravityTextTokens(part.args ?? '')
+    } else if (part.type === 'tool') {
+      let input = ''
+      try {
+        input = JSON.stringify(part.input ?? {})
+      } catch {
+        input = String(part.input ?? '')
+      }
+      const outputText = part.contextStub ?? antigravityToolOutputText(part)
+      const outputBytes = Math.min(Buffer.byteLength(outputText, 'utf8'), ANTIGRAVITY_MCP_TOOL_OUTPUT_MAX_BYTES)
+      tokens +=
+        estimateAntigravityTextTokens(part.toolName) +
+        estimateAntigravityTextTokens(input) +
+        estimateAntigravityBytesTokens(outputBytes) +
+        24
+    }
+  }
+  return tokens
+}
+
+/**
+ * Fallback occupancy estimate for an Antigravity session before the server reports `usage_update` (or when a report
+ * is missing). Models Antigravity's inline MCP tool output truncation so persisted 50 KB tool outputs do not inflate
+ * the session estimate far beyond the runtime's actual context window.
  */
 export function estimateAntigravityContextTokens(args: {
   instructions: string
@@ -216,12 +290,15 @@ export function estimateAntigravityContextTokens(args: {
   history: readonly ChatMessage[]
   assistant: ChatMessage
 }): number {
+  const active = activeChatContext([...args.history, args.assistant])
+  let messageTokens = active.summary ? estimateAntigravityTextTokens(active.summary) + 24 : 0
+  for (const message of active.messages) messageTokens += estimateAntigravityPartsTokens(message.parts) + 16
   return (
     ANTIGRAVITY_RUNTIME_PROMPT_TOKENS +
-    estimateTextTokens(args.instructions) +
-    estimateTextTokens(args.toolCatalog) +
-    Math.ceil((args.toolDeclarationBytes ?? 0) / 3) +
-    estimatePortableContextTokens([...args.history, args.assistant])
+    estimateAntigravityTextTokens(args.instructions) +
+    estimateAntigravityTextTokens(args.toolCatalog) +
+    estimateAntigravityBytesTokens(args.toolDeclarationBytes ?? 0) +
+    messageTokens
   )
 }
 

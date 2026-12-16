@@ -708,12 +708,11 @@ For Codex (including Astra) and Claude subscriptions, it updates as the runtime
 reports new samples, grouping updates within one second. It does not count every
 generated character, and the value can decrease after compaction.
 
-Google AI updates after each model call its ACP server reports (server 1.3.0 and
-later), but the number the server sends can fold two model calls together, about
-twice the real occupancy. The meter therefore shows Maestrly's estimate of the
-session instead, with a `~` prefix: its instructions, tool list, and history, plus
-an allowance for the runtime's own prompt. Automatic compaction does not rely on
-the server's number either.
+Google AI updates after each model call its ACP server reports, using the
+server's measured occupancy for both the context meter and automatic compaction
+while the same session and model remain active. Before the first report arrives
+or when no measurement is available, Maestrly falls back to its own session
+estimate, with a `~` prefix.
 
 Cursor reports only the tokens billed for each turn, summed over all of its model
 calls, so its meter shows **context unknown**. Google AI shows the same when the

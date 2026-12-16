@@ -368,6 +368,24 @@ describe('Antigravity chat runner', () => {
     expect(kinds(unmeasured.events)).not.toContain('context-usage')
   })
 
+  it('falls back to the estimate only before a positive report and stays anchored if a later report is zero', async () => {
+    const { events } = await turn('USAGE 0:1048576 25972:1048576 160050:1048576 0:1048576')
+    const samples = events.flatMap((event) => (event.kind === 'context-usage' ? [event.snapshot] : []))
+    expect(samples.length).toBeGreaterThanOrEqual(2)
+    expect(samples[0]).toMatchObject({ quality: 'estimated', modelContextWindow: 1_048_576 })
+    expect(samples[0].usedTokens).toBeGreaterThan(0)
+    // ContextProgressPublisher throttles updates within 1s, flushing the final sample on turn completion:
+    // the trailing zero report stays anchored to 160,050 plus only the tiny streamed delta ("call:0 "),
+    // instead of reverting to an uncalibrated estimate.
+    const finalSample = samples.at(-1)!
+    expect(finalSample).toMatchObject({
+      modelContextWindow: 1_048_576,
+      quality: 'estimated',
+    })
+    expect(finalSample.usedTokens).toBeGreaterThanOrEqual(160_050)
+    expect(finalSample.usedTokens).toBeLessThan(160_100)
+  })
+
   it('emits real token usage from the CLI 1.5 session/prompt result', async () => {
     const { events } = await turn('PROMPTUSAGE')
     expect(textOf(events)).toBe('billed answer')

@@ -118,6 +118,7 @@ import {
   retireAntigravitySessionBinding,
 } from './session-store'
 import {
+  createAntigravityContextUsageTracker,
   createAntigravityStreamMapper,
   createAntigravityUsageReader,
   readAntigravityContextUsage,
@@ -1009,6 +1010,7 @@ export async function runAntigravitySubscriptionChat(
     let executionError = null as AntigravityExecutionError | null
     const apiFailure = createAntigravityApiFailureHold<AcpSessionUpdate>()
     const readUsage = createAntigravityUsageReader()
+    const contextTracker = createAntigravityContextUsageTracker()
     let lastContextUsed = 0
     let lastContextWindow = 0
     unsubscribe = connection.subscribe(session.sessionId, (update) => {
@@ -1022,9 +1024,12 @@ export async function runAntigravitySubscriptionChat(
           assistant: messages[0],
         })
         const usage = readUsage(reported.used)
+        const sample = contextTracker.observe({ reportedUsed: reported.used, estimated })
         const windowSize = contextWindowFor(reported.size)
-        if (reported.used > 0) lastContextUsed = reported.used
-        if (windowSize) lastContextWindow = windowSize
+        if (sample.quality === 'measured') lastContextUsed = sample.usedTokens
+        // Persist the runtime's uncapped ceiling on usage so manual limit changes apply dynamically on later turns.
+        if (reported.size) lastContextWindow = reported.size
+        else if (windowSize) lastContextWindow = windowSize
         chatDiag({
           kind: 'antigravity-context-usage',
           conv: args.conversationId,
@@ -1033,11 +1038,12 @@ export async function runAntigravitySubscriptionChat(
           ...(usage.calls > 1 ? { foldedCalls: usage.calls } : {}),
           ...(reported.size ? { size: reported.size } : {}),
           estimated,
+          ...(sample.calibratedEstimated != null ? { calibratedEstimated: sample.calibratedEstimated } : {}),
         })
         observeContext({
-          usedTokens: reported.used > 0 ? reported.used : estimated,
+          usedTokens: sample.usedTokens,
           modelContextWindow: windowSize,
-          quality: reported.used > 0 ? 'measured' : 'estimated',
+          quality: sample.quality,
         })
       }
       if (releasesApiFailure(update)) {
