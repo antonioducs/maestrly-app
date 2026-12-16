@@ -243,6 +243,12 @@ Ask retains its authorized conversation handoffs and Plan can submit a plan.
 Agent with Ask or Auto permissions keeps native patch editing and routes shell
 commands through the Maestrly permission broker.
 
+The Ask **permission** routes web searches through the host broker in every
+behavior mode. With Auto or Full permission, Ask **mode** can use Codex native
+search under the same conditions as Agent. Disabling search in settings removes
+both routes. Remote chats, tool hooks and unattended policies that disallow web
+access keep native search disabled.
+
 An "Always allow" answer to a command saves a prefix rule such as `npm test *`.
 Before a command is checked against saved rules it is split into the commands it
 would run, with the rules of the shell that runs it (`/bin/sh`, or PowerShell on

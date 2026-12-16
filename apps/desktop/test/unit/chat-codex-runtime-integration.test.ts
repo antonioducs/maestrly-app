@@ -1,4 +1,6 @@
 import {
+  nativeToolConfig,
+  supportsIncrementalExecTools,
   rememberNativeTools,
   unsubscribeIfNativeToolsChanged,
 } from '../../src/main/chat/codex-subscription/thread-config'
@@ -13,7 +15,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { WebSocketServer } from 'ws'
 import {
   CODEX_SUBSCRIPTION_APP_SERVER_ARGS,
   CODEX_SUBSCRIPTION_UNSET_ENV,
@@ -118,7 +121,274 @@ function modelFixture(overrides: Record<string, unknown> = {}): Record<string, u
   }
 }
 
+type WireItem = { type: string; tools?: unknown[] }
+
+function fixtureResponse(index: number, warmup = false) {
+  const id = 'resp_' + index
+  return [
+    { type: 'response.created', response: { id } },
+    ...(warmup
+      ? []
+      : [
+          {
+            type: 'response.output_item.done',
+            item: {
+              id: 'msg_' + index,
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'ok' }],
+            },
+          },
+        ]),
+    { type: 'response.completed', response: { id, status: 'completed', output: [] } },
+  ]
+}
+
+async function fixtureTurn(client: CodexAppServerClient, params: Parameters<CodexAppServerClient['startTurn']>[0]) {
+  const completed = new Promise<void>((resolve, reject) => {
+    const off = client.onNotification((event) => {
+      if (event.method !== 'turn/completed') return
+      const { threadId, turn } = event.params as { threadId: string; turn: { status: string } }
+      if (threadId !== params.threadId) return
+      off()
+      if (turn.status === 'completed') resolve()
+      else reject(new Error('Fixture turn ' + turn.status))
+    })
+  })
+  await Promise.all([completed, client.startTurn(params)])
+}
+
+async function withCodeModeServer(
+  server: http.Server,
+  websocket: boolean,
+  test: (
+    client: CodexAppServerClient,
+    home: string,
+    model: string,
+    tools: ReturnType<typeof dynamicToolRegistrations>
+  ) => Promise<void>
+) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'maestrly-codex-code-mode-'))
+  const model = 'gpt-6.3-astra'
+  const catalogPath = path.join(home, 'catalog.json')
+  let client: CodexAppServerClient | undefined
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    writeFileSync(
+      catalogPath,
+      JSON.stringify({
+        models: [
+          modelFixture({
+            slug: model,
+            multi_agent_version: null,
+            tool_mode: 'code_mode_only',
+            use_responses_lite: true,
+            shell_type: 'unified_exec',
+            apply_patch_tool_type: 'freeform',
+            supports_search_tool: true,
+          }),
+        ],
+      })
+    )
+    writeFileSync(
+      path.join(home, 'config.toml'),
+      [
+        'model_provider = "fixture"',
+        '[model_providers.fixture]',
+        'name = "Fixture"',
+        `base_url = "http://127.0.0.1:${port}/v1"`,
+        'wire_api = "responses"',
+        'supports_standalone_web_search = true',
+        'supports_websockets = ' + websocket,
+        'request_max_retries = 0',
+        'stream_max_retries = 0',
+      ].join('\n')
+    )
+    client = await CodexAppServerClient.connect({
+      binaryPath: expectedBinary,
+      binaryArgs: [...APP_SERVER_ARGS, ...modelCatalogOverrideArgs(catalogPath)],
+      clientInfo: { name: 'maestrly', title: 'Maestrly', version: 'test' },
+      capabilities: { experimentalApi: true },
+      cwd: home,
+      env: { CODEX_HOME: home, HOME: home, HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1' },
+      unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
+      unsetEnvPrefixes: CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
+    })
+    await test(
+      client,
+      home,
+      model,
+      dynamicToolRegistrations(
+        [
+          {
+            type: 'function',
+            name: 'read_doc',
+            description: 'Read a document.',
+            inputSchema: { type: 'object', properties: {} },
+          },
+        ],
+        true
+      )
+    )
+  } finally {
+    await client?.close({ gracePeriodMs: 1000 })
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await removeTemporaryDirectory(home)
+  }
+}
+
 describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime', () => {
+  it('keeps one Code Mode tool declaration across behavior changes at each permission', async () => {
+    const inputs: WireItem[][] = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      inputs.push(JSON.parse(body).input)
+      const events = fixtureResponse(inputs.length)
+      response
+        .writeHead(200, { 'Content-Type': 'text/event-stream' })
+        .end(events.map((event) => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join(''))
+    })
+    await withCodeModeServer(server, false, async (client, home, model, tools) => {
+      const incremental = await supportsIncrementalExecTools(client)
+      for (const permission of ['ask', 'auto', 'full'] as const) {
+        const config = {
+          ...nativeToolConfig(permission, false, true),
+          ...(incremental ? { 'features.incremental_exec_tools': true } : {}),
+        }
+        const options = {
+          cwd: home,
+          model,
+          sandbox: 'read-only' as const,
+          config,
+          approvalPolicy: permission === 'full' ? ('never' as const) : ('untrusted' as const),
+        }
+        const start = { ...options, dynamicTools: tools, environments: [] }
+        const {
+          thread: { id: threadId },
+        } = await client.startThread(start)
+        let first: WireItem['tools']
+        for (const mode of ['ask', 'agent', 'plan', 'ask', 'design', 'maestro'] as const) {
+          if (first) await client.resumeThread({ ...options, threadId })
+          const local = mode !== 'ask' && mode !== 'plan'
+          const sandboxPolicy =
+            local && permission === 'full'
+              ? { type: 'dangerFullAccess' as const }
+              : local && permission === 'auto'
+                ? {
+                    type: 'workspaceWrite' as const,
+                    writableRoots: [home],
+                    networkAccess: false,
+                    excludeTmpdirEnvVar: false,
+                    excludeSlashTmp: false,
+                  }
+                : { type: 'readOnly' as const, networkAccess: false }
+          await fixtureTurn(client, {
+            threadId,
+            input: [codexTextInput(mode)],
+            approvalPolicy: options.approvalPolicy,
+            environments: local ? [{ environmentId: 'local', cwd: home }] : [],
+            sandboxPolicy,
+            ...codexTurnSettings(mode === 'plan' ? 'plan' : 'default', model, undefined, null, {
+              maestrly_mode: { kind: 'application', value: mode },
+            }),
+          })
+          const input = inputs.at(-1) ?? []
+          const declarations = input.filter((item) => item.type === 'additional_tools')
+          expect(declarations).toHaveLength(1)
+          const catalog = JSON.stringify(declarations[0].tools)
+          expect(catalog).toContain('maestrly_host__read_doc')
+          expect(catalog.includes('web__run')).toBe(permission !== 'ask')
+          // 0.155.1 constructs a prefix for every request and only advertises tools for selected environments.
+          // 0.178.0 persists that prefix and checks for an environment at execution instead.
+          expect(catalog.includes('### `exec_command`')).toBe(permission === 'full' && (incremental || local))
+          first ??= declarations[0].tools
+          if (incremental || !local) expect(declarations[0].tools).toEqual(first)
+          expect(JSON.stringify(input)).not.toContain('This is an incremental tools update')
+        }
+        if (incremental) {
+          // A permission change reloads the same rollout. A full exec declaration would stay in
+          // history indefinitely. Require a delta for both additions and removals instead.
+          const next = permission === 'full' ? 'ask' : 'full'
+          const nextConfig = { ...nativeToolConfig(next, false, true), 'features.incremental_exec_tools': true }
+          rememberNativeTools(client, threadId, JSON.stringify(config))
+          await unsubscribeIfNativeToolsChanged(
+            client,
+            threadId,
+            JSON.stringify(nextConfig),
+            new AbortController().signal
+          )
+          const approvalPolicy = next === 'full' ? 'never' : 'untrusted'
+          const resumed = await client.resumeThread({ ...options, threadId, config: nextConfig, approvalPolicy })
+          expect(resumed.thread.id).toBe(threadId)
+          const previousLength = inputs.at(-1)?.length ?? 0
+          await fixtureTurn(client, {
+            threadId,
+            input: [codexTextInput('change permission')],
+            approvalPolicy,
+            environments: [{ environmentId: 'local', cwd: home }],
+            sandboxPolicy: next === 'full' ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false },
+          })
+          const input = inputs.at(-1) ?? []
+          expect(input.filter((item) => item.type === 'additional_tools')).toHaveLength(1)
+          const delta = JSON.stringify(input.slice(previousLength))
+          expect(delta).toContain('exec_command')
+          expect(delta).not.toContain('maestrly_host__read_doc')
+          expect(delta.includes('web__run')).toBe(permission !== 'auto')
+        }
+        await client.deleteThread({ threadId })
+      }
+    })
+  }, 60_000)
+
+  it('prewarms dynamic tools on an idle websocket and reuses a matching non-incremental prefix', async () => {
+    const server = createServer((_request, response) => response.writeHead(400).end())
+    const sockets = new WebSocketServer({ server })
+    const frames: Array<{ generate?: boolean; input: WireItem[]; previous_response_id?: string }> = []
+    sockets.on('connection', (socket) =>
+      socket.on('message', (body) => {
+        const frame = JSON.parse(body.toString())
+        frames.push(frame)
+        for (const event of fixtureResponse(frames.length, frame.generate === false)) socket.send(JSON.stringify(event))
+      })
+    )
+    try {
+      await withCodeModeServer(server, true, async (client, home, model, tools) => {
+        const supported = await supportsIncrementalExecTools(client)
+        for (const incremental of supported ? [true, false] : [false]) {
+          frames.length = 0
+          const options = {
+            cwd: home,
+            model,
+            sandbox: 'read-only' as const,
+            dynamicTools: tools,
+            environments: [],
+            config: { ...(supported ? { 'features.incremental_tools': incremental } : {}), web_search: 'disabled' },
+          }
+          const {
+            thread: { id: threadId },
+          } = await client.startThread(options)
+          // Deliberately leave the thread idle until the worker claims the speculative request.
+          await vi.waitFor(() => expect(frames[0]?.generate).toBe(false), { timeout: 10_000 })
+          await fixtureTurn(client, { threadId, input: [codexTextInput('first')], environments: [] })
+          expect(frames).toHaveLength(2)
+          const [warm, first] = frames
+          expect(first.previous_response_id).toBe('resp_1')
+          const prefix = incremental ? first.input : warm.input
+          expect(prefix[0].type).toBe('additional_tools')
+          expect(JSON.stringify(prefix[0].tools)).toContain('maestrly_host__read_doc')
+          expect(JSON.stringify(prefix[1])).toContain('You are Codex.')
+          if (incremental) expect(warm.input).toEqual([])
+          else expect(first.input.some((item) => item.type === 'additional_tools')).toBe(false)
+          await client.deleteThread({ threadId })
+        }
+      })
+    } finally {
+      sockets.close()
+    }
+  }, 45_000)
+
   it('renders Ultra alongside the Default catalog preset on gpt-6.3-astra', async () => {
     // debug prompt-input has no per-turn flags. Capture the actual rendered input on loopback
     // and stop there, without credentials or a model. Use separate threads to exclude history.
@@ -1232,12 +1502,15 @@ describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime'
         expect(topLevelToolNames(askReq1)).not.toContain('maestrly_deferred')
         expect(askReq1.tools).toContainEqual(expect.objectContaining({ type: 'tool_search' }))
 
-        // Ask turns with environments: [] must not advertise native environment tools.
-        for (const askReq of [askReq1, askReq2, askReq3]) {
-          expect(topLevelToolNames(askReq)).not.toContain('exec_command')
-          expect(topLevelToolNames(askReq)).not.toContain('write_stdin')
-          expect(topLevelToolNames(askReq)).not.toContain('apply_patch')
+        // Older servers omit these declarations. Newer servers retain them and reject execution
+        // without an environment. Verify both the declaration and the actual denial below.
+        const stable = topLevelToolNames(askReq1).includes('exec_command')
+        const assertAskTools = (request: CapturedRequest) => {
+          for (const name of ['exec_command', 'write_stdin', 'apply_patch']) {
+            expect(topLevelToolNames(request).includes(name)).toBe(stable)
+          }
         }
+        for (const askReq of [askReq1, askReq2, askReq3]) assertAskTools(askReq)
 
         // Upgrade same thread: Ask -> Agent Full with local environment, approvalPolicy never, dangerFullAccess.
         pendingCalls = [
@@ -1293,9 +1566,7 @@ describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime'
         ]
         const downgradedReqs = await runTurn('ask-downgraded', 'downgrade back to ask', askTurnParams)
         expect(downgradedReqs.length).toBeGreaterThanOrEqual(2)
-        expect(topLevelToolNames(downgradedReqs[0])).not.toContain('exec_command')
-        expect(topLevelToolNames(downgradedReqs[0])).not.toContain('write_stdin')
-        expect(topLevelToolNames(downgradedReqs[0])).not.toContain('apply_patch')
+        assertAskTools(downgradedReqs[0])
         const downgradedModeContexts = developerTextsMatching(downgradedReqs[0], '<maestrly_mode>')
         expect(downgradedModeContexts).toHaveLength(3)
         expect(downgradedModeContexts.at(-1)).toContain(askModeContext)
@@ -1306,9 +1577,10 @@ describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime'
 
         // All three native tool attempts must be blocked by the runtime with no side effects,
         // while maestrly_host dynamic tools remain callable on the downgraded thread.
-        expect(output('blocked_exec')).toContain('unsupported call: exec_command')
-        expect(output('blocked_patch')).toContain('unsupported custom tool call: apply_patch')
-        expect(output('blocked_stdin')).toContain('unsupported call: write_stdin')
+        const noEnvironment = 'No execution environment is selected for this turn.'
+        expect(output('blocked_exec')).toContain(stable ? noEnvironment : 'unsupported call: exec_command')
+        expect(output('blocked_patch')).toContain(stable ? noEnvironment : 'unsupported custom tool call: apply_patch')
+        expect(output('blocked_stdin')).toContain(stable ? noEnvironment : 'unsupported call: write_stdin')
         expect(output('host_read')).toContain('host read ok')
         expect(output('search_deferred')).toContain('maestrly_deferred')
         expect(output('search_deferred')).toContain('notes_append_page')

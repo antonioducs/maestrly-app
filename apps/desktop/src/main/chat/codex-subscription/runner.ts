@@ -144,7 +144,7 @@ import { enableConversationDispatchTools } from '../tools/conversation-dispatch'
 import { enableConversationLinkTools, isParentOnlyConversationToolName } from '../tools/conversation-link'
 import { enableAssistantTools, assistantToolsOffered } from '../tools/assistant'
 import { enableRoutineTools } from '../tools/routine-propose'
-import { getWebSearchProvider, webSearchToolEnabled } from '../web-search/settings'
+import { webSearchToolEnabled } from '../web-search/settings'
 import { WEB_SEARCH_TOOL_NAME } from '../../../shared/web-search'
 import type { GeneratedImageEmission, GeneratedImageUsage, ToolContext } from '../tools/util'
 import { reviewPlanTool } from '../tools/review-plan'
@@ -165,7 +165,12 @@ import {
   normalizeGeneratedImageUsage,
 } from '../image-gen'
 import type { CodexAppServerClient } from './client'
-import { rememberNativeTools, unsubscribeIfNativeToolsChanged } from './thread-config'
+import {
+  nativeToolConfig,
+  supportsIncrementalExecTools,
+  rememberNativeTools,
+  unsubscribeIfNativeToolsChanged,
+} from './thread-config'
 import { getCodexSubscriptionManager, type CodexSubscriptionModel } from './manager'
 import { buildCodexThreadHarness, type CodexThreadHarness } from '../harness/adapters/codex'
 import { buildHarnessDeveloperInstructions } from '../harness/prompt-builder'
@@ -1838,21 +1843,6 @@ export function registerCodexSubagentRequestRoute(args: {
   return registerRequestRoute(args.client, '', route)
 }
 
-/**
- * Codex native search never asks for approval; where it is off, the gated host tool replaces it.
- * The namespaced host declaration remains registered but is never executable alongside native search.
- */
-function codexNativeWebSearchEnabled(
-  args: Pick<RunCodexSubscriptionChatArgs, 'conversationId' | 'mode' | 'permMode'>
-): boolean {
-  return (
-    getWebSearchProvider() !== 'off' &&
-    !remoteChatPolicy(args.conversationId) &&
-    args.mode !== 'ask' &&
-    args.permMode !== 'ask'
-  )
-}
-
 async function buildDynamicTools(
   args: RunCodexSubscriptionChatArgs,
   state: CodexRunnerState,
@@ -2408,22 +2398,27 @@ export async function runCodexSubscriptionChat(
   const harnessFlagsAtAdmission = captureHarnessFlags()
   // Share one wait budget across failovers. A cancelled waiter must not cancel another turn's probe.
   let probeBudgetMs = CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS
-  const awaitTurnControls = async (client: CodexAppServerClient): Promise<void> => {
-    if (!client.ensureTurnControls || args.signal.aborted || probeBudgetMs <= 0) return
+  const probeCapabilities = async (client: CodexAppServerClient): Promise<boolean> => {
+    if (args.signal.aborted || probeBudgetMs <= 0) return false
     const startedAt = performance.now()
-    await new Promise<void>((resolve) => {
-      const done = (): void => {
+    const incremental = await new Promise<boolean>((resolve) => {
+      const done = (supported: boolean): void => {
         clearTimeout(timer)
-        args.signal.removeEventListener('abort', done)
-        resolve()
+        args.signal.removeEventListener('abort', fallback)
+        resolve(supported)
       }
-      const timer = setTimeout(done, probeBudgetMs)
-      args.signal.addEventListener('abort', done, { once: true })
-      void client.ensureTurnControls().then(done, done)
+      const fallback = () => done(false)
+      const timer = setTimeout(fallback, probeBudgetMs)
+      args.signal.addEventListener('abort', fallback, { once: true })
+      void Promise.all([client.ensureTurnControls?.(), supportsIncrementalExecTools(client)]).then(
+        ([, supported]) => done(supported),
+        fallback
+      )
     })
     probeBudgetMs -= performance.now() - startedAt
+    return incremental
   }
-  await awaitTurnControls(currentClient)
+  let incrementalExecTools = await probeCapabilities(currentClient)
   if (args.signal.aborted) {
     releaseCurrentClient()
     settleInitialLeaseAsOther()
@@ -2740,7 +2735,12 @@ export async function runCodexSubscriptionChat(
         }),
     }),
   }
-  const nativeSearch = !(pluginToolHooks && capabilityMode === 'agent') && codexNativeWebSearchEnabled(args)
+  const nativeConfig = nativeToolConfig(
+    args.permMode,
+    pluginToolHooks || Boolean(remoteChatPolicy(args.conversationId)),
+    webSearchToolEnabled() && autonomousPolicy(args.conversationId)?.allowWeb !== false
+  )
+  const nativeSearch = nativeConfig.web_search !== 'disabled'
   const nativeSettings = {
     nativeSearch,
     pluginToolHooks,
@@ -2865,13 +2865,7 @@ export async function runCodexSubscriptionChat(
     projectContext +
     (autonomousPolicy(args.conversationId) ? '\n\n' + AUTONOMOUS_INSTRUCTIONS : '')
   const nativeEnvironment = capabilityMode === 'agent' && !pluginToolHooks
-  // Keep shell declarations stable from Ask to Full. With no environment even an existing
-  // terminal is inaccessible. Controlled Agent turns keep native patch, but must use host bash.
-  const disableShell =
-    pluginToolHooks ||
-    Boolean(remoteChatPolicy(args.conversationId)) ||
-    (capabilityMode === 'agent' && args.permMode !== 'full')
-  const nativeTools = JSON.stringify({ disableShell, nativeSearch })
+  const nativeTools = JSON.stringify(nativeConfig)
   const turnContextFor = (profile: CodexThreadHarness) =>
     codexApplicationContext({
       ...turnSections(hostInput(profile), dynamic.skills, dynamic.agents, args.maestro),
@@ -2943,12 +2937,7 @@ export async function runCodexSubscriptionChat(
     config: {
       ...DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG,
       ...CODEX_NATIVE_INTEGRATIONS_OFF,
-      ...(remoteChatPolicy(args.conversationId)
-        ? {
-            'features.shell_tool': false,
-            web_search: 'disabled',
-          }
-        : {}),
+      ...nativeConfig,
       ...(autonomousPolicy(args.conversationId)
         ? {
             'features.default_mode_request_user_input': false,
@@ -2970,13 +2959,6 @@ export async function runCodexSubscriptionChat(
       'features.multi_agent': false,
       'features.multi_agent_v2': false,
       ...nativeSubagentSuppressionConfig(),
-      // Plan and Ask receive no environment. Controlled Agent receives no native shell. This avoids
-      // the internal `UnlessTrusted` safelist, which would execute `cat`/`rg` without consulting Maestrly's broker.
-      ...(disableShell ? { 'features.shell_tool': false } : {}),
-      // Native web search never requests approval. Where it would bypass the permission gate or plugin tool hooks
-      // (or the user turned web search off), disable it; the gated host web_search is bridged instead
-      // (buildDynamicTools).
-      ...(!nativeSearch ? { web_search: 'disabled' } : {}),
       // The skills catalog ALWAYS belongs to Maestrly (use_skill + global/per-conversation state). Disable
       // native Codex discovery in all modes; otherwise a UI-disabled skill would remain
       // advertised/loadable by the Agent/Plan harness.
@@ -3001,6 +2983,7 @@ export async function runCodexSubscriptionChat(
   const refreshThreadConfig = (): void => {
     threadOptions.config = {
       ...baseThreadConfig,
+      ...(incrementalExecTools ? { 'features.incremental_exec_tools': true } : {}),
       ...(runtimeProfile.capabilities.configurationUpdates ? CODEX_LIVE_SETTINGS_CONFIG : {}),
       ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
     }
@@ -3039,7 +3022,7 @@ export async function runCodexSubscriptionChat(
     currentModelId = next.runtimeModelId
     currentLease = next.availabilityLease
     currentAttemptSettled = false
-    await awaitTurnControls(currentClient)
+    incrementalExecTools = await probeCapabilities(currentClient)
     args.signal.throwIfAborted()
     runtimeProfile = profileFor(
       next.model,
