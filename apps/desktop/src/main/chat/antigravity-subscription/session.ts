@@ -75,7 +75,7 @@ export interface AntigravityInstructions {
   memoryHash: string
   /** Date and git state for the current turn; outside the hash, so a new day never forces a new session. */
   environment: string
-  /** Current mode rules travel with every message, including the first. */
+  /** Full mode guidance for the first message, a resume or a change of guidance or permissions. */
   turnReminder: string
   /** Large catalogs need sending only on change or after a process restart. */
   turnSections: Record<'interfaces' | 'skills' | 'agents', string>

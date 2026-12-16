@@ -16,6 +16,7 @@ import { mkdir, rm, chmod } from 'node:fs/promises'
 import path from 'node:path'
 import { app } from 'electron'
 import type {
+  ChatPermMode,
   ChatSubscriptionAuthStatus,
   ChatSubscriptionLoginResult,
   ChatSubscriptionUsageWindow,
@@ -141,8 +142,11 @@ export interface AntigravityLiveSession {
   toolSignature: string
   instructionHash: string
   modelValue: string | null
-  /** Last catalogs actually sent, never a source of execution authority. */
-  turnSections?: import('./session').AntigravityInstructions['turnSections']
+  /** Prompt deduplication for this live session only. Never a source of execution authority. */
+  turnSections?: import('./session').AntigravityInstructions['turnSections'] & {
+    guidance: string
+    permMode: ChatPermMode
+  }
 }
 
 export interface AntigravityManagerOptions {
