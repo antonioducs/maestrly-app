@@ -1853,11 +1853,18 @@ describe('Claude official chat runner', () => {
     expect(events.some((event) => event.kind === 'finish')).toBe(true)
   })
 
-  // `default` is a model without a behavioral profile (e.g. Opus 5.5): the transport alone must keep the hash stable,
-  // or every edit that dirties the tree discards the resumable session.
-  it.each(['fable', 'opus', 'default'] as const)(
+  // Include an unprofiled model to check that the transport alone keeps environment changes transient.
+  it.each([
+    'claude-fable-5-1',
+    'claude-opus-5',
+    'claude-sonnet-4',
+    'claude-opus-5-5',
+    'claude-fable-5-2',
+    'claude-sonnet-5-5',
+  ])(
     'keeps the %s system/hash stable across environment changes and sends current state transiently',
-    async (family) => {
+    async (modelId) => {
+      const harness = harnessFor('claude-subscription', modelId)
       const workspace = makeWorkspace()
       const runWithGit = async (dirty: boolean) => {
         const conversation = makeConversation(workspace.id, { cwd: '/repo' })
@@ -1875,8 +1882,8 @@ describe('Claude official chat runner', () => {
           projectId: workspace.id,
           cwd: '/repo',
           selection: { providerId: 'builtin_claude_subscription', modelId: 'sonnet' },
-          harness: family === 'fable' ? harnessFor('claude-subscription', 'claude-fable-5-1') : undefined,
-          resolvedModelId: family === 'opus' ? 'claude-opus-5' : family === 'default' ? 'claude-opus-5-5' : undefined,
+          harness: modelId === 'claude-fable-5-1' ? harness : undefined,
+          resolvedModelId: modelId === 'claude-fable-5-1' ? undefined : modelId,
           mode: 'plan',
           permMode: 'ask',
           manager: manager as unknown as ClaudeSubscriptionManager,
@@ -1912,16 +1919,14 @@ describe('Claude official chat runner', () => {
       expect(clean.options.systemPrompt).toMatch(/<system-reminder>.*hook.*application.*user/)
       expect(clean.prompt).toContain('Git branch: main (clean)')
       expect(dirty.prompt).toContain('Git branch: main (uncommitted changes)')
-      if (family === 'fable') {
+      expect(clean.options.systemPrompt).toContain(harness.prompts.styleAndWork!)
+      if (modelId === 'claude-sonnet-4') expect(harness.identity.behaviorProfileId).toBeNull()
+      if (modelId === 'claude-opus-5') expect(clean.options.systemPrompt).toContain(harness.identity.behaviorProfileId!)
+      if (modelId === 'claude-fable-5-1') {
         expect(clean.options.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
         expect((clean.options.hooks as Record<string, unknown[]>).PostToolUse).toHaveLength(1)
-      } else if (family === 'default') {
-        expect(harnessFor('claude-subscription', 'claude-opus-5-5').identity.behaviorProfileId).toBeNull()
       } else {
-        expect(clean.options.systemPrompt).toContain(
-          harnessFor('claude-subscription', 'claude-opus-5').identity.behaviorProfileId!
-        )
-        expect(clean.options.thinking).toBeUndefined() // Preserve Opus's enabled SDK default.
+        expect(clean.options.thinking).toBeUndefined()
         expect((clean.options.hooks as Record<string, unknown[]>).PostToolUse).toBeUndefined()
       }
     }

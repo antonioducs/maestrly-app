@@ -238,8 +238,8 @@ export function resolveHarness(input: ResolveHarnessInput, registry: HarnessRegi
     defaultCodex && selected.profile !== fallback ? NO_HARNESS_CAPABILITIES : modelBaseline,
     input.runtimeCapabilities
   )
-  // A positive runtime fact alone must never opt the default contract into native context management.
-  const modelCapabilities = defaultCodex ? intersectCapabilities(modelBaseline, runtimeClaims) : runtimeClaims
+  // Runtime facts may restrict a profile's claims, never grant undeclared capabilities.
+  const modelCapabilities = intersectCapabilities(modelBaseline, runtimeClaims)
   const adapterCapabilities: HarnessCapabilities = applyCapabilityClaims(
     NO_HARNESS_CAPABILITIES,
     input.adapterCapabilities

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "maestrly-gemini-4-carbon",
+  "profileVersion": 1,
+  "match": {
+    "caseInsensitive": true,
+    "aliases": ["models/gemini-4-carbon", "google/gemini-4-carbon"]
+  },
+  "bindings": [
+    {
+      "providerKind": "*",
+      "overrides": {
+        "identity": {
+          "behaviorProfileId": "maestrly-gemini-4-carbon-v1",
+          "promptIdentity": "maestrly-gemini-4-carbon@v1"
+        },
+        "prompts": { "styleAndWork": "prompt.md" }
+      }
+    },
+    {
+      "providerKind": "cursor-subscription",
+      "overrides": { "identity": { "promptIdentity": "cursor-native-with-host-gemini-4-carbon-v1" } }
+    }
+  ]
+}

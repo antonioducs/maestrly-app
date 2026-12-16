@@ -4,7 +4,8 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildAntigravityInstructions } from '../../src/main/chat/antigravity-subscription/session'
 import { buildCursorHarnessContext, renderCursorEnvelopeText } from '../../src/main/chat/cursor-subscription/session'
-import { harnessFor } from '../../src/main/chat/harness/execution'
+import { harnessRegistry } from '../../src/main/chat/harness/catalog'
+import { resolveChatHarness } from '../../src/main/chat/harness/execution'
 import { buildMaestrlyBasePrompt } from '../../src/main/chat/harness/host-contracts'
 import { appToolAllowed } from '../../src/main/chat/tool-policy'
 import { builtinToolNamesForMode } from '../../src/main/chat/tools'
@@ -46,10 +47,23 @@ function checkProjectMemory(prompt: string, mode: ChatBehavior, enabled: boolean
   expect(prompt.includes('`memory_upsert`')).toBe(enabled && appToolAllowed(mode, 'memory_upsert'))
 }
 
-describe('host prompts and exposed tools', () => {
-  const harness = harnessFor('claude-subscription', 'claude-opus-5-5')
+const profiles = harnessRegistry().list().map(({ folderId, definition }) => {
+  const binding = definition.bindings[0]!
+  const kind = binding.providerKind === '*' ? 'claude-subscription' : binding.providerKind
+  const { harness } = resolveChatHarness(kind, folderId, 'https://api.openai.com/v1', { metadataOnly: true })
+  return { folderId, harness }
+})
+
+describe.each(profiles)('host prompts and exposed tools for $folderId', ({ folderId, harness }) => {
+  it('preserves clickable code references in the resolved style and work instructions', () => {
+    expect(harness.profileId).toBe(folderId)
+    expect(harness.prompts.styleAndWork).toContain('file_path:line_number')
+  })
+
   it.each(cases)('base $scope $mode with app tools $appToolsEnabled', (input) => {
-    const prompt = buildMaestrlyBasePrompt({ ...input, harness, cwd: '/repo', hasNotesTab: true })
+    const base = buildMaestrlyBasePrompt({ ...input, harness, cwd: '/repo', hasNotesTab: true })
+    // The legacy Responses layouts keep their profile text in base instead of styleAndWork.
+    const prompt = [base, harness.prompts.base].filter(Boolean).join('\n\n')
     checkTools(prompt, input.mode)
     if (input.scope === 'project') {
       checkProjectMemory(prompt, input.mode, input.appToolsEnabled)
@@ -71,7 +85,9 @@ describe('host prompts and exposed tools', () => {
     })
     checkProjectMemory(prompt, 'agent', false)
   })
+})
 
+describe('plan review', () => {
   it('reserves plan review for Plan mode or requested review before implementation', () => {
     expect(reviewPlanTool.description).toContain('Plan mode')
     expect(reviewPlanTool.description).toMatch(/Agent.*only when the user asks/)

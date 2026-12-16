@@ -171,9 +171,40 @@ describe('harness resolver: frozen executions', () => {
 })
 
 describe('harness resolver: capabilities and efforts', () => {
-  it('offers portable controls to unprofiled Codex models without opting into provider context', () => {
+  it.each(['codex-subscription', 'openai-responses'] as const)(
+    'never grants a behavior-only profile extra capabilities from positive runtime facts on %s',
+    (kind) => {
+      const options = {
+        adapterCapabilities: codexAdapter,
+        runtimeCapabilities: { experimentalContext: true, compaction: true, reasoningContext: true },
+      }
+      const baseline = resolveChatHarness(kind, 'unprofiled', OFFICIAL, { adapterCapabilities: codexAdapter }).harness
+      const profile = resolveChatHarness(kind, 'claude-opus-5', OFFICIAL, options).harness
+      expect(profile.profileId).toBe('claude-opus-5')
+      expect(profile.modelCapabilities).toEqual(baseline.modelCapabilities)
+      expect(profile.capabilities).toEqual(baseline.capabilities)
+    }
+  )
+
+  it.each(['gpt-5.6-sol', 'gpt-6-astra'])('preserves runtime-only Codex controls for inactive %s', (modelId) => {
+    const { harness } = resolveChatHarness('codex-subscription', modelId, undefined, {
+      flags: { 'chat.astraHarness': false },
+      adapterCapabilities: codexAdapter,
+      runtimeCapabilities: { parallelTools: true, experimentalContext: true },
+    })
+    expect(harness.profileId).toBe('default')
+    expect(harness.capabilities).toMatchObject({
+      parallelTools: true,
+      experimentalContext: false,
+      steering: false,
+      configurationUpdates: false,
+      asyncTools: false,
+    })
+  })
+
+  it.each(['unprofiled', 'gpt-6.3-astra'])('keeps portable Codex controls without provider context for %s', (modelId) => {
     const thread = buildCodexThreadHarness({
-      modelId: 'gpt-6.3-astra',
+      modelId,
       flags: {},
       eligibleChatGptSession: true,
       ephemeral: false,
@@ -227,12 +258,12 @@ describe('harness resolver: capabilities and efforts', () => {
   })
 
   it.each([
-    ['codex-subscription', 'gpt-6.3-astra', 'persistent'],
-    ['antigravity-subscription', 'gemini-4-neon', 'xhigh'],
-  ] as const)('keeps the runtime catalog authoritative for %s / %s', (kind, modelId, effort) => {
+    ['codex-subscription', 'gpt-6.3-astra', 'persistent', 'gpt-6.3-astra'],
+    ['antigravity-subscription', 'gemini-4-neon', 'xhigh', 'default'],
+  ] as const)('keeps the runtime catalog authoritative for %s / %s', (kind, modelId, effort, profileId) => {
     const catalog = ['low', 'high', effort]
     const { harness } = resolveChatHarness(kind, modelId, undefined, { runtimeReasoningEfforts: catalog })
-    expect(harness.profileId).toBe('default')
+    expect(harness.profileId).toBe(profileId)
     expect(harness.reasoning.manifestEfforts).toBeNull()
     expect(harness.reasoning.effectiveEfforts).toEqual(catalog)
     expect(offeredReasoningEfforts(harness.reasoning, catalog)).toEqual(catalog)
@@ -292,7 +323,7 @@ describe('harness fallback diagnostics', () => {
   it('records one event per successful fallback without exposing endpoint data or logging the pure resolver', () => {
     const diag = vi.mocked(chatDiag).mockClear()
     behavior('claude-sonnet-4')
-    resolveChatHarnessExecution('codex-subscription', 'gpt-6.3-astra', undefined, { metadataOnly: true })
+    resolveChatHarnessExecution('codex-subscription', 'gpt-6-luna', undefined, { metadataOnly: true })
     resolveChatHarnessExecution('openai-responses', 'gpt-6-astra', OFFICIAL)
     resolveChatHarnessExecution('claude-subscription', 'unknown', undefined, {
       frozen: true,
@@ -306,7 +337,7 @@ describe('harness fallback diagnostics', () => {
       kind: 'harness-profile-fallback',
       transport: 'openai-responses',
       model: 'gpt-6.3-astra',
-      reason: 'default',
+      reason: 'unsupported-endpoint',
     })
     resolveChatHarnessExecution('codex-subscription', 'gpt-5.6-sol')
     expect(diag).toHaveBeenCalledTimes(2)

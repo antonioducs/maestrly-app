@@ -46,6 +46,41 @@ lists `models/gemini-4-argon`. A profile whose bindings apply on any transport d
 A model without a folder, or whose folder has no binding for the current transport, runs on the default
 profile. An invalid folder fails validation; it is never a silent fallback.
 
+## Behavioral profiles
+
+**Profiles adjust behavior, never capabilities.** For a new behavioral profile, replace only the
+style and work text and identify the prompt or behavior for session compatibility. Inherit the
+default layout, Ultra guidance, delegation, tools, permissions, memory, progress and context
+management. Leave the effort manifest unset so the runtime catalog stays authoritative, including
+future tiers. Compare both the effective harness and transport capabilities with the same model
+on `default`. A manifest can change the Responses protocol even if its effort list looks identical.
+
+| Profile folder | Bindings and exact aliases | Guidance |
+| --- | --- | --- |
+| `claude-opus-5-5` | All transports, `anthropic/claude-opus-5.5` | [Opus 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5) covers progress, cross-source context and reporting unfinished work. The host controls Ultra delegation. |
+| `claude-sonnet-5-5` | All transports, `anthropic/claude-sonnet-5.5` | [Sonnet 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5) covers initiative, scope, changing facts and checks that exercise a code change. |
+| `claude-fable-5-2` | All transports, `anthropic/claude-fable-5.2` | [Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2) covers routine failures, progress and self-contained reports. No per-read reminders. |
+| `gpt-6.3-astra` | Official OpenAI Responses, Codex and Cursor. Also `gpt-6.2-astra` and `gpt-6.2-sol` | [GPT-6.3](https://developers.openai.com/api/docs/guides/latest-model) and [GPT-6.2 Astra and Sol](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra) share audience and completion guidance. [OpenAI's prompting guidance](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra) supports removing redundant procedural rules. |
+| `gemini-4-carbon` | All transports, `models/gemini-4-carbon` and `google/gemini-4-carbon` | [Carbon](https://aistudio.google.com/learn/gemini-4-carbon-developer-guide) recommends measurable goals and repeatable checks against a baseline for long tasks. |
+
+Claude keeps the SDK's display choice. Progress updates do not require summarized reasoning.
+The catalog can still offer [xhigh and max](https://platform.claude.com/docs/en/build-with-claude/effort).
+Codex can still offer [persistent reasoning](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+`styleAndWork` replaces the entire default style and work section. Keep the shared working
+instructions and the clickable `file_path:line_number` format in each replacement.
+Codex standalone chats use this section. **`styleAndWork` does not reach Codex project threads.**
+They keep their native operating prompt and the existing Maestrly developer instructions.
+Setting a developer prefix would also switch the host instruction layout.
+
+Gemini 4 Neon and Hydrogen keep `default` and their [runtime thinking levels](https://aistudio.google.com/docs/thinking),
+including `xhigh`. Other GPT-6.x Sol, Terra and Luna ids also keep `default`. A shared effort tier
+or a similar name alone does not establish shared prompting guidance.
+
+Earlier profiles remain separate. The catalog also contains `default`, `claude-opus-5`,
+`claude-fable-5-1`, `gemini-3.8-flash`, `gemini-4-argon`, `gpt-5.6-sol` and `gpt-6-astra`.
+Existing transport-specific policies such as the original Astra context settings apply only to
+their own bindings.
+
 ## Configuration
 
 ```jsonc
@@ -111,8 +146,8 @@ configuration can restrict a transport but never enables a protocol that has no 
 example, BYOK Responses streams over HTTP/SSE, so steering and live reasoning stay off there whatever
 a profile claims.
 
-The default Codex subscription binding supplies four portable capabilities to models without a
-profile folder. Runtime and session restrictions still apply. A matched folder with no Codex binding
+The default Codex subscription binding supplies four portable capabilities to unprofiled models and
+behavioral profiles. Runtime and session restrictions still apply. A matched folder with no Codex binding
 (such as Sol 5.6) or a disabled profile keeps its previous runtime-only controls. These differences
 do not split the default session contract. The updated default Codex definition invalidates older
 snapshots once. Without an effort manifest the runtime catalog still supplies every effort.
@@ -130,7 +165,7 @@ snapshots once. Without an effort manifest the runtime catalog still supplies ev
 | `compaction`, `experimentalContext` (off) | Native compaction first and experimental context require an explicit profile opt-in. |
 
 On BYOK Responses, GPT-5.4 and later GPT-5 minors and GPT-6 or newer can defer tool schemas with
-`tool_search`. Models without a dedicated GPT-6 profile keep Maestrly tools and compaction, with
+`tool_search`. GPT-6 models on default or behavioral profiles keep Maestrly tools and compaction, with
 no explicit reasoning context override. A `harness-profile-fallback` diagnostic records the model,
 transport and reason when an execution uses the default profile.
 
@@ -151,13 +186,21 @@ compatibility group and a canonical hash of the effective definition (policies, 
 referenced texts). Changing a prompt invalidates saved sessions even if `profileVersion` is not bumped;
 CRLF/LF and a trailing newline do not. Volatile data (date, environment, user text) is never hashed.
 
+Switching from `default` to one of the behavioral profiles above changes the snapshot. A persisted
+native session with the previous snapshot restarts once on its next use. The conversation history
+stays in Maestrly. Later turns can resume under the new snapshot.
+The code reference updates for Opus 5 and Fable 5.1 and the progress wording updates for
+Gemini 3.8 Flash and 4 Argon also restart sessions with older snapshots once.
+
 Rows written before snapshots existed have a `NULL` snapshot and keep their previous transport
 checks. Any non-NULL snapshot that is corrupt or different blocks resume, and a frozen execution
 whose contract cannot be reproduced fails explicitly instead of switching profile.
 
 ## Adding a model
 
-When the model only needs existing strategies, create the folder and nothing else. This example is
+When the model only needs existing strategies, create the folder and nothing else. For a behavioral
+change, follow the profiles above. The synthetic example below also demonstrates how a separately
+supported transport policy can declare capabilities, efforts and hooks. This example is
 validated by `apps/desktop/test/unit/chat-harness-extension.test.ts`.
 
 `profiles/acme-orbit-2/config.json`:
