@@ -1948,10 +1948,15 @@ function providerKindOf(providerId: string): ChatProviderKind {
   return getProviderKind(getProvider(providerId))
 }
 
+/** Inspect a contract without recording a new execution in the fallback diagnostics. */
+function harnessMetadataOptions() {
+  return { metadataOnly: true, flags: captureHarnessFlags() }
+}
+
 /** Single filter for the Codex effort axis: the profile manifest, or the catalog when none is declared. */
 function codexSerializableReasoningEfforts(modelId: string, efforts: readonly string[]): string[] {
   const reasoning = harnessFor('codex-subscription', modelId, {
-    flags: captureHarnessFlags(),
+    ...harnessMetadataOptions(),
     runtimeReasoningEfforts: efforts,
   }).reasoning
   return reasoning.manifestEfforts ? [...reasoning.effectiveEfforts] : [...efforts]
@@ -2331,7 +2336,7 @@ async function runnerCapabilityMetaFallback(providerId: string, modelId: string)
       reasoningEfforts,
       fastModeCapability,
       nativeUltraMode:
-        harnessFor('codex-subscription', modelId, { flags: captureHarnessFlags() }).reasoning.nativeUltra &&
+        harnessFor('codex-subscription', modelId, harnessMetadataOptions()).reasoning.nativeUltra &&
         reasoningEfforts.includes('ultra'),
     }
   }
@@ -3189,9 +3194,8 @@ export async function effectiveModelMeta(
     const providerWindow = resolvedContext.maxNominal ?? undefined
     const effective = resolvedContext.effectiveEstimate ?? undefined
     const reasoningEfforts = codexModel?.supportedReasoningEfforts?.map((option) => option.reasoningEffort) ?? []
-    const nativeUltraProfile = harnessFor('codex-subscription', codexModel?.model ?? modelId, {
-      flags: captureHarnessFlags(),
-    }).reasoning.nativeUltra
+    const nativeUltraProfile = harnessFor('codex-subscription', codexModel?.model ?? modelId, harnessMetadataOptions())
+      .reasoning.nativeUltra
     const nativeUltraMode = Boolean(
       codexModel?.supportedReasoningEfforts?.some(
         (option) =>
@@ -3438,7 +3442,7 @@ export async function effectiveModelMeta(
       : null
   let reasoning: ResolvedHarness['reasoning'] | null = null
   try {
-    reasoning = resolveChatHarnessMetadata(providerId, modelId, { flags: captureHarnessFlags() }).harness.reasoning
+    reasoning = resolveChatHarnessMetadata(providerId, modelId, harnessMetadataOptions()).harness.reasoning
   } catch {
     // Missing provider metadata already degrades through the normal selector path.
   }
@@ -3938,9 +3942,7 @@ async function currentChatHistoryStats(
             mode,
             ...(mode === 'maestro' ? { maestro: freezeMaestroTurn(conversationId) } : {}),
             modelId: resolvedModel.modelId,
-            harness: harnessFor('cursor-subscription', selection.modelId, {
-              flags: captureHarnessFlags(),
-            }),
+            harness: harnessFor('cursor-subscription', selection.modelId, harnessMetadataOptions()),
             appToolsEnabled: appAccess.enabled,
             disabledAppToolGroups: appAccess.disabledGroups,
             maestrlyUltra: effort.ok && effort.maestrlyUltra,
@@ -3986,9 +3988,7 @@ async function currentChatHistoryStats(
     )
     if (runtimeReusable) {
       try {
-        const resolved = resolveChatModel(selection!.providerId, selection!.modelId, {
-          flags: captureHarnessFlags(),
-        })
+        const resolved = resolveChatModel(selection!.providerId, selection!.modelId, harnessMetadataOptions())
         runtimeReusable = stats.lastUsage?.contextIdentity === resolved.providerFingerprint
         if (
           runtimeReusable &&
@@ -4788,6 +4788,8 @@ async function startSendAttempt(
     const harnessFlagsAtAdmission = captureHarnessFlags()
     const admittedHarnessFor = (providerKind: ChatProviderKind, resolvedModelId?: string | null): ResolvedHarness => {
       const resolution = resolveHarnessContract(providerKind, behaviorRequestedModelId, {
+        // BYOK and Codex resolve their actual transport in the runner.
+        metadataOnly: providerKind === 'openai',
         resolvedModelId,
         flags: harnessFlagsAtAdmission,
       })
@@ -8649,7 +8651,8 @@ function backgroundIdentityCurrent(frozen: FrozenChatSelection): boolean {
     }
     return (
       hasApiKey(frozen.providerId) &&
-      resolveChatModel(frozen.providerId, frozen.modelId).providerFingerprint === frozen.providerFingerprint
+      resolveChatModel(frozen.providerId, frozen.modelId, { metadataOnly: true }).providerFingerprint ===
+        frozen.providerFingerprint
     )
   } catch {
     return false
@@ -9236,7 +9239,7 @@ export async function resolveFrozenChatSelection(
     return { ok: false, error: 'no-key' }
   } else {
     try {
-      providerFingerprint = resolveChatModel(selection.providerId, modelId).providerFingerprint
+      providerFingerprint = resolveChatModel(selection.providerId, modelId, { metadataOnly: true }).providerFingerprint
     } catch {
       /* BYOK without a resolvable fingerprint: proceed with only provider/model frozen. */
     }
@@ -9333,8 +9336,8 @@ export async function resolveFrozenChatSelection(
     }
   }
   const frozenHarness = harnessFor(providerKindOf(selection.providerId), modelId, {
+    ...harnessMetadataOptions(),
     resolvedModelId,
-    flags: captureHarnessFlags(),
   })
   const failoverRoute = await freezeFailoverRoute(
     {
@@ -9432,7 +9435,7 @@ async function revalidateGenericFrozenEffort(frozen: FrozenChatSelection): Promi
     const meta = await getProviderModelMeta(frozen.modelId, catalogProviderId)
     const advertised = meta?.reasoningEfforts ?? []
     const reasoning = resolveChatHarnessMetadata(frozen.providerId, frozen.modelId, {
-      flags: captureHarnessFlags(),
+      ...harnessMetadataOptions(),
       runtimeReasoningEfforts: advertised,
     }).harness.reasoning
     const efforts = reasoning.manifestEfforts ? [...reasoning.effectiveEfforts] : advertised
@@ -9485,8 +9488,8 @@ async function revalidateFrozenAccount(
   frozen: FrozenChatSelection
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const behaviorResolution = resolveHarnessContract(providerKindOf(frozen.providerId), frozen.modelId, {
+    ...harnessMetadataOptions(),
     resolvedModelId: frozen.resolvedModelId,
-    flags: captureHarnessFlags(),
     frozen: true,
     frozenBehaviorProfileId: frozen.behaviorProfileId ?? null,
   })
@@ -9685,7 +9688,8 @@ async function revalidateFrozenAccount(
   if (!hasApiKey(frozen.providerId)) return { ok: false, error: 'no-key' }
   if (frozen.providerFingerprint) {
     try {
-      if (resolveChatModel(frozen.providerId, frozen.modelId).providerFingerprint !== frozen.providerFingerprint) {
+      const current = resolveChatModel(frozen.providerId, frozen.modelId, { metadataOnly: true })
+      if (current.providerFingerprint !== frozen.providerFingerprint) {
         return { ok: false, error: 'executor-unavailable' }
       }
     } catch {

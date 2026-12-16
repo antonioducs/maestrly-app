@@ -61,20 +61,21 @@ export function officialOpenAIEndpoint(baseURL: string | undefined): boolean {
   }
 }
 
-function isOpenAIReasoningModel(modelId: string): boolean {
-  const id = modelId.toLowerCase()
-  return /^o(?:1|3|4)(?:-|$)/.test(id) || /^gpt-5(?:[.-]|$)/.test(id)
-}
+const O_SERIES = /^o\d+(?:-|$)/i
 
 export function isOpenAIModelId(modelId: string): boolean {
   const id = modelId.toLowerCase()
   const base = id.startsWith('ft:') ? id.slice(3) : id
-  return /^(?:gpt-|chatgpt-|o(?:1|3|4)(?:-|$)|codex(?:-|$))/.test(base)
+  return O_SERIES.test(base) || /^(?:gpt-|chatgpt-|codex(?:-|$))/.test(base)
 }
 
-function openAIMinor(modelId: string): number | null {
-  const match = /^gpt-5\.(\d+)(?:[.-]|$)/i.exec(modelId)
-  return match ? Number(match[1]) : null
+/** Parse the transport version only. A variant or dated snapshot never selects a behavioral profile. */
+function gptVersion(modelId: string): { major: number; minor: number } | null {
+  const match = /^gpt-([1-9]\d*)(?:\.(\d+)(?:\.\d+)*)?(?:-[a-z0-9][a-z0-9._-]*)?$/i.exec(modelId)
+  if (!match) return null
+  const major = Number(match[1])
+  const minor = Number(match[2] ?? 0)
+  return Number.isSafeInteger(major) && Number.isSafeInteger(minor) ? { major, minor } : null
 }
 
 /**
@@ -131,6 +132,7 @@ export function resolveTransportHarness(
       profile: 'legacy',
       capabilities: {
         ...LEGACY_CAPABILITIES,
+        parallelTools: kind === 'codex-subscription' && harness.capabilities.parallelTools,
         midTurnSteering: harness.capabilities.steering,
         asyncTools: harness.capabilities.asyncTools,
         liveReasoningUpdate: harness.capabilities.configurationUpdates,
@@ -140,11 +142,13 @@ export function resolveTransportHarness(
     }
   }
 
-  const reasoning = isOpenAIReasoningModel(modelId)
-  const minor = openAIMinor(modelId)
+  const version = gptVersion(modelId)
+  // The SDK's configurable models still support reasoning. The effort catalog decides whether to offer "none".
+  const reasoning = O_SERIES.test(modelId) || (version != null && version.major >= 5)
+  // Keep existing GPT-5 native tool and context policies scoped to that generation.
+  const gpt5Minor = version?.major === 5 ? version.minor : 0
   const gpt5CodexShell = /^gpt-5-codex(?:-|$)/i.test(modelId)
-  const modernResponses = minor != null && minor >= 4
-  const structuredPatch = gpt5CodexShell || (minor != null && minor >= 1)
+  const structuredPatch = gpt5CodexShell || gpt5Minor >= 1
   // A profile that publishes a manifest owns these axes; otherwise the legacy heuristics remain.
   const manifest = harness.reasoning.manifestEfforts != null
 
@@ -157,9 +161,9 @@ export function resolveTransportHarness(
       strictTools: true,
       parallelTools: manifest ? harness.capabilities.parallelTools : true,
       promptCacheKey: true,
-      reasoningContext: manifest ? harness.capabilities.reasoningContext : minor != null && minor >= 6,
-      nativeCompaction: manifest ? harness.capabilities.compaction : modernResponses,
-      toolSearch: modernResponses,
+      reasoningContext: manifest ? harness.capabilities.reasoningContext : gpt5Minor >= 6,
+      nativeCompaction: manifest ? harness.capabilities.compaction : gpt5Minor >= 4,
+      toolSearch: gpt5Minor >= 4 || (version != null && version.major >= 6),
       // The provider SDK documents local_shell only for the Codex family. Other GPTs keep bash.
       nativeShell: gpt5CodexShell,
       nativeApplyPatch: structuredPatch && supportsOpenAINativeApplyPatch(baseURL),

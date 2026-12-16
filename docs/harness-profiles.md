@@ -111,6 +111,29 @@ configuration can restrict a transport but never enables a protocol that has no 
 example, BYOK Responses streams over HTTP/SSE, so steering and live reasoning stay off there whatever
 a profile claims.
 
+The default Codex subscription binding supplies four portable capabilities to models without a
+profile folder. Runtime and session restrictions still apply. A matched folder with no Codex binding
+(such as Sol 5.6) or a disabled profile keeps its previous runtime-only controls. These differences
+do not split the default session contract. The updated default Codex definition invalidates older
+snapshots once. Without an effort manifest the runtime catalog still supplies every effort.
+
+| Default Codex claim | Effect |
+| --- | --- |
+| `steering` | Allow a follow-up to reach the active turn when the session supports it. |
+| `configurationUpdates` | Allow live effort changes within the advertised catalog. |
+| `asyncTools` | Reflect asynchronous user input support. Only profiles with an async developer prefix add guidance. |
+| `parallelTools` | Report support for parallel calls. The host scheduler and permission checks still apply. |
+| `responsesTools` (off) | Codex has no harness switch for the BYOK Responses tool format. |
+| `persistedReasoning` (off) | The Responses adapter uses this for message phases. Codex resumes its own thread. |
+| `encryptedReasoning` (off) | The BYOK ledger handles encrypted items. Codex exposes no equivalent replay control here. |
+| `reasoningContext` (off) | Leave the reasoning window to the provider. Codex does not send the BYOK `all_turns` option. |
+| `compaction`, `experimentalContext` (off) | Native compaction first and experimental context require an explicit profile opt-in. |
+
+On BYOK Responses, GPT-5.4 and later GPT-5 minors and GPT-6 or newer can defer tool schemas with
+`tool_search`. Models without a dedicated GPT-6 profile keep Maestrly tools and compaction, with
+no explicit reasoning context override. A `harness-profile-fallback` diagnostic records the model,
+transport and reason when an execution uses the default profile.
+
 Host contracts are composed outside profile text and cannot be removed by configuration: mode
 contracts and restrictions (Ask, Plan, Design, Maestro), the actual toolset, permissions, memory
 and project guidance, Maestro swarm contract and account identity.
