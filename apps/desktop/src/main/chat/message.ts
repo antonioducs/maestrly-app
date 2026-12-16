@@ -685,7 +685,7 @@ export function toModelMessages(
         } else if (f.kind === 'audio' || f.kind === 'video') {
           content.push({ type: 'text', text: droppedMediaText(f) })
         }
-        // hidden = injected inline @ mention (f.name already starts with @); otherwise an actual attachment.
+        // Older messages can contain hidden snapshots of @file references.
         else if (f.hidden)
           content.push({
             type: 'text',

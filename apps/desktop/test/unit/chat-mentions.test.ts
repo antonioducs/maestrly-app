@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { findMentions } from '../../src/shared/chat-mentions'
 
-/** Shared @file/@folder mention parsing for main-process injection and renderer chips. */
+/** Shared @file/@folder mention parsing for composer and transcript chips. */
 describe('findMentions', () => {
   it('finds a simple mention and returns the @ index', () => {
     const text = 'look at @src/store.ts here'
