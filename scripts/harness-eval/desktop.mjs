@@ -157,10 +157,15 @@ export async function conversation(job, env) {
           .locator('button[aria-selected] span[title="' + modelId + '"]')
           .first()
           .click()
-        await page.waitForFunction(
-          async ({ id, modelId }) => (await window.api.chatGetSelection(id))?.modelId === modelId,
-          { id, modelId }
-        )
+        // Poll from Node: page.waitForFunction treats an async predicate's Promise as truthy and returns at once,
+        // before the product validates the new provider's model and stores the selection.
+        const deadline = Date.now() + 30000
+        for (;;) {
+          const selected = await call('chatGetSelection', id)
+          if (selected?.providerId === providerId && selected.modelId === modelId) break
+          if (Date.now() > deadline) throw Error('Model picker did not select ' + modelId)
+          await sleep(200)
+        }
       } else await ok('chatSetSelection', id, { providerId, modelId })
       await ok('chatSetMode', id, step.mode)
       const expected = write ? 'full' : 'ask'
@@ -187,13 +192,15 @@ export async function conversation(job, env) {
       await ok('chatSetFastMode', id, false)
       await ok('chatSetReasoning', id, job.effort)
       const selection = await call('chatGetSelection', id)
-      if (
-        selection?.modelId !== modelId ||
-        selection.providerId !== providerId ||
-        (await call('chatGetReasoning', id)) !== job.effort ||
-        (await call('chatGetMode', id)) !== step.mode
-      )
-        throw Error('Selection mismatch')
+      const actual = {
+        providerId: selection?.providerId,
+        modelId: selection?.modelId,
+        reasoning: await call('chatGetReasoning', id),
+        mode: await call('chatGetMode', id),
+      }
+      const wanted = { providerId, modelId, reasoning: job.effort, mode: step.mode }
+      if (JSON.stringify(actual) !== JSON.stringify(wanted))
+        throw Error('Selection mismatch: ' + JSON.stringify(actual) + ' instead of ' + JSON.stringify(wanted))
       const offset = diagnostic().length
       await ok('chatSend', id, step.text)
       let harness = null
