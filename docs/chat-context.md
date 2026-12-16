@@ -939,8 +939,10 @@ history, Debugger and Artifacts separately. Expand **Maestrly tools** in
 the conversation's **+** menu to change its groups. Changing one group pins only
 that group's choice; the others continue to inherit the global settings.
 
-A disabled group removes its tools from the next turn's catalog, including
-delegated workers. Conversation history also covers `plan_read`. The existing mode limits and permission rules still apply.
+A disabled group removes its tools from the next turn's active catalog, including
+delegated workers. Codex can still display a declaration from the thread, but Maestrly
+refuses calls to disabled tools. Conversation history also covers `plan_read`.
+The existing mode limits and permission rules still apply.
 Bots keep their Maestrly tools enabled and ignore these group choices.
 
 The Memory group controls memory tools, including personal memory tools. Memory
@@ -958,6 +960,20 @@ and Artifacts tools are loaded the same way on those subscriptions, on the OpenA
 Responses models that support it and on Google Antigravity; other models still
 receive them with every request, so turn off the groups you do not use. The tools
 to save, search and read memory and conversation history stay loaded.
+
+### Codex subscription continuity
+
+Changing between Ask, Plan, Agent and Design or changing permission levels keeps
+the same Codex thread and its native history. This also applies to standalone chats.
+Maestro keeps its own project experience. When native shell or web search availability
+changes, Maestrly unloads the in-memory session and resumes the same saved thread.
+Background terminals can close during that transition. Codex can append updated tool
+declarations and permissions to history. Cache hits depend on the service.
+
+The first turn after upgrading an older binding starts a new thread using the usual
+context transfer. A different account, incompatible harness, changed project
+instructions, plugin tool hooks, or changes to the registered external tool set can
+also require a fresh thread.
 
 ## Skill catalog
 

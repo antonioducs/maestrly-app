@@ -124,6 +124,11 @@ a tool exists, then reads its schema when it needs it (`chat/mcp-discovery.ts`,
   `ToolSearch`, its only built-in, and registers them without `alwaysLoad`:
   Claude Code announces their names, and the model loads a schema when it needs
   one. Claude Code defers nothing while `ToolSearch` is off.
+  Codex root threads group eager tools in `maestrly_host` and on-demand
+  schemas in `maestrly_deferred`, keeping host names out of the native
+  alphabetical list. The active turn supplies a compact index. Delegation
+  and media tools use a loopback MCP server for parallel calls and media
+  output. Both paths consult the current turn's executable tool map.
 - **Every other runtime** (Cursor, Google Antigravity, API keys without tool
   search, Grok, and subagents on any of them). No wrapper is
   built. `mcp_search` carries an index of tool names within a fixed budget (a

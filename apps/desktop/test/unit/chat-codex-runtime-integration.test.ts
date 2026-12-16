@@ -1,5 +1,9 @@
+import {
+  rememberNativeTools,
+  unsubscribeIfNativeToolsChanged,
+} from '../../src/main/chat/codex-subscription/thread-config'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import http from 'node:http'
 import { createRequire } from 'node:module'
@@ -958,6 +962,394 @@ describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime'
       await removeTemporaryDirectory(codexHome)
     }
   }, 60_000)
+
+  it(
+    'deduplicates mode context and blocks native edits, commands and terminal input after a downgrade',
+    async () => {
+      const codexHome = mkdtempSync(path.join(os.tmpdir(), 'maestrly-codex-mode-switch-'))
+      const workspace = path.join(codexHome, 'workspace')
+      mkdirSync(workspace, { recursive: true })
+      writeFileSync(
+        path.join(workspace, 'probe-tty.cjs'),
+        [
+          "const fs = require('node:fs')",
+          'const marker = process.argv[2]',
+          "process.stdout.write('SESSION_READY\\n')",
+          "process.stdin.setEncoding('utf8')",
+          "process.stdin.on('data', (chunk) => {",
+          '  fs.appendFileSync(marker, chunk)',
+          "  process.stdout.write('GOT:' + chunk)",
+          '})',
+          'setTimeout(() => process.exit(0), 20_000)',
+        ].join('\n'),
+        'utf8'
+      )
+      writeFileSync(
+        path.join(workspace, 'probe-exec.cjs'),
+        "require('node:fs').writeFileSync(process.argv[2], 'EXECUTED', 'utf8')\n",
+        'utf8'
+      )
+
+      const model = 'gpt-5.6-sol'
+      const askModeContext = 'Maestrly Ask mode: read-only guidance without local environment execution.'
+      const agentFullModeContext = 'Maestrly Agent Full mode: full local workspace environment enabled.'
+
+      type CapturedInputItem = {
+        type?: string
+        role?: string
+        call_id?: string
+        content?: unknown
+        output?: unknown
+      }
+      type CapturedTool = {
+        type?: string
+        name?: string
+        defer_loading?: boolean
+        tools?: CapturedTool[]
+      }
+      type CapturedRequest = {
+        model?: string
+        input?: CapturedInputItem[]
+        tools?: CapturedTool[]
+      }
+
+      const requests: CapturedRequest[] = []
+      const hostToolCalls: Array<{ method: string; params: unknown }> = []
+      let pendingCalls: object[] = []
+      const command = (call_id: string, name: string, args: object, namespace?: string) => ({
+        type: 'function_call',
+        call_id,
+        name,
+        arguments: JSON.stringify(args),
+        namespace,
+      })
+      const patch = (call_id: string, file: string) => ({
+        type: 'custom_tool_call',
+        call_id,
+        name: 'apply_patch',
+        input: `*** Begin Patch\n*** Add File: ${file}\n+agent full ok\n*** End Patch\n`,
+      })
+      const output = (callId: string) => {
+        const item = requests
+          .at(-1)
+          ?.input?.find((entry) => entry.type?.endsWith('_output') && entry.call_id === callId)
+        return typeof item?.output === 'string' ? item.output : JSON.stringify(item ?? {})
+      }
+      const provider = http.createServer((req, res) => {
+        let body = ''
+        req.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')))
+        req.on('end', () => {
+          requests.push(JSON.parse(body) as CapturedRequest)
+          const id = `resp_${requests.length}`
+          const items = pendingCalls.length
+            ? pendingCalls.splice(0)
+            : [
+                {
+                  type: 'message',
+                  role: 'assistant',
+                  id: `msg_${requests.length}`,
+                  content: [{ type: 'output_text', text: 'ok' }],
+                },
+              ]
+          const events = [
+            { type: 'response.created', response: { id } },
+            ...items.map((item) => ({ type: 'response.output_item.done', item })),
+            { type: 'response.completed', response: { id } },
+          ]
+          res
+            .writeHead(200, { 'Content-Type': 'text/event-stream' })
+            .end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
+        })
+      })
+
+      let client: CodexAppServerClient | null = null
+      let threadId = ''
+      try {
+        await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve))
+        const port = (provider.address() as { port: number }).port
+        const catalogPath = path.join(codexHome, 'catalog.json')
+        writeFileSync(
+          catalogPath,
+          JSON.stringify({
+            models: [
+              modelFixture({
+                slug: model,
+                shell_type: 'unified_exec',
+                apply_patch_tool_type: 'freeform',
+                supports_search_tool: true,
+              }),
+            ],
+          }),
+          'utf8'
+        )
+        writeFileSync(
+          path.join(codexHome, 'config.toml'),
+          [
+            `model = "${model}"`,
+            'model_provider = "mock"',
+            '[model_providers.mock]',
+            'name = "mock"',
+            `base_url = "http://127.0.0.1:${port}/v1"`,
+            'wire_api = "responses"',
+            'request_max_retries = 0',
+            'stream_max_retries = 0',
+          ].join('\n'),
+          'utf8'
+        )
+
+        const specs = [
+          {
+            type: 'function' as const,
+            name: 'read_doc',
+            description: 'Reads a document.',
+            inputSchema: { type: 'object', properties: {} },
+          },
+          {
+            type: 'function' as const,
+            name: 'notes_append_page',
+            description: 'Appends to a note.',
+            inputSchema: { type: 'object', properties: {} },
+            deferLoading: true,
+          },
+        ]
+        const registrations = dynamicToolRegistrations(specs, true)
+        client = await CodexAppServerClient.connect({
+          binaryPath: expectedBinary,
+          binaryArgs: [...APP_SERVER_ARGS, ...modelCatalogOverrideArgs(catalogPath)],
+          clientInfo: {
+            name: 'maestrly-test',
+            title: 'Maestrly Test',
+            version: '0.0.0',
+          },
+          capabilities: { experimentalApi: true },
+          cwd: workspace,
+          env: { CODEX_HOME: codexHome, HOME: codexHome },
+          unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
+          unsetEnvPrefixes: CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
+          defaultRequestTimeoutMs: process.platform === 'win32' ? 30_000 : 15_000,
+          serverRequestHandler: (request) => {
+            hostToolCalls.push({
+              method: request.method,
+              params: request.params,
+            })
+            return {
+              contentItems: [{ type: 'inputText', text: 'host read ok' }],
+              success: true,
+            }
+          },
+        })
+
+        const active = client
+        const runTurn = async (
+          phase: string,
+          text: string,
+          params: Omit<Parameters<CodexAppServerClient['startTurn']>[0], 'threadId' | 'input'>
+        ) => {
+          const startIndex = requests.length
+          const completed = new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`Turn ${phase} did not complete`)), 20_000)
+            const unsubscribe = active.onNotification(({ method, params: notificationParams }) => {
+              if (method === 'turn/completed' && (notificationParams as { threadId: string }).threadId === threadId) {
+                clearTimeout(timer)
+                unsubscribe()
+                resolve()
+              }
+            })
+          })
+          await Promise.all([
+            active.startTurn({
+              threadId,
+              input: [codexTextInput(text)],
+              ...params,
+            }),
+            completed,
+          ])
+          return requests.slice(startIndex)
+        }
+
+        const started = await client.startThread({
+          cwd: workspace,
+          model,
+          modelProvider: 'mock',
+          ephemeral: false,
+          sandbox: 'read-only',
+          approvalPolicy: 'untrusted',
+          environments: [],
+          dynamicTools: registrations,
+        } as Parameters<CodexAppServerClient['startThread']>[0] & {
+          environments: []
+          dynamicTools: unknown[]
+        })
+        threadId = started.thread.id
+
+        const askTurnParams = {
+          ...codexTurnSettings('default', model, undefined, null, {
+            maestrly_mode: { kind: 'application', value: askModeContext },
+          }),
+          environments: [] as const,
+          approvalPolicy: 'untrusted' as const,
+          sandboxPolicy: { type: 'readOnly' as const, networkAccess: false },
+        }
+
+        const [askReq1] = await runTurn('ask-1', 'first ask turn', askTurnParams)
+        const [askReq2] = await runTurn('ask-2', 'second ask turn', askTurnParams)
+        const [askReq3] = await runTurn('ask-3', 'third ask turn', askTurnParams)
+
+        const developerItems = (req: CapturedRequest): CapturedInputItem[] =>
+          (req.input ?? []).filter((item) => item.role === 'developer')
+        const developerTextsMatching = (req: CapturedRequest, tag: string): string[] =>
+          developerItems(req)
+            .map((item) => JSON.stringify(item.content ?? ''))
+            .filter((text) => text.includes(tag))
+        const topLevelToolNames = (req: CapturedRequest): string[] =>
+          (req.tools ?? []).map((tool) => tool.name).filter((name): name is string => typeof name === 'string')
+
+        // Three unchanged additionalContext applications must not duplicate mode context or grow developer items.
+        expect(developerTextsMatching(askReq1, '<maestrly_mode>')).toHaveLength(1)
+        expect(developerTextsMatching(askReq2, '<maestrly_mode>')).toHaveLength(1)
+        expect(developerTextsMatching(askReq3, '<maestrly_mode>')).toHaveLength(1)
+        expect(developerTextsMatching(askReq1, '<maestrly_mode>')[0]).toContain(askModeContext)
+        expect(developerItems(askReq2)).toHaveLength(developerItems(askReq1).length)
+        expect(developerItems(askReq3)).toHaveLength(developerItems(askReq1).length)
+
+        const askPermissions1 = developerTextsMatching(askReq1, '<permissions instructions>')
+        expect(askPermissions1).toHaveLength(1)
+        expect(askPermissions1[0]).toContain('read-only')
+        expect(askPermissions1[0]).toContain('unless-trusted')
+        expect(developerTextsMatching(askReq2, '<permissions instructions>')).toHaveLength(1)
+        expect(developerTextsMatching(askReq3, '<permissions instructions>')).toHaveLength(1)
+
+        // Root dynamic tools expose eager maestrly_host upfront while maestrly_deferred stays behind tool_search.
+        expect(askReq1.tools).toContainEqual(
+          expect.objectContaining({
+            type: 'namespace',
+            name: 'maestrly_host',
+            tools: [expect.objectContaining({ name: 'read_doc' })],
+          })
+        )
+        const hostNamespace = (askReq1.tools ?? []).find((tool) => tool.name === 'maestrly_host')
+        expect(hostNamespace?.tools?.[0]?.defer_loading).not.toBe(true)
+        expect(topLevelToolNames(askReq1)).not.toContain('maestrly_deferred')
+        expect(askReq1.tools).toContainEqual(expect.objectContaining({ type: 'tool_search' }))
+
+        // Ask turns with environments: [] must not advertise native environment tools.
+        for (const askReq of [askReq1, askReq2, askReq3]) {
+          expect(topLevelToolNames(askReq)).not.toContain('exec_command')
+          expect(topLevelToolNames(askReq)).not.toContain('write_stdin')
+          expect(topLevelToolNames(askReq)).not.toContain('apply_patch')
+        }
+
+        // Upgrade same thread: Ask -> Agent Full with local environment, approvalPolicy never, dangerFullAccess.
+        pendingCalls = [
+          command('open_tty', 'exec_command', { cmd: 'node probe-tty.cjs tty-stdin.txt', yield_time_ms: 1000 }),
+          patch('allow_patch', 'allowed-patch.txt'),
+        ]
+        const agentReqs = await runTurn('agent-full', 'upgrade to agent full', {
+          ...codexTurnSettings('default', model, undefined, null, {
+            maestrly_mode: {
+              kind: 'application',
+              value: agentFullModeContext,
+            },
+          }),
+          environments: [{ environmentId: 'local', cwd: workspace }],
+          approvalPolicy: 'never',
+          sandboxPolicy: { type: 'dangerFullAccess' },
+        })
+        expect(agentReqs.length).toBeGreaterThanOrEqual(2)
+        expect(topLevelToolNames(agentReqs[0])).toEqual(
+          expect.arrayContaining(['exec_command', 'write_stdin', 'apply_patch'])
+        )
+        const agentModeContexts = developerTextsMatching(agentReqs[0], '<maestrly_mode>')
+        expect(agentModeContexts).toHaveLength(2)
+        expect(agentModeContexts.at(-1)).toContain(agentFullModeContext)
+        const agentPermissions = developerTextsMatching(agentReqs[0], '<permissions instructions>')
+        expect(agentPermissions).toHaveLength(2)
+        expect(agentPermissions.at(-1)).toContain('danger-full-access')
+        expect(agentPermissions.at(-1)).toContain('Approval policy is currently never')
+        const ttyOutput = output('open_tty')
+        const liveSessionId = Number(/session\s+ID\s+(\d+)/i.exec(ttyOutput)?.[1])
+        expect(ttyOutput).toContain('SESSION_READY')
+        expect(liveSessionId).toEqual(expect.any(Number))
+        expect(liveSessionId!).toBeGreaterThan(0)
+        expect(output('allow_patch')).toContain('allowed-patch.txt')
+        expect(readFileSync(path.join(workspace, 'allowed-patch.txt'), 'utf8')).toContain('agent full ok')
+
+        // Downgrade same thread: Agent Full -> Ask with environments: [], readOnly, untrusted.
+        pendingCalls = [
+          command('blocked_exec', 'exec_command', { cmd: 'node probe-exec.cjs blocked-exec.txt', yield_time_ms: 1000 }),
+          patch('blocked_patch', 'blocked-patch.txt'),
+          command('blocked_stdin', 'write_stdin', {
+            session_id: liveSessionId,
+            chars: 'LEAKED_STDIN\n',
+            yield_time_ms: 500,
+          }),
+          command('host_read', 'read_doc', {}, 'maestrly_host'),
+          {
+            type: 'tool_search_call',
+            call_id: 'search_deferred',
+            execution: 'client',
+            arguments: { query: 'notes_append_page' },
+          },
+        ]
+        const downgradedReqs = await runTurn('ask-downgraded', 'downgrade back to ask', askTurnParams)
+        expect(downgradedReqs.length).toBeGreaterThanOrEqual(2)
+        expect(topLevelToolNames(downgradedReqs[0])).not.toContain('exec_command')
+        expect(topLevelToolNames(downgradedReqs[0])).not.toContain('write_stdin')
+        expect(topLevelToolNames(downgradedReqs[0])).not.toContain('apply_patch')
+        const downgradedModeContexts = developerTextsMatching(downgradedReqs[0], '<maestrly_mode>')
+        expect(downgradedModeContexts).toHaveLength(3)
+        expect(downgradedModeContexts.at(-1)).toContain(askModeContext)
+        const downgradedPermissions = developerTextsMatching(downgradedReqs[0], '<permissions instructions>')
+        expect(downgradedPermissions).toHaveLength(3)
+        expect(downgradedPermissions.at(-1)).toContain('read-only')
+        expect(downgradedPermissions.at(-1)).toContain('unless-trusted')
+
+        // All three native tool attempts must be blocked by the runtime with no side effects,
+        // while maestrly_host dynamic tools remain callable on the downgraded thread.
+        expect(output('blocked_exec')).toContain('unsupported call: exec_command')
+        expect(output('blocked_patch')).toContain('unsupported custom tool call: apply_patch')
+        expect(output('blocked_stdin')).toContain('unsupported call: write_stdin')
+        expect(output('host_read')).toContain('host read ok')
+        expect(output('search_deferred')).toContain('maestrly_deferred')
+        expect(output('search_deferred')).toContain('notes_append_page')
+        expect(hostToolCalls).toEqual([
+          expect.objectContaining({
+            method: 'item/tool/call',
+            params: expect.objectContaining({ tool: 'read_doc' }),
+          }),
+        ])
+        expect(existsSync(path.join(workspace, 'blocked-exec.txt'))).toBe(false)
+        expect(existsSync(path.join(workspace, 'blocked-patch.txt'))).toBe(false)
+        expect(existsSync(path.join(workspace, 'tty-stdin.txt'))).toBe(false)
+
+        // Controlled Agent needs a loaded local environment for native patch but no native shell.
+        rememberNativeTools(active, threadId, 'full')
+        await unsubscribeIfNativeToolsChanged(active, threadId, 'controlled', new AbortController().signal)
+        const resumed = await active.resumeThread({
+          threadId,
+          model,
+          cwd: workspace,
+          sandbox: 'read-only',
+          config: { 'features.shell_tool': false },
+        })
+        expect(resumed.thread.id).toBe(threadId)
+        const [controlled] = await runTurn('agent-ask', 'use the broker', {
+          ...askTurnParams,
+          environments: [{ environmentId: 'local', cwd: workspace }],
+          additionalContext: { maestrly_mode: { kind: 'application', value: 'Agent with approvals' } },
+        })
+        expect(topLevelToolNames(controlled)).toContain('apply_patch')
+        expect(topLevelToolNames(controlled)).not.toContain('exec_command')
+        expect(topLevelToolNames(controlled)).not.toContain('write_stdin')
+      } finally {
+        if (threadId) await client?.deleteThread({ threadId }).catch(() => undefined)
+        await client?.close({ gracePeriodMs: 1_000 })
+        await new Promise<void>((resolve) => provider.close(() => resolve()))
+        await removeTemporaryDirectory(codexHome)
+      }
+    },
+    process.platform === 'win32' ? 90_000 : 60_000
+  )
 
   it(
     'completes isolated real app-server handshakes',

@@ -311,12 +311,18 @@ export function hostAppToolsSection(
   appToolsEnabled: boolean,
   hasNotesTab: boolean,
   mode: ChatBehavior,
-  disabledGroups: readonly AppToolGroup[] = []
+  disabledGroups: readonly AppToolGroup[] = [],
+  memoryToolsEnabled = true
 ): string {
   if (isBotMode())
     return `\n\nMaestrly app tools: ${appToolsEnabled ? BOT_APP_TOOLS_GUIDANCE : 'Use only tools actually exposed in this turn.'}`
   const capabilityMode = capabilityBehaviorFor(mode)
   const groups = appToolPromptGroups(hasNotesTab, mode, disabledGroups)
+  if (!memoryToolsEnabled) {
+    groups.listed = groups.listed.filter((group) => group !== 'memory')
+    groups.preferred = groups.preferred.filter((group) => group !== 'memory')
+    groups.restricted = groups.restricted.filter((entry) => !entry.startsWith('memory '))
+  }
   const appToolGroups = groups.listed.join(', ')
   const appToolPrefixes = groups.listed.map((group) => `${group}_*`).join(', ')
   const preferredDrawerTools = groups.preferred.map((group) => `${group}_*`).join('/')
@@ -390,6 +396,183 @@ function standaloneCapabilities(mode: ChatBehavior): string {
   return `Use available tools for the requested task. Verify changes in proportion to risk. Permission-sensitive actions remain governed by the selected permission policy.`
 }
 
+function standaloneSessionSections(input: MaestrlyBasePromptInput): { isBot: boolean; sections: string[] } {
+  const styleAndWork = input.harness.prompts.styleAndWork
+  const isBot = Boolean(botIdentityPrompt(input.cwd))
+  const chatStyle = input.harness.prompts.chatStyle?.trim() ?? ''
+  const scopeLine = isBot
+    ? `This is your persistent bot conversation, with no project or repository. Your durable memory is described in the "# Memory" section when present. The private working directory is ${input.cwd}.`
+    : `This is a standalone conversation, with no project or repository. The private working directory is ${input.cwd}.`
+  const discovery = isBot
+    ? 'Do not discover project instructions in this directory or its ancestors, or infer a repository.'
+    : 'Do not discover project instructions in this directory or its ancestors, consult workspace memory, or infer a repository.'
+  return {
+    isBot,
+    sections: [
+      `You are a general assistant inside the Maestrly app. Reply in the user's language, in Markdown.
+${scopeLine}
+This directory is not an OS sandbox. Ordinary conversation needs no file inspection, tests or commits. Coding guidance applies only to requested file or code work.
+${discovery} Online research requires an actually available tool: when available, use web_search to search and webfetch to read a specific URL. Never claim to have searched without calling a search tool.`,
+      chatStyle,
+      isBot ? '' : assistantRolePrompt(input.conversationId),
+      harnessBehaviorHeader(input.harness) ?? '',
+      botIdentityPrompt(input.cwd),
+      botTaskPolicyPrompt(input.conversationId),
+      HOST_WORKING_AGREEMENT,
+      standaloneProfileText(styleAndWork, { chatStyle: Boolean(chatStyle) }),
+    ],
+  }
+}
+
+export type HostSessionInstructionsInput = MaestrlyBasePromptInput & {
+  /** True when the provider runtime supplies its own operating prompt (for example, Astra on Codex). */
+  nativeOperatingPrompt: boolean
+}
+
+export type HostTurnGuidanceInput = HostSessionInstructionsInput & {
+  /** Whether memory tools (such as `memory_read`) are actually exposed in this turn's catalog. */
+  memoryToolsEnabled: boolean
+}
+
+const HOST_NATIVE_SESSION_PREAMBLE =
+  'Keep native runtime instructions. Maestrly renders GFM and Mermaid. Use relevant host tools and the available user-question tool for necessary decisions.'
+
+const HOST_TURN_GUIDANCE_HEADER =
+  '# Current turn host guidance\nThis guidance supersedes previous mode and tool instructions. Use the latest version of each catalog.'
+
+/**
+ * Stable host session instructions for Codex and other native runtimes that preserve a session across turns.
+ * Keeps identity, standalone style, assistant/bot context, rendering and the working agreement invariant across
+ * mode, tool-access, design, memory and generated-interface switches so those changes stay turn-scoped.
+ *
+ * Skills, subagents, Maestro snapshots, Ultra overlays, shell environment, profile prefixes and project context
+ * are composed separately by each runtime.
+ */
+export function buildHostSessionInstructions(input: HostSessionInstructionsInput): string {
+  if (input.scope === 'standalone') {
+    const { sections } = standaloneSessionSections(input)
+    return [...sections, HOST_RENDERING.trim()].filter(Boolean).join('\n\n')
+  }
+  return [
+    input.nativeOperatingPrompt ? '' : HOST_NATIVE_SESSION_PREAMBLE,
+    harnessBehaviorHeader(input.harness) ?? '',
+    HOST_WORKING_AGREEMENT,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+function hostPlanTurnInstructions(): string {
+  const handoff = isBotMode() ? 'present the plan in chat' : 'submit the plan with `review_plan` and stop'
+  return `Plan mode: investigate read-only, then ${handoff}.`
+}
+
+function hostProjectModeGuidance(mode: ChatBehavior, nativeOperatingPrompt: boolean): string {
+  if (nativeOperatingPrompt) {
+    if (mode === 'plan') return hostPlanTurnInstructions()
+    if (mode === 'ask') return 'Ask mode is read-only. Do not edit files or run commands.'
+    if (mode === 'design') return 'Design mode has Agent-equivalent capabilities under the selected permissions.'
+    return `${mode === 'maestro' ? 'Maestro' : 'Agent'} mode: complete and verify authorized work within the selected permissions.`
+  }
+  if (mode === 'plan') return `This turn is ${hostPlanTurnInstructions()}`
+  if (mode === 'ask') {
+    return (
+      'This turn is Ask mode: investigate with the supplied read-only Maestrly readers when useful and answer ' +
+      'from the real project. Do not modify files, run commands, or call mutating app, MCP, or skill tools. ' +
+      HOST_ASK_DISPATCH_GUIDANCE
+    )
+  }
+  if (mode === 'design') {
+    return 'This turn is Design mode with Agent-equivalent capabilities under the selected permissions.'
+  }
+  if (mode === 'maestro') {
+    return 'This turn is Maestro mode with Agent-equivalent capabilities under the selected permissions.'
+  }
+  return 'This turn is Agent mode: carry the task through to a verified result within the selected permissions.'
+}
+
+function hostStandaloneModeGuidance(mode: ChatBehavior): string {
+  const capabilities = standaloneCapabilities(mode)
+  if (mode === 'ask' || mode === 'plan') return capabilities
+  return `${mode === 'design' ? 'DESIGN MODE' : 'AGENT MODE'}: ${capabilities}`
+}
+
+function hostStandaloneToolAccess(input: HostTurnGuidanceInput, isBot: boolean): string {
+  if (input.appToolsEnabled) {
+    const disabledNote = input.disabledAppToolGroups?.length
+      ? appToolPromptGroups(input.hasNotesTab, input.mode, input.disabledAppToolGroups).disabledNote
+      : ''
+    return `Use only authorized Maestrly tools.${disabledNote} Deferred tools may require tool search or a wrapper call.`
+  }
+  return isBot
+    ? 'General Maestrly app tools are disabled; use only the exposed catalog.'
+    : 'General Maestrly app tools are disabled. Personal memory tools may be available separately; use only the exposed catalog.'
+}
+
+function hostTurnGenUiSection(generatedInterfaces: boolean | undefined, previewAvailable: boolean): string {
+  if (generatedInterfaces === false) {
+    return 'Generated interfaces are disabled for this turn; reply in Markdown without interactive interface blocks.'
+  }
+  return hostGenUiSection(generatedInterfaces, previewAvailable).trim()
+}
+
+/**
+ * Volatile per-turn host guidance paired with `buildHostSessionInstructions` for Codex and other native runtimes.
+ * Carries active mode boundaries, current tool access, Design mode rules, memory tool guidance and generated-interface
+ * state, explicitly superseding previous turn guidance on every switch.
+ *
+ * Skills, subagents, Maestro snapshots, Ultra overlays, shell environment, profile prefixes and project context
+ * are composed separately by each runtime.
+ */
+export function buildHostTurnGuidance(
+  input: HostTurnGuidanceInput,
+  options?: { separateInterfaces?: boolean }
+): string {
+  const designPrompt = hostDesignPrompt(input.mode, input.appToolsEnabled, input.disabledAppToolGroups)
+  const genUi = options?.separateInterfaces
+    ? ''
+    : hostTurnGenUiSection(input.generatedInterfaces, input.appToolsEnabled)
+  if (input.scope === 'standalone') {
+    const isBot = Boolean(botIdentityPrompt(input.cwd))
+    const memoryEnabled = !isBot && input.memoryToolsEnabled && !input.disabledAppToolGroups?.includes('memory')
+    return [
+      HOST_TURN_GUIDANCE_HEADER,
+      hostUsingTools(input),
+      hostStandaloneModeGuidance(input.mode),
+      hostStandaloneToolAccess(input, isBot),
+      designPrompt,
+      isBot
+        ? ''
+        : personalMemoryGuidance(
+            memoryEnabled && capabilityBehaviorFor(input.mode) === 'agent',
+            memoryEnabled ? memoryReaders : []
+          ),
+      genUi,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  }
+  const memoryEnabled = input.memoryToolsEnabled && !input.disabledAppToolGroups?.includes('memory')
+  return [
+    HOST_TURN_GUIDANCE_HEADER,
+    hostProjectModeGuidance(input.mode, input.nativeOperatingPrompt),
+    !input.appToolsEnabled && capabilityBehaviorFor(input.mode) !== 'agent'
+      ? 'Only the listed readers and authorized handoffs are available. Never access the app via HTTP or local credentials.'
+      : hostAppToolsSection(
+          input.appToolsEnabled,
+          input.hasNotesTab,
+          input.mode,
+          input.disabledAppToolGroups,
+          input.memoryToolsEnabled
+        ).trim(),
+    designPrompt,
+    hostProjectMemoryGuidance(input.mode, memoryEnabled),
+    genUi,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 /**
  * Mode-aware base prompt shared by every non-Responses transport. Tool descriptions must match the
  * actual toolset: models otherwise assume tools exist and emit calls the harness cannot serve.
@@ -398,32 +581,15 @@ export function buildMaestrlyBasePrompt(input: MaestrlyBasePromptInput): string 
   const styleAndWork = input.harness.prompts.styleAndWork
   const usingTools = hostUsingTools(input)
   if (input.scope === 'standalone') {
-    const isBot = Boolean(botIdentityPrompt(input.cwd))
+    const { isBot, sections } = standaloneSessionSections(input)
     // Personal memory is independent of the general app switch.
     const memoryEnabled =
       !isBot &&
       !input.disabledAppToolGroups?.includes('memory') &&
       (input.appToolsEnabled ||
         Boolean(input.conversationId && memorySpaceForConversation(input.conversationId)?.kind === 'personal'))
-    const chatStyle = input.harness.prompts.chatStyle?.trim() ?? ''
-    const scopeLine = isBot
-      ? `This is your persistent bot conversation, with no project or repository. Your durable memory is described in the "# Memory" section when present. The private working directory is ${input.cwd}.`
-      : `This is a standalone conversation, with no project or repository. The private working directory is ${input.cwd}.`
-    const discovery = isBot
-      ? 'Do not discover project instructions in this directory or its ancestors, or infer a repository.'
-      : 'Do not discover project instructions in this directory or its ancestors, consult workspace memory, or infer a repository.'
     return [
-      `You are a general assistant inside the Maestrly app. Reply in the user's language, in Markdown.
-${scopeLine}
-This directory is not an OS sandbox. Ordinary conversation needs no file inspection, tests or commits. Coding guidance applies only to requested file or code work.
-${discovery} Online research requires an actually available tool: when available, use web_search to search and webfetch to read a specific URL. Never claim to have searched without calling a search tool.`,
-      chatStyle,
-      isBot ? '' : assistantRolePrompt(input.conversationId),
-      harnessBehaviorHeader(input.harness),
-      botIdentityPrompt(input.cwd),
-      botTaskPolicyPrompt(input.conversationId),
-      HOST_WORKING_AGREEMENT,
-      standaloneProfileText(styleAndWork, { chatStyle: Boolean(chatStyle) }),
+      ...sections,
       usingTools,
       standaloneCapabilities(input.mode),
       HOST_RENDERING + hostGenUiSection(input.generatedInterfaces, input.appToolsEnabled),
