@@ -10,12 +10,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true,
+        "experimentalContext": false,
         "validReasoningEfforts": [
           "low",
           "medium",
@@ -30,12 +30,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true
+        "experimentalContext": false
       },
       "adapterCapabilities": {
         "responsesTools": true,
@@ -49,8 +49,8 @@
         "configurationUpdates": true,
         "experimentalContext": true
       },
-      "nativeCompactionFirst": true,
-      "experimentalContextEnabled": true,
+      "nativeCompactionFirst": false,
+      "experimentalContextEnabled": false,
       "reasoningEffort": "high",
       "asyncQuestionGuidance": true
     },
@@ -67,12 +67,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true,
+        "experimentalContext": false,
         "validReasoningEfforts": [
           "low",
           "medium",
@@ -87,12 +87,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true
+        "experimentalContext": false
       },
       "adapterCapabilities": {
         "responsesTools": true,
@@ -106,7 +106,7 @@
         "configurationUpdates": true,
         "experimentalContext": true
       },
-      "nativeCompactionFirst": true,
+      "nativeCompactionFirst": false,
       "experimentalContextEnabled": false,
       "reasoningEffort": "high",
       "asyncQuestionGuidance": true
@@ -124,12 +124,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true,
+        "experimentalContext": false,
         "validReasoningEfforts": [
           "low",
           "medium",
@@ -144,12 +144,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true
+        "experimentalContext": false
       },
       "adapterCapabilities": {
         "responsesTools": true,
@@ -163,7 +163,7 @@
         "configurationUpdates": true,
         "experimentalContext": true
       },
-      "nativeCompactionFirst": true,
+      "nativeCompactionFirst": false,
       "experimentalContextEnabled": false,
       "reasoningEffort": "high",
       "asyncQuestionGuidance": true
@@ -181,12 +181,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": false,
         "configurationUpdates": true,
-        "experimentalContext": true,
+        "experimentalContext": false,
         "validReasoningEfforts": [
           "low",
           "medium",
@@ -201,12 +201,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true
+        "experimentalContext": false
       },
       "adapterCapabilities": {
         "responsesTools": true,
@@ -220,8 +220,8 @@
         "configurationUpdates": true,
         "experimentalContext": true
       },
-      "nativeCompactionFirst": true,
-      "experimentalContextEnabled": true,
+      "nativeCompactionFirst": false,
+      "experimentalContextEnabled": false,
       "reasoningEffort": "high",
       "asyncQuestionGuidance": false
     },
@@ -239,10 +239,10 @@
         "encryptedReasoning": false,
         "reasoningContext": false,
         "compaction": false,
-        "parallelTools": false,
-        "steering": false,
-        "asyncTools": false,
-        "configurationUpdates": false,
+        "parallelTools": true,
+        "steering": true,
+        "asyncTools": true,
+        "configurationUpdates": true,
         "experimentalContext": false,
         "validReasoningEfforts": []
       },
@@ -252,29 +252,29 @@
         "encryptedReasoning": false,
         "reasoningContext": false,
         "compaction": false,
-        "parallelTools": false,
-        "steering": false,
-        "asyncTools": false,
-        "configurationUpdates": false,
+        "parallelTools": true,
+        "steering": true,
+        "asyncTools": true,
+        "configurationUpdates": true,
         "experimentalContext": false
       },
       "adapterCapabilities": {
-        "responsesTools": false,
-        "persistedReasoning": false,
-        "encryptedReasoning": false,
-        "reasoningContext": false,
-        "compaction": false,
-        "parallelTools": false,
-        "steering": false,
-        "asyncTools": false,
-        "configurationUpdates": false,
-        "experimentalContext": false
+        "responsesTools": true,
+        "persistedReasoning": true,
+        "encryptedReasoning": true,
+        "reasoningContext": true,
+        "compaction": true,
+        "parallelTools": true,
+        "steering": true,
+        "asyncTools": true,
+        "configurationUpdates": true,
+        "experimentalContext": true
       },
       "nativeCompactionFirst": false,
       "experimentalContextEnabled": false,
       "personality": "pragmatic",
       "reasoningEffort": "high",
-      "asyncQuestionGuidance": false
+      "asyncQuestionGuidance": true
     },
     "developer": "BASE"
   },
@@ -289,12 +289,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true,
+        "experimentalContext": false,
         "validReasoningEfforts": [
           "low",
           "medium",
@@ -309,12 +309,12 @@
         "persistedReasoning": true,
         "encryptedReasoning": true,
         "reasoningContext": true,
-        "compaction": true,
+        "compaction": false,
         "parallelTools": true,
         "steering": true,
         "asyncTools": true,
         "configurationUpdates": true,
-        "experimentalContext": true
+        "experimentalContext": false
       },
       "adapterCapabilities": {
         "responsesTools": true,
@@ -328,8 +328,8 @@
         "configurationUpdates": true,
         "experimentalContext": true
       },
-      "nativeCompactionFirst": true,
-      "experimentalContextEnabled": true,
+      "nativeCompactionFirst": false,
+      "experimentalContextEnabled": false,
       "reasoningEffort": null,
       "asyncQuestionGuidance": true
     },
@@ -347,10 +347,10 @@
         "encryptedReasoning": false,
         "reasoningContext": false,
         "compaction": false,
-        "parallelTools": false,
-        "steering": false,
-        "asyncTools": false,
-        "configurationUpdates": false,
+        "parallelTools": true,
+        "steering": true,
+        "asyncTools": true,
+        "configurationUpdates": true,
         "experimentalContext": false,
         "validReasoningEfforts": []
       },
@@ -360,29 +360,29 @@
         "encryptedReasoning": false,
         "reasoningContext": false,
         "compaction": false,
-        "parallelTools": false,
-        "steering": false,
-        "asyncTools": false,
-        "configurationUpdates": false,
+        "parallelTools": true,
+        "steering": true,
+        "asyncTools": true,
+        "configurationUpdates": true,
         "experimentalContext": false
       },
       "adapterCapabilities": {
-        "responsesTools": false,
-        "persistedReasoning": false,
-        "encryptedReasoning": false,
-        "reasoningContext": false,
-        "compaction": false,
-        "parallelTools": false,
-        "steering": false,
-        "asyncTools": false,
-        "configurationUpdates": false,
-        "experimentalContext": false
+        "responsesTools": true,
+        "persistedReasoning": true,
+        "encryptedReasoning": true,
+        "reasoningContext": true,
+        "compaction": true,
+        "parallelTools": true,
+        "steering": true,
+        "asyncTools": true,
+        "configurationUpdates": true,
+        "experimentalContext": true
       },
       "nativeCompactionFirst": false,
       "experimentalContextEnabled": false,
       "personality": "pragmatic",
       "reasoningEffort": "high",
-      "asyncQuestionGuidance": false
+      "asyncQuestionGuidance": true
     },
     "developer": "BASE"
   }

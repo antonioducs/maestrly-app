@@ -9,6 +9,7 @@ import {
   OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH,
   openAIHarnessProviderOptions,
   openAIPromptCacheKey,
+  resolveTransportHarness,
 } from '../../src/main/chat/harness/adapters/responses'
 import { resolveChatHarness as resolveExecution } from '../../src/main/chat/harness/execution'
 import type { ChatProviderKind } from '../../src/shared/chat'
@@ -171,6 +172,34 @@ describe('OpenAI harness profile', () => {
     expect(bypassLegacyAutoCompaction(true, resolved)).toBe(false)
   })
 
+  it.each([
+    undefined,
+    'not a URL',
+    'http://api.openai.com/v1',
+    'https://api.openai.com:8443/v1',
+    'https://api.openai.com.gateway.example/v1',
+    'https://gateway.example/v1',
+  ])('does not infer GPT-6+ tool search from a model id at %s', (baseURL) => {
+    for (const model of ['gpt-6-astra', 'gpt-6.3-astra', 'gpt-99-test']) {
+      const { capabilities } = resolveChatHarness('openai-responses', model, baseURL)
+      expect(capabilities).toMatchObject({ toolSearch: false, encryptedReasoning: true, nativeCompaction: false })
+      expect(resolveChatHarness('openai-responses', model, openAIBaseURL).capabilities.toolSearch).toBe(true)
+    }
+  })
+
+  it('requires a specific effective tool search claim to override the GPT-6+ gateway default', () => {
+    const kind = 'openai-responses'
+    const model = 'gpt-99-test'
+    const gateway = 'https://gateway.example/v1'
+    const { harness } = resolveExecution(kind, model, gateway)
+    const capabilities = { ...harness.capabilities, responsesTools: true }
+    expect(resolveTransportHarness(kind, model, gateway, { ...harness, capabilities }).capabilities.toolSearch).toBe(false)
+    const optedIn = { ...harness, capabilities: { ...capabilities, toolSearch: true } }
+    expect(resolveTransportHarness(kind, model, gateway, optedIn).capabilities.toolSearch).toBe(true)
+    const denied = { ...harness, capabilities: { ...capabilities, toolSearch: false } }
+    expect(resolveTransportHarness(kind, model, openAIBaseURL, denied).capabilities.toolSearch).toBe(false)
+  })
+
   it.each(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol'])('preserves optional reasoning for %s', (id) => {
     const reasoning = openaiModelCatalog[id]?.capabilities.language?.reasoning
     expect(reasoning?.efforts).toContain('none')
@@ -283,7 +312,7 @@ describe('OpenAI harness profile', () => {
       capabilities: {
         encryptedReasoning: true,
         reasoningContext: true,
-        nativeCompaction: true,
+        nativeCompaction: false,
         toolSearch: true,
         parallelTools: true,
         midTurnSteering: false,
@@ -302,8 +331,9 @@ describe('OpenAI harness profile', () => {
       reasoningContext: 'all_turns',
       parallelToolCalls: true,
       promptCacheOptions: { ttl: '30m' },
-      contextManagement: [{ type: 'compaction', compactThreshold: 300_000 }],
     })
+    expect(options).not.toHaveProperty('contextManagement')
+    expect(bypassLegacyAutoCompaction(true, resolved)).toBe(false)
     expect(options).not.toHaveProperty('temperature')
     expect(options).not.toHaveProperty('topP')
     expect(options).not.toHaveProperty('topLogprobs')

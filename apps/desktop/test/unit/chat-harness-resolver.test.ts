@@ -46,7 +46,8 @@ describe('harness resolver: identity matching', () => {
     expect(execution.promptProfile).toBe('maestrly-openai-gpt-6-astra@v1')
     expect(execution.harness.capabilities).toMatchObject({
       encryptedReasoning: true,
-      compaction: true,
+      compaction: false,
+      experimentalContext: false,
       steering: true,
     })
   })
@@ -186,23 +187,19 @@ describe('harness resolver: capabilities and efforts', () => {
     }
   )
 
-  it.each(['gpt-5.6-sol', 'gpt-6-astra'])('preserves runtime-only Codex controls for inactive %s', (modelId) => {
-    const { harness } = resolveChatHarness('codex-subscription', modelId, undefined, {
-      flags: { 'chat.astraHarness': false },
-      adapterCapabilities: codexAdapter,
-      runtimeCapabilities: { parallelTools: true, experimentalContext: true },
-    })
-    expect(harness.profileId).toBe('default')
-    expect(harness.capabilities).toMatchObject({
-      parallelTools: true,
-      experimentalContext: false,
-      steering: false,
-      configurationUpdates: false,
-      asyncTools: false,
-    })
+  it.each([
+    ['gpt-5.6-sol', 'unsupported-transport'],
+    ['gpt-6-astra', 'disabled'],
+  ])('uses the complete default Codex contract for %s (%s)', (modelId, reason) => {
+    for (const runtimeCapabilities of [{}, { parallelTools: false, experimentalContext: true }]) {
+      const options = { flags: { 'chat.astraHarness': false }, adapterCapabilities: codexAdapter, runtimeCapabilities }
+      const fallback = resolveChatHarness('codex-subscription', 'gpt-6-luna', undefined, options)
+      const actual = resolveChatHarness('codex-subscription', modelId, undefined, options)
+      expect(actual).toEqual({ ...fallback, harness: { ...fallback.harness, reason } })
+    }
   })
 
-  it.each(['unprofiled', 'gpt-6.3-astra'])('keeps portable Codex controls without provider context for %s', (modelId) => {
+  it.each(['unprofiled', 'gpt-5.6-sol', 'gpt-6.3-astra'])('keeps portable Codex controls for %s', (modelId) => {
     const thread = buildCodexThreadHarness({
       modelId,
       flags: {},
@@ -272,11 +269,11 @@ describe('harness resolver: capabilities and efforts', () => {
 
   it('lets an explicit runtime false disable a manifest capability', () => {
     const execution = resolveChatHarness('codex-subscription', 'gpt-6-astra', undefined, {
-      runtimeCapabilities: { experimentalContext: false, parallelTools: false },
+      runtimeCapabilities: { reasoningContext: false, parallelTools: false },
       adapterCapabilities: codexAdapter,
     })
-    expect(execution.harness.modelCapabilities.experimentalContext).toBe(false)
-    expect(execution.harness.capabilities.experimentalContext).toBe(false)
+    expect(execution.harness.modelCapabilities.reasoningContext).toBe(false)
+    expect(execution.harness.capabilities.reasoningContext).toBe(false)
     expect(execution.harness.capabilities.parallelTools).toBe(false)
   })
 

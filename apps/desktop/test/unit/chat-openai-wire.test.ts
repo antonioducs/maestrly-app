@@ -307,22 +307,27 @@ afterEach(() => {
 })
 
 describe('OpenAI Responses harness wire contract', () => {
+  const official = 'https://api.openai.com/v1'
   it.each([
-    ['gpt-6.3-astra', 'high'],
-    ['gpt-6.1-terra', 'none'],
-    ['gpt-6-luna', 'high'],
-  ])('sends %s effort %s and deferred tools without delegating context management', async (modelId, effort) => {
+    ['gpt-6-astra', 'high', official],
+    ['gpt-6.3-astra', 'high', official],
+    ['gpt-6.1-terra', 'none', official],
+    ['gpt-6-luna', 'high', official],
+    ['gpt-6-astra', 'high', 'https://gateway.example/v1'],
+  ])('sends %s effort %s with portable context and endpoint-specific tools at %s', async (modelId, effort, baseURL) => {
     const requests: Array<Record<string, unknown>> = []
-    const baseURL = 'https://api.openai.com/v1'
     const provider = createOpenAI({
       apiKey: 'test-key',
       baseURL,
-      fetch: async (_input, init) => {
+      fetch: async (input, init) => {
+        expect(String(input)).toBe(`${baseURL}/responses`)
         requests.push(JSON.parse(String(init?.body)))
         return secondResponse()
       },
     })
-    const resolution = resolveChatHarness('openai-responses', modelId, baseURL)
+    const execution = resolveExecution('openai-responses', modelId, baseURL)
+    const resolution = { profile: execution.transport, capabilities: execution.capabilities }
+    const { promptCacheTtl } = execution.harness.runtime
     const optimized = await optimizeOpenAITools(
       {
         notes_list: tool({
@@ -345,6 +350,7 @@ describe('OpenAI Responses harness wire contract', () => {
           ...options?.openai,
           ...openAIHarnessProviderOptions(resolution, {
             promptCacheKey: 'maestrly:wire',
+            ...(promptCacheTtl ? { promptCacheTtl } : {}),
             reasoningEnabled: resolution.capabilities.encryptedReasoning,
             compactionThreshold: 180_000,
           }),
@@ -358,12 +364,20 @@ describe('OpenAI Responses harness wire contract', () => {
       store: false,
       reasoning: { effort },
       include: ['reasoning.encrypted_content'],
-      tools: [
-        { type: 'namespace', tools: [{ type: 'function', name: 'notes_list', defer_loading: true }] },
-        { type: 'tool_search' },
-      ],
+      parallel_tool_calls: true,
+      truncation: 'disabled',
+      tools: baseURL === official
+        ? [
+            { type: 'namespace', tools: [{ type: 'function', name: 'notes_list', defer_loading: true }] },
+            { type: 'tool_search' },
+          ]
+        : [{ type: 'function', name: 'notes_list' }],
     })
-    expect(requests[0]).not.toHaveProperty('reasoning.context')
+    if (modelId === 'gpt-6-astra' && baseURL === official) {
+      expect(requests[0]).toMatchObject({ reasoning: { context: 'all_turns' }, prompt_cache_options: { ttl: '30m' } })
+    } else {
+      expect(requests[0]).not.toHaveProperty('reasoning.context')
+    }
     expect(requests[0]).not.toHaveProperty('context_management')
   })
 

@@ -82,7 +82,7 @@ describe('adding a model is a folder', () => {
       { eligibleChatGptSession: true, ephemeral: false, ...facts },
       'high'
     )
-    expect(policy).toMatchObject({ nativeCompactionFirst: true, reasoningEffort: 'high' })
+    expect(policy).toMatchObject({ nativeCompactionFirst: false, experimentalContextEnabled: false, reasoningEffort: 'high' })
 
     // Persistence round-trips the new identity and compares contracts, with no store edit.
     const snapshot = parseHarnessSnapshot(JSON.parse(JSON.stringify(createHarnessSnapshot(harness))))

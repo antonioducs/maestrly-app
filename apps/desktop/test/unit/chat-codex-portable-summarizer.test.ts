@@ -225,12 +225,9 @@ describe('portable Codex context and failures', () => {
       requestedContextWindow: 1_000_000,
       runtimeModel: { supportsExperimentalContext: true },
     })
-    expect(client.startThreadCalls[0]).toMatchObject({
-      config: {
-        model_context_window: 1_000_000,
-        'features.context_management.experimental_mode': false,
-      },
-    })
+    const { config } = client.startThreadCalls[0] as { config: Record<string, unknown> }
+    expect(config.model_context_window).toBe(1_000_000)
+    expect(config).not.toHaveProperty(['features.context_management.experimental_mode'])
   })
 
   it.each([
