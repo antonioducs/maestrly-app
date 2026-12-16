@@ -71,28 +71,52 @@ export function BotLoginDialog({
               </div>
             )}
             {attempt.manual && (
-              <div className="space-y-2">
-                <Button variant="ghost" aria-expanded={login.paste} onClick={login.togglePaste}>
-                  {t('login.pasteTitle')}
-                </Button>
-                {login.paste && (
-                  <>
-                    <p className="text-xs text-muted-foreground">{t('login.pasteHint')}</p>
-                    <Button variant="outline" disabled={busy} onClick={login.openManual}>
+              <div className="min-w-0 space-y-2">
+                {attempt.browser ? (
+                  <Button variant="ghost" aria-expanded={login.paste} onClick={login.togglePaste}>
+                    {t('login.pasteTitle')}
+                  </Button>
+                ) : (
+                  <code className="block select-all truncate text-xs" title={attempt.manual.url}>
+                    {attempt.manual.url}
+                  </code>
+                )}
+                {(!attempt.browser || login.paste) && (
+                  <form
+                    className="space-y-2"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      if (login.canSubmitCode) login.submitCode()
+                    }}
+                  >
+                    <p className="text-xs text-muted-foreground">
+                      {t(kind === 'antigravity' ? 'login.googleManualHint' : 'login.pasteHint')}
+                    </p>
+                    <Button
+                      type="button"
+                      ref={attempt.browser ? undefined : primary}
+                      variant="outline"
+                      disabled={busy}
+                      onClick={login.openManual}
+                    >
                       {t('login.openLink')}
                     </Button>
                     <label className="block text-sm">
-                      {t('login.code')}
+                      {t(kind === 'antigravity' ? 'login.googleManualCode' : 'login.code')}
                       <Input
                         value={login.code}
                         maxLength={2048}
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={login.codeDisabled}
+                        placeholder={kind === 'antigravity' ? t('login.googleManualPlaceholder') : undefined}
                         onChange={(event) => login.setCode(event.target.value)}
                       />
                     </label>
-                    <Button disabled={busy || !login.code.trim()} onClick={login.submitCode}>
+                    <Button type="submit" disabled={!login.canSubmitCode}>
                       {t('login.sendCode')}
                     </Button>
-                  </>
+                  </form>
                 )}
               </div>
             )}
@@ -112,7 +136,7 @@ export function BotLoginDialog({
               </div>
             )}
             <p role="status" className="text-sm text-muted-foreground">
-              {t(login.preparing ? 'login.preparingGoogle' : 'login.waiting')}
+              {t(login.codeSent ? 'login.codeSent' : login.preparing ? 'login.preparingGoogle' : 'login.waiting')}
             </p>
           </>
         )}

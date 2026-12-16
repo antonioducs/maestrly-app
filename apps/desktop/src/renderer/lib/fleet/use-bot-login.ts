@@ -36,7 +36,9 @@ export function useBotLogin({
   const [revision, setRevision] = useState(0)
   const [paste, setPaste] = useState(false)
   const [code, setCode] = useState('')
-  const [error, setError] = useState('')
+  const [codeSent, setCodeSent] = useState(false)
+  const [pollError, setPollError] = useState('')
+  const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
   const ownership = useRef(createLoginOwnership<Awaited<ReturnType<typeof window.api.fleetLoginStart>>>())
   const generation = useRef(0)
@@ -48,8 +50,10 @@ export function useBotLogin({
     let owned: FleetLoginAttempt | null = null
     setAttempt(null)
     setBusy(false)
-    setError('')
+    setPollError('')
+    setActionError('')
     setCode('')
+    setCodeSent(false)
     setPaste(false)
     const live = () => current === generation.current
     const update = (value: FleetLoginAttempt) => {
@@ -64,9 +68,13 @@ export function useBotLogin({
         const value = await window.api.fleetLoginStatus(serverId, target, owned.loginId)
         if (!live()) return
         update(value)
-        if (value.state === 'pending' || value.state === 'completed') setError('')
+        if (value.state === 'pending') setPollError('')
+        else if (value.state === 'completed') {
+          setPollError('')
+          setActionError('')
+        }
       } catch (cause) {
-        if (live()) setError(fleetErrorMessage(cause))
+        if (live()) setPollError(fleetErrorMessage(cause))
       }
       if (live() && owned?.state === 'pending') timer = setTimeout(() => void poll(), 2000)
     }
@@ -83,7 +91,7 @@ export function useBotLogin({
         if (result.attempt.state === 'pending') timer = setTimeout(() => void poll(), 2000)
       })
       .catch((cause) => {
-        if (live()) setError(fleetErrorMessage(cause))
+        if (live()) setPollError(fleetErrorMessage(cause))
       })
     return () => {
       generation.current++
@@ -96,24 +104,33 @@ export function useBotLogin({
     if (busy) return
     const current = generation.current
     setBusy(true)
-    setError('')
+    setActionError('')
     try {
       await run()
     } catch (cause) {
-      if (current === generation.current) setError(fleetErrorMessage(cause))
+      if (current === generation.current) setActionError(fleetErrorMessage(cause))
     } finally {
       if (current === generation.current) setBusy(false)
     }
   }
   const loginId = attempt?.loginId
+  const error = actionError || pollError
+  const codeDisabled = busy || (kind === 'antigravity' && codeSent)
   return {
     attempt,
-    preparing: kind === 'antigravity' && attempt?.state === 'pending' && !attempt.browser,
+    preparing: kind === 'antigravity' && attempt?.state === 'pending' && !attempt.browser && !attempt.manual,
     error,
     busy,
     paste,
     code,
-    setCode,
+    codeSent,
+    codeDisabled,
+    canSubmitCode: !codeDisabled && Boolean(code.trim()),
+    setCode: (value: string) => {
+      setCode(value)
+      setActionError('')
+      if (kind !== 'antigravity') setCodeSent(false)
+    },
     togglePaste: () => setPaste((value) => !value),
     openAuth: () => loginId && void action(() => window.api.fleetLoginOpen(serverId, target, loginId, 'auth')),
     openManual: () => loginId && void action(() => window.api.fleetLoginOpen(serverId, target, loginId, 'manual')),
@@ -131,11 +148,13 @@ export function useBotLogin({
       void action(async () => {
         const current = generation.current
         const value = await window.api.fleetLoginSubmitCode(serverId, target, loginId, code.trim())
-        if (current === generation.current) {
+        // A poll can finish the login while the submit response is in flight.
+        if (current === generation.current && liveAttempt.current?.state === 'pending') {
           ownership.current.update(value)
           liveAttempt.current = value
           setAttempt(value)
           setCode('')
+          setCodeSent(true)
         }
       }),
     retry: () => setRevision((value) => value + 1),

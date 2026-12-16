@@ -130,6 +130,8 @@ describe('host channel policy', () => {
   })
 
   it('treats an unknown channel as a host channel, left for the handler table to refuse', () => {
+    expect(remoteChannelRefusal('chat:claude-subscription:submit-code')).toBeNull()
+    expect(remoteChannelRefusal('chat:antigravity-subscription:submit-code')).toBeNull()
     expect(remoteChannelRefusal('workspace:list')).toBeNull()
     expect(remoteChannelRefusal('no-such:channel')).toBeNull()
   })

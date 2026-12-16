@@ -54,7 +54,7 @@ const h = vi.hoisted(() => {
           },
         ]
       ),
-      login: vi.fn(async () => {
+      login: vi.fn(async (_signal: AbortSignal, _onUrl: unknown, _onManual: AntigravityManualLogin) => {
         calls.push(`login:${accountId}`)
         state.authenticated = true
         return { ok: true, status: { state: 'signed-in', authenticated: true } }
@@ -162,6 +162,8 @@ import { clearCompactionSummarizer, setCompactionSummarizer } from '../../src/ma
 import { setContextLimit } from '../../src/main/chat/context-limits'
 import { estimateNativeSeedContextTokens } from '../../src/main/chat/portable-context'
 import { patchConvUiPrefs } from '../../src/main/store'
+import { registerRemoteUiTarget } from '../../src/main/remote-ui-targets'
+import type { AntigravityManualLogin } from '../../src/main/chat/antigravity-subscription/manual-login'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 
@@ -204,11 +206,49 @@ describe('Google AI subscription service', () => {
       await expect(handlers.get('chat:antigravity-subscription:login')!({}, { accountId })).resolves.toMatchObject({
         ok: false,
       })
+      await expect(
+        handlers.get('chat:antigravity-subscription:submit-code')!({}, { accountId, code: 'fixture' })
+      ).resolves.toEqual({ ok: false, error: 'unknown-account' })
       await expect(handlers.get('chat:antigravity-subscription:logout')!({}, { accountId })).resolves.toMatchObject({
         ok: false,
       })
     }
     expect(h.managerFor).not.toHaveBeenCalled()
+  })
+
+  it('relays a manual sign-in to a remote main and submits only to the requested account', async () => {
+    const handlers = register()
+    const accountId = addSubscriptionAccount('antigravity-subscription', 'Work').id
+    const sender = { id: -123, isDestroyed: () => false, send: vi.fn() }
+    const unregister = registerRemoteUiTarget(sender, { role: 'main' })
+    const url =
+      'https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'
+    const submit = handlers.get('chat:antigravity-subscription:submit-code')!
+    let finish!: () => void
+    const done = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    h.managerFor(accountId).login.mockImplementationOnce(async (_signal, _onUrl, onManual) => {
+      onManual(url, (input) => input === '4/fixture')
+      await done
+      return { ok: true, status: { state: 'signed-in', authenticated: true } }
+    })
+    try {
+      await handlers.get('chat:antigravity-subscription:login')!({ sender }, { accountId })
+      await vi.waitFor(() =>
+        expect(sender.send).toHaveBeenCalledWith(
+          'chat:antigravity-subscription:auth-changed',
+          expect.objectContaining({ accountId, manualUrl: url })
+        )
+      )
+      await expect(submit({ sender }, { code: '4/fixture' })).resolves.toEqual({ ok: false, error: 'not-waiting' })
+      await expect(submit({ sender }, { accountId, code: 42 })).resolves.toEqual({ ok: false, error: 'invalid-code' })
+      await expect(submit({ sender }, { accountId, code: '4/fixture' })).resolves.toEqual({ ok: true })
+      expect(JSON.stringify(sender.send.mock.calls)).not.toContain('4/fixture')
+    } finally {
+      finish()
+      unregister()
+    }
   })
 
   it('installs the ACP server before signing in and broadcasts the result', async () => {

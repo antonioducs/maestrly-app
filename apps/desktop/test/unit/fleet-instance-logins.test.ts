@@ -74,7 +74,11 @@ function fixture() {
     ensureAntigravity: vi.fn(async (_signal: AbortSignal) => {}),
     antigravity: vi.fn((_id: string | null) => ({
       login: vi.fn(
-        async (_signal: AbortSignal, _url: (url: string) => void): Promise<{ ok: boolean }> => ({ ok: true })
+        async (
+          _signal: AbortSignal,
+          _url: (url: string) => void,
+          _manual: (url: string, submitCode: (code: string) => boolean) => void
+        ): Promise<{ ok: boolean }> => ({ ok: true })
       ),
     })),
     codex: () => codex,
@@ -411,4 +415,132 @@ it('cancels installation before starting Google authentication', async () => {
   await cancelled
   expect(f.deps.antigravity).not.toHaveBeenCalled()
   expect(f.deps.removeSlot).toHaveBeenCalledWith('acc_created')
+})
+
+const googleManualUrl =
+  'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=' +
+  encodeURIComponent('https://antigravity.google/oauth-callback') +
+  '&state=synthetic-state'
+
+it('publishes Google manual URL, submits codes, handles invalid/duplicate answers and completes', async () => {
+  const f = fixture()
+  const installed = deferred<void>()
+  const completed = deferred<{ ok: boolean }>()
+  let submitted = false
+  const submitCode = vi.fn((value: string) => {
+    if (submitted || value === 'bad code') return false
+    submitted = true
+    return true
+  })
+  f.deps.ensureAntigravity.mockImplementation(() => installed.promise)
+  const login = vi.fn(
+    async (
+      _signal: AbortSignal,
+      _onBrowserUrl: (url: string) => void,
+      onManual: (url: string, submit: (code: string) => boolean) => void
+    ) => {
+      onManual(googleManualUrl, submitCode)
+      return completed.promise
+    }
+  )
+  f.deps.antigravity.mockReturnValue({ login })
+  const attempt = await f.logins.start({ kind: 'antigravity', method: 'browser', slot: 'auto' })
+  expect(attempt).toMatchObject({ state: 'pending', browser: null, manual: null })
+  await expect(f.logins.submitCode(attempt.loginId, 'synthetic-code')).rejects.toMatchObject({ status: 409 })
+  installed.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.logins.get(attempt.loginId)).toMatchObject({
+    state: 'pending',
+    browser: null,
+    manual: { url: googleManualUrl },
+  })
+  await expect(f.logins.callback(attempt.loginId, { path: '/', query: 'code=synthetic' })).rejects.toMatchObject({
+    status: 409,
+  })
+  await expect(f.logins.submitCode(attempt.loginId, 'bad code')).rejects.toMatchObject({ status: 400 })
+  await f.logins.submitCode(attempt.loginId, 'synthetic-code')
+  expect(submitCode).toHaveBeenCalledWith('synthetic-code')
+  await expect(f.logins.submitCode(attempt.loginId, 'synthetic-code')).rejects.toMatchObject({ status: 409 })
+  completed.resolve({ ok: true })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.logins.get(attempt.loginId)).toMatchObject({
+    state: 'completed',
+    account: { label: 'Google AI', email: null, plan: null },
+  })
+  await expect(f.logins.submitCode(attempt.loginId, 'synthetic-code')).rejects.toMatchObject({ status: 409 })
+})
+
+it('rejects code submission for a Google loopback-relay sign-in', async () => {
+  const f = fixture()
+  const completed = deferred<{ ok: boolean }>()
+  const url = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2F'
+  f.deps.antigravity.mockReturnValue({
+    login: vi.fn(async (_signal, onUrl) => {
+      onUrl(url)
+      return completed.promise
+    }),
+  })
+  const attempt = await f.logins.start({ kind: 'antigravity', method: 'browser', slot: 'auto' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.logins.get(attempt.loginId).browser?.authUrl).toBe(url)
+  await expect(f.logins.submitCode(attempt.loginId, 'synthetic-code')).rejects.toMatchObject({ status: 409 })
+  completed.resolve({ ok: false })
+  await vi.advanceTimersByTimeAsync(0)
+})
+
+it('aborts, fails and cleans up a created slot when Google returns a disallowed manual URL', async () => {
+  const f = fixture()
+  f.deps.isConnected.mockReturnValue(true)
+  const completed = deferred<{ ok: boolean }>()
+  let signal: AbortSignal | undefined
+  const submitCode = vi.fn(() => true)
+  f.deps.antigravity.mockReturnValue({
+    login: vi.fn(async (abortSignal, _onBrowser, onManual) => {
+      signal = abortSignal
+      onManual('https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fevil.example%2Fcb', submitCode)
+      return completed.promise
+    }),
+  })
+  const attempt = await f.logins.start({ kind: 'antigravity', method: 'browser', slot: 'auto' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(signal?.aborted).toBe(true)
+  expect(f.logins.get(attempt.loginId)).toMatchObject({ state: 'failed', manual: null })
+  await expect(f.logins.submitCode(attempt.loginId, 'synthetic-code')).rejects.toMatchObject({ status: 409 })
+  expect(submitCode).not.toHaveBeenCalled()
+  completed.resolve({ ok: true })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.logins.get(attempt.loginId).state).toBe('failed')
+  expect(f.deps.removeSlot).toHaveBeenCalledExactlyOnceWith('acc_created')
+})
+
+it('cancels a Google manual sign-in before removing the account and blocks concurrent logins', async () => {
+  const f = fixture()
+  f.deps.isConnected.mockReturnValue(true)
+  const stopped = deferred<{ ok: boolean }>()
+  let signal: AbortSignal | undefined
+  const submitCode = vi.fn(() => true)
+  f.deps.antigravity.mockReturnValue({
+    login: vi.fn(async (abortSignal, _onBrowser, onManual) => {
+      signal = abortSignal
+      onManual(googleManualUrl, submitCode)
+      return stopped.promise
+    }),
+  })
+  const attempt = await f.logins.start({ kind: 'antigravity', method: 'browser', slot: 'auto' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.logins.get(attempt.loginId).manual?.url).toBe(googleManualUrl)
+  const remove = vi.fn(async () => {})
+  const removing = f.logins.removeAccount('antigravity', attempt.accountId, remove)
+  await expect(f.logins.start({ kind: 'antigravity', method: 'browser', slot: 'auto' })).rejects.toMatchObject({
+    status: 409,
+  })
+  await expect(f.logins.submitCode(attempt.loginId, 'synthetic-code')).rejects.toMatchObject({ status: 409 })
+  expect(submitCode).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(signal?.aborted).toBe(true)
+  expect(f.deps.removeSlot).not.toHaveBeenCalled()
+  stopped.resolve({ ok: false })
+  await removing
+  expect(f.deps.removeSlot).toHaveBeenCalledExactlyOnceWith('acc_created')
+  expect(remove).not.toHaveBeenCalled()
 })

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { fleetLoginUrlAllowed } from '@maestrly/bot-fleet-protocol'
 import { useTranslation } from 'react-i18next'
 import {
   Check,
@@ -53,7 +54,8 @@ import {
 } from './account-ui'
 import { AccountPoolMembership } from './AccountPoolPanel'
 import { ProviderModelFilter } from './ProviderModelFilter'
-import { ClaudeCodeSetupNotice, ClaudeManualSignIn } from './ClaudeSubscriptionHelp'
+import { ClaudeCodeSetupNotice, SubscriptionManualSignIn } from './ClaudeSubscriptionHelp'
+import { isManualSignInProviderKind, manualSignInUrlFor, mergeSigningInStatus } from './manual-sign-in'
 import { claudeCodeSetupNeed } from './claude-code-setup'
 import { DeviceCodeSignIn } from './DeviceCodeSignIn'
 import { deviceSignInUrl } from './device-sign-in'
@@ -301,13 +303,10 @@ export function SubscriptionAccount({
       }
       setLoginInstructions(result)
       // The sign-in page can be broadcast before this reply arrives; keep it.
-      setStatus((current) =>
-        current?.state === 'signing-in' && current.authUrl
-          ? current
-          : (result.status ?? { state: 'signing-in', authenticated: false })
-      )
+      setStatus((current) => mergeSigningInStatus(current, result.status))
       const loginUrl = result.authUrl ?? deviceSignInUrl(providerKind, result.verificationUrl)
-      if (loginUrl) window.api.openExternalUrl(loginUrl)
+      if (loginUrl && (providerKind !== 'antigravity-subscription' || fleetLoginUrlAllowed('antigravity', loginUrl)))
+        window.api.openExternalUrl(loginUrl)
       onChanged()
     } catch (error) {
       if (attempt === loginAttemptRef.current) setActionError(error instanceof Error ? error.message : String(error))
@@ -374,6 +373,16 @@ export function SubscriptionAccount({
   const signedIn = status?.state === 'signed-in'
   const signingIn = status?.state === 'signing-in'
   const pendingLoginUrl = signingIn ? status?.authUrl : undefined
+  const manualSignInUrl = manualSignInUrlFor(providerKind, status, loginInstructions)
+  // Open only on the computer that initiated a direct remote login. Environment logins use the fleet dialog.
+  const openedRemoteLink = useRef<string | null>(null)
+  useEffect(() => {
+    if (!host.remote || providerKind !== 'antigravity-subscription' || !loginInstructions?.ok || !manualSignInUrl)
+      return
+    if (openedRemoteLink.current === manualSignInUrl) return
+    openedRemoteLink.current = manualSignInUrl
+    void window.api.openExternalUrl(manualSignInUrl).catch(() => undefined)
+  }, [host.remote, providerKind, loginInstructions, manualSignInUrl])
   const unavailable = status?.state === 'unavailable'
   // Installing the runtime cannot fix a build without the provider's OAuth configuration, so it is not offered.
   const notConfigured = status?.errorCode === 'subscription-provider-not-configured'
@@ -638,43 +647,50 @@ export function SubscriptionAccount({
           onCheckAgain={() => void refreshAll()}
         />
       )}
-      {signingIn && providerKind === 'claude-subscription' && loginInstructions?.manualUrl && (
-        <ClaudeManualSignIn
-          manualUrl={loginInstructions.manualUrl}
-          submitCode={(code) => api.chatClaudeSubscriptionSubmitCode(code, accountId)}
+      {manualSignInUrl && isManualSignInProviderKind(providerKind) && (
+        <SubscriptionManualSignIn
+          key={manualSignInUrl}
+          providerKind={providerKind}
+          manualUrl={manualSignInUrl}
+          submitCode={(code) =>
+            providerKind === 'claude-subscription'
+              ? api.chatClaudeSubscriptionSubmitCode(code, accountId)
+              : api.chatAntigravitySubscriptionSubmitCode(code, accountId)
+          }
         />
       )}
-      {pendingLoginUrl && (
-        <div
-          className="mt-3 rounded-md border border-amber-400/25 bg-amber-400/[0.06] px-3 py-2.5"
-          data-subscription-login-link
-        >
-          <p className="text-[12px] text-amber-100">{t('settings.subscriptionLoginLinkHint')}</p>
-          <code className="mt-1.5 block max-h-20 select-all overflow-y-auto break-all font-mono text-[11px] text-foreground/90">
-            {pendingLoginUrl}
-          </code>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            <button type="button" className={secondaryButtonCls} onClick={() => void copyLoginText(pendingLoginUrl)}>
-              {copiedLoginText === pendingLoginUrl ? (
-                <Check className="h-3.5 w-3.5" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              {copiedLoginText === pendingLoginUrl
-                ? t('settings.subscriptionLoginLinkCopied')
-                : t('settings.subscriptionLoginLinkCopy')}
-            </button>
-            <button
-              type="button"
-              className={secondaryButtonCls}
-              onClick={() => window.api.openExternalUrl(pendingLoginUrl)}
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {t('settings.subscriptionLoginLinkOpen')}
-            </button>
+      {pendingLoginUrl &&
+        (providerKind !== 'antigravity-subscription' || fleetLoginUrlAllowed('antigravity', pendingLoginUrl)) && (
+          <div
+            className="mt-3 rounded-md border border-amber-400/25 bg-amber-400/[0.06] px-3 py-2.5"
+            data-subscription-login-link
+          >
+            <p className="text-[12px] text-amber-100">{t('settings.subscriptionLoginLinkHint')}</p>
+            <code className="mt-1.5 block max-h-20 select-all overflow-y-auto break-all font-mono text-[11px] text-foreground/90">
+              {pendingLoginUrl}
+            </code>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" className={secondaryButtonCls} onClick={() => void copyLoginText(pendingLoginUrl)}>
+                {copiedLoginText === pendingLoginUrl ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedLoginText === pendingLoginUrl
+                  ? t('settings.subscriptionLoginLinkCopied')
+                  : t('settings.subscriptionLoginLinkCopy')}
+              </button>
+              <button
+                type="button"
+                className={secondaryButtonCls}
+                onClick={() => window.api.openExternalUrl(pendingLoginUrl)}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {t('settings.subscriptionLoginLinkOpen')}
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
       {signingIn && loginInstructions?.userCode && (
         <DeviceCodeSignIn
           hint={t(copyKey('DeviceCodeHint'))}

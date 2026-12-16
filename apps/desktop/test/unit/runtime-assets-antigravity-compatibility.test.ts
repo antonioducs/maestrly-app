@@ -99,6 +99,34 @@ describe('Antigravity isolated compatibility gate', () => {
     ).rejects.toThrow(/Incompatible/)
     expect(close).toHaveBeenCalled()
   })
+  it.skipIf(process.platform === 'win32')(
+    'requires a usable code prompt even when ACP still advertises Google OAuth',
+    async () => {
+      const version = '1.5.32'
+      const validate = () =>
+        validateAntigravityRuntime(installation, { ...definition, version }, new AbortController().signal, {
+          target: 'linux-arm64',
+          start: async () => ({
+            client: { close: async () => undefined },
+            initialize: { ...initialize, agentInfo: { ...initialize.agentInfo, version } },
+          }),
+        })
+      const executable = path.join(installation, 'antigravity')
+      await writeFile(executable, '#!/bin/sh\necho "http://127.0.0.1:4321/onboarding?login&acpOnboarding"\nexit 1\n')
+      await expect(validate()).rejects.toThrow(/Google sign-in/)
+      await writeFile(
+        executable,
+        `#!/bin/sh
+[ "$1 $2" = "login --no-browser" ] || exit 2
+echo 'https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'
+echo 'Paste the authorization code (or full callback URL) and press Enter:'
+read -r code && exit 2
+exit 1
+`
+      )
+      await expect(validate()).resolves.toBeUndefined()
+    }
+  )
   it('rejects a missing or non-executable binary before launching', async () => {
     const start = vi.fn()
     await rm(path.join(installation, 'antigravity'))

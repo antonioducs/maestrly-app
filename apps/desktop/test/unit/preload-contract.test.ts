@@ -478,7 +478,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(741)
+    expect(keys).toHaveLength(742)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -1561,6 +1561,25 @@ describe('preload API — chat pagination (#559)', () => {
     api.chatClaudeSubscriptionSubmitCode('code#state', 'work')
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:claude-subscription:submit-code', {
       code: 'code#state',
+      accountId: 'work',
+    })
+
+    api.chatSubscriptionStatus('antigravity-subscription', true)
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:antigravity-subscription:status', { refresh: true })
+    api.chatSubscriptionLogin('antigravity-subscription')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:antigravity-subscription:login')
+    api.chatSubscriptionLogout('antigravity-subscription')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:antigravity-subscription:logout')
+    api.chatAntigravitySubscriptionSubmitCode('4/0A-google-code')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:antigravity-subscription:submit-code', {
+      code: '4/0A-google-code',
+    })
+    api.chatAntigravitySubscriptionSubmitCode(
+      'https://antigravity.google/oauth-callback?code=4/0A-google-code&state=s',
+      'work'
+    )
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:antigravity-subscription:submit-code', {
+      code: 'https://antigravity.google/oauth-callback?code=4/0A-google-code&state=s',
       accountId: 'work',
     })
   })

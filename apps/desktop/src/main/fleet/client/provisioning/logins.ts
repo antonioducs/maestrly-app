@@ -2,6 +2,7 @@ import { macProvisioningError } from '../../../../shared/fleet-provisioning'
 import { fleetTargetKey, type FleetProvisioningTargetInput } from '../../../../shared/fleet-targets'
 import { shell } from 'electron'
 import {
+  fleetAntigravityManualUrlAllowed,
   fleetLoginAttemptSchema,
   fleetLoginCallbackResponseSchema,
   fleetLoginCallbackRequestSchema,
@@ -28,6 +29,8 @@ type ActiveLogin = {
   release: () => void
   closing?: boolean
   browserStart?: Promise<void>
+  manualStart?: Promise<void>
+  cancelOnDispose?: () => Promise<unknown>
 }
 const active = new Set<ActiveLogin>()
 /** The turns sign-ins wait for in the Codex queue, with the server each one is for. */
@@ -40,8 +43,17 @@ const generations = new WeakMap<object, number>()
 const generationOf = (fleet: object) => generations.get(fleet) ?? 0
 const unexpected = 'The bot returned a sign-in page that is not from the provider.'
 function validate(attempt: FleetLoginAttempt): void {
-  const urls = [attempt.browser?.authUrl, attempt.device?.verificationUrl, attempt.manual?.url]
+  const urls = [attempt.browser?.authUrl, attempt.device?.verificationUrl]
   if (urls.some((url) => url && !fleetLoginUrlAllowed(attempt.kind, url)))
+    throw macProvisioningError('login-unexpected-page', unexpected)
+  if (attempt.manual) {
+    const allowed =
+      attempt.kind === 'antigravity'
+        ? fleetAntigravityManualUrlAllowed(attempt.manual.url)
+        : attempt.kind === 'claude' && fleetLoginUrlAllowed('claude', attempt.manual.url)
+    if (!allowed) throw macProvisioningError('login-unexpected-page', unexpected)
+  }
+  if (attempt.kind === 'antigravity' && (attempt.device || (attempt.browser && attempt.manual)))
     throw macProvisioningError('login-unexpected-page', unexpected)
   if (attempt.browser) {
     const callback = fleetLoginCallbackFromAuthUrl(attempt.browser.authUrl)
@@ -179,10 +191,14 @@ export async function startBotLogin(
     )
     timer.unref()
     registered = { fleet, target: fleetTargetKey(target), loginId: current.loginId, relay, timer, release }
+    if (current.kind === 'antigravity' && current.state === 'pending')
+      registered.cancelOnDispose = () => cancelAttempt(current.loginId)
     if (current.browser) registered.browserStart = Promise.resolve()
     active.add(registered)
     const url = current.browser?.authUrl ?? current.device?.verificationUrl
     if (url) await shell.openExternal(url)
+    if (current.state === 'pending' && current.kind === 'antigravity' && current.manual)
+      await openGoogleManualPage(registered, current.manual.url)
     return { attempt: current, relay: relayState }
   } catch (error) {
     if (registered) await finish(registered)
@@ -194,6 +210,13 @@ export async function startBotLogin(
     throw error
   }
 }
+
+/** A missing default browser must leave the manual link available for copying. */
+function openGoogleManualPage(login: ActiveLogin, url: string): Promise<void> {
+  if (login.closing) return Promise.resolve()
+  return (login.manualStart ??= shell.openExternal(url).catch(() => undefined))
+}
+
 export async function botLoginStatus(
   fleet: FleetClientService,
   rawTarget: FleetProvisioningTargetInput,
@@ -243,6 +266,11 @@ export async function botLoginStatus(
       await login.browserStart
     }
   }
+  if (attempt.kind === 'antigravity' && attempt.state === 'pending' && attempt.manual) {
+    for (const login of attemptsOf(fleet, fleetTargetKey(target), loginId)) {
+      await openGoogleManualPage(login, attempt.manual.url)
+    }
+  }
   if (attempt.state !== 'pending') await closeAttempt(fleet, fleetTargetKey(target), loginId)
   return attempt
 }
@@ -257,6 +285,7 @@ export async function submitBotLoginCode(
   const attempt = fleetLoginAttemptSchema.parse(
     await fleet.call(route.key, { params: route.params, body: fleetLoginCodeRequestSchema.parse({ code }) })
   )
+  validate(attempt)
   if (attempt.state !== 'pending') await closeAttempt(fleet, fleetTargetKey(target), loginId)
   return attempt
 }
@@ -287,16 +316,21 @@ export async function reopenBotLogin(
   loginId: string,
   page: 'auth' | 'device' | 'manual'
 ): Promise<void> {
-  const attempt = await botLoginStatus(fleet, rawTarget, loginId)
+  const target = resolveProvisioningTarget(fleet, rawTarget)
+  const key = fleetTargetKey(target)
+  const hadManual = attemptsOf(fleet, key, loginId).some((login) => login.manualStart)
+  const hadBrowser = attemptsOf(fleet, key, loginId).some((login) => login.browserStart)
+  const attempt = await botLoginStatus(fleet, target, loginId)
   validate(attempt)
-  if (
-    attempt.kind === 'antigravity' &&
-    (attempt.state !== 'pending' ||
-      !attemptsOf(fleet, fleetTargetKey(resolveProvisioningTarget(fleet, rawTarget)), loginId).some(
-        (login) => login.relay && !login.closing
-      ))
-  )
-    throw macProvisioningError('login-page-unavailable', 'This sign-in page is unavailable.')
+  if (attempt.kind === 'antigravity') {
+    const activeLogins = attemptsOf(fleet, key, loginId)
+    const available =
+      page === 'manual'
+        ? activeLogins.some((login) => !login.closing)
+        : activeLogins.some((login) => login.relay && !login.closing)
+    if (attempt.state !== 'pending' || !available)
+      throw macProvisioningError('login-page-unavailable', 'This sign-in page is unavailable.')
+  }
   const url =
     page === 'auth'
       ? attempt.browser?.authUrl
@@ -304,6 +338,8 @@ export async function reopenBotLogin(
         ? attempt.device?.verificationUrl
         : attempt.manual?.url
   if (!url) throw macProvisioningError('login-page-unavailable', 'This sign-in page is unavailable.')
+  if (attempt.kind === 'antigravity' && page === 'manual' && !hadManual) return
+  if (attempt.kind === 'antigravity' && page === 'auth' && !hadBrowser) return
   await shell.openExternal(url)
 }
 /** Ends the sign-ins of one server, as when it disconnects; without one, every sign-in ends, as when the app quits. */
@@ -314,6 +350,11 @@ export async function disposeBotLogins(fleet?: object): Promise<void> {
     codexQueue = Promise.resolve()
   }
   const pending = [...reservations].filter((reservation) => !fleet || reservation.fleet === fleet)
-  await Promise.all([...active].filter((login) => !fleet || login.fleet === fleet).map(finish))
+  const closing = [...active].filter((login) => !fleet || login.fleet === fleet)
+  for (const login of closing) {
+    // Ask the instance to stop the CLI before disconnecting. Its own deadline still applies offline.
+    if (!login.closing) void login.cancelOnDispose?.().catch(() => undefined)
+  }
+  await Promise.all(closing.map(finish))
   for (const reservation of pending) reservation.release()
 }

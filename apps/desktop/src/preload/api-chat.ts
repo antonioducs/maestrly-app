@@ -255,6 +255,12 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
     /** Completes a pending Claude sign-in with the code its manual page shows. */
     chatClaudeSubscriptionSubmitCode: (code: string, accountId?: string | null): Promise<ChatSubscriptionCodeResult> =>
       ipcRenderer.invoke('chat:claude-subscription:submit-code', { code, ...(accountId ? { accountId } : {}) }),
+    /** Completes a pending Google AI sign-in with the code or callback URL from the browser. */
+    chatAntigravitySubscriptionSubmitCode: (
+      code: string,
+      accountId?: string | null
+    ): Promise<ChatSubscriptionCodeResult> =>
+      ipcRenderer.invoke('chat:antigravity-subscription:submit-code', { code, ...(accountId ? { accountId } : {}) }),
 
     chatCodexSubscriptionStatus: (refresh?: boolean): Promise<CodexSubscriptionAuthStatus> =>
       subscriptionStatus('codex-subscription', refresh),

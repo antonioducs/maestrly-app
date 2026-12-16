@@ -785,7 +785,7 @@ tab remains available for application interaction and browser sign-ins.
 - **Accounts:** connect API keys and subscriptions, reconnect signed-out
   accounts, rename default or additional accounts, replace an API key, and
   remove an account after reviewing its use. Google AI uses its own remote
-  sign-in and the existing callback relay; it never copies Google credentials
+  sign-in with a pasted code or a callback relay. It never copies Google credentials
   from this computer. Leaving a replacement key or protected endpoint unchanged
   preserves the stored value. With two or more Claude or Codex accounts,
   **Account rotation** keeps one ordered list per provider. Bots that choose the
@@ -929,8 +929,9 @@ your computer's Codex, Claude, Grok or Google AI session. These sessions still u
 provider's terms apply to using a subscription on a server; a separate session
 does not create another quota.
 
-For Codex, Claude and Google AI, Maestrly on your computer opens the provider in your browser and relays the
-loopback callback through the gateway to the environment. The relay redirects
+For Codex and Claude, Maestrly opens the provider in your browser and relays
+the loopback callback through the gateway to the environment. Google AI can
+also use this relay with Antigravity CLI 1.5.29. The relay redirects
 only to allowlisted provider origins and otherwise shows its own **Done** or
 failure page, never content returned by the environment. If Codex ends on its
 local `http://localhost:1455/success` page while the ChatGPT account still needs
@@ -948,8 +949,11 @@ verification page.
 
 Google AI first downloads the ACP server in the environment, then opens Google's
 page in your computer's browser. Setup remains cancellable while downloading.
-If the callback port is busy, close the other sign-in and retry; Google AI has
-no device-code fallback. The credential stays in the environment's account home,
+With CLI 1.5.32 or later, paste the authorization code or full callback URL
+into the dialog and choose **Send code**. CLI 1.5.29 uses the same prompt
+when it cannot provide a loopback callback. Otherwise the browser returns
+automatically. If the callback port is busy, close the other sign-in and retry.
+The credential stays in the environment's account home,
 separate from the runtime. The same sign-in is offered after **Create bot** when
 you select a Google AI account from this computer. Update the desktop, gateway
 and bot image together to enable this provider. See [Google AI](antigravity.md).

@@ -1638,6 +1638,8 @@ export interface ChatSubscriptionAuthStatus {
   enterpriseUrl?: string | null
   /** While `signing-in`: the provider's sign-in page, offered for copying when no browser opened. */
   authUrl?: string
+  /** While `signing-in`: a sign-in page whose code or callback URL must be pasted back to finish sign-in. */
+  manualUrl?: string
   /**
    * While `unavailable` because the runtime the account needs is missing or too old: the slot still holds a sign-in,
    * used again once that is fixed. `email` names it when known.
@@ -1718,6 +1720,9 @@ export interface ChatSubscriptionLoginResult {
 
 /** Longest sign-in code a Claude manual page shows that Maestrly forwards. */
 export const CLAUDE_LOGIN_CODE_MAX_LENGTH = 2048
+
+/** Longest sign-in code or full callback URL a Google AI manual page shows that Maestrly forwards. */
+export const ANTIGRAVITY_LOGIN_CODE_MAX_LENGTH = 2048
 
 export interface ChatSubscriptionCodeResult {
   ok: boolean

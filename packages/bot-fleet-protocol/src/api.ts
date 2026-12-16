@@ -733,7 +733,14 @@ export const fleetLoginCallbackResponseSchema = z.object({
   body: z.string().max(FLEET_PROVISIONING_LIMITS.callbackBodyMax),
 })
 export type FleetLoginCallbackResponse = z.infer<typeof fleetLoginCallbackResponseSchema>
-export const fleetLoginCodeRequestSchema = z.object({ code: z.string().trim().min(1).max(2048) })
+export const fleetLoginCodeRequestSchema = z.object({
+  code: z
+    .string()
+    .max(2048)
+    .regex(/^[\x20-\x7e]+$/)
+    .trim()
+    .min(1),
+})
 
 export const fleetSkillNameSchema = z.string().regex(/^[a-z0-9_][a-z0-9_-]{0,63}$/)
 export const fleetSkillInstallRequestSchema = z.object({

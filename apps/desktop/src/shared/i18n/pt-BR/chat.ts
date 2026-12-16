@@ -1351,6 +1351,19 @@ export default {
     antigravitySubscriptionLogoutFailed: 'Não foi possível sair da Google AI.',
     antigravitySubscriptionProviderPending:
       'A conta está conectada, mas o provider Google AI ainda não apareceu no catálogo do chat.',
+    antigravitySubscriptionManualTitle: 'Conclua o login com o Google',
+    antigravitySubscriptionManualHint:
+      'Conclua o login no navegador e cole abaixo o código de autorização ou a URL completa de retorno. Se o navegador não abriu, copie ou abra o link.',
+    antigravitySubscriptionManualCopy: 'Copiar link',
+    antigravitySubscriptionManualOpen: 'Abrir link',
+    antigravitySubscriptionCodeLabel: 'Código de autorização ou URL de retorno',
+    antigravitySubscriptionCodePlaceholder: 'Cole o código ou a URL completa de retorno aqui',
+    antigravitySubscriptionCodeSubmit: 'Continuar',
+    antigravitySubscriptionCodeSent: 'Código enviado. Concluindo o login…',
+    antigravitySubscriptionCodeInvalid:
+      'Isso não parece um código de autorização ou URL de retorno do Google. Copie de novo no navegador.',
+    antigravitySubscriptionCodeExpired: 'Este login não está mais esperando um código. Comece de novo.',
+    antigravitySubscriptionCodeFailed: 'Não foi possível enviar o código para a Google AI.',
     tabsLabel: 'Configurações do Maestrly Chat',
     tabAccounts: 'Contas',
     tabModelsAgents: 'Modelos & agentes',

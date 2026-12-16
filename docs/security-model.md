@@ -206,9 +206,14 @@ the environment. Codex, Claude, Grok and Google AI sign in to separate sessions 
 environment. Accounts and MCP imports are refused when secure storage is
 unavailable in the environment.
 
-Sign-in URLs are restricted to HTTPS: `auth.openai.com` for Codex;
-`claude.com`, `claude.ai` and `platform.claude.com` for Claude; and `x.ai` or its
-subdomains for Grok; and `accounts.google.com` for Google AI. The desktop app's callback relay binds only to loopback, accepts the
+Sign-in pages must use HTTPS. Codex uses `auth.openai.com`, Claude uses
+`claude.com`, `claude.ai` or `platform.claude.com`, Grok uses `x.ai` or its
+subdomains, and Google AI uses Google OAuth on `accounts.google.com`.
+Google's redirect must be `https://antigravity.google/oauth-callback` or a
+loopback callback. In the manual flow the authorization code or callback URL
+goes through the gateway to the waiting CLI's standard input. Maestrly discards
+the CLI's echo and does not log or store the answer.
+The desktop app's callback relay binds only to loopback, accepts the
 attempt's exact callback path and closes on completion, cancellation or expiry.
 It never renders bot-provided content and redirects only to allowed provider
 origins; other responses use the desktop app's own completion or failure page. Codex
@@ -1225,7 +1230,9 @@ Google's official auto-updater (`antigravity-cli-auto-updater-974169037036.us-ce
 requiring a stable version, canonical `storage.googleapis.com/antigravity-public/antigravity-cli/`
 artifact URLs, and Google's published SHA-512 digest. Downloads verify that SHA-512
 digest before extracting the binary, running layout checks, and completing a
-credential-free `antigravity acp --process-per-session` handshake. Accepted metadata
+credential-free `antigravity acp --process-per-session` handshake. Releases newer
+than 1.5.29 must also provide the manual Google sign-in link and code prompt
+in an isolated home. Accepted metadata
 and current/previous pointers support offline verification and rollback, matching
 the SHA-512 verification used by Codex and Claude.
 
