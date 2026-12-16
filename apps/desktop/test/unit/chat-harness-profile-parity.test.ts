@@ -19,7 +19,7 @@ import { withEnvironmentOnLastUserMessage } from '../../src/main/chat/harness/st
 import type { ChatProviderKind } from '../../src/shared/chat'
 import type { ChatBehavior } from '../../src/shared/conversation-experience'
 
-/** Every assertion here compares the declarative catalog against the pre-refactor baseline fixtures. */
+/** Every assertion here compares the declarative catalog against the recorded baseline fixtures. */
 const OFFICIAL = 'https://api.openai.com/v1'
 const GATEWAY = 'https://gateway.example.com/v1'
 const MODES: ChatBehavior[] = ['agent', 'ask', 'plan', 'design', 'maestro']
@@ -58,6 +58,7 @@ describe('harness parity: transport resolution', () => {
       { name: 'copilot/sol', kind: 'github-copilot-subscription', modelId: 'openai/gpt-5.6-sol' },
       { name: 'copilot/astra', kind: 'github-copilot-subscription', modelId: 'openai/gpt-6-astra' },
       { name: 'grok/generic', kind: 'grok-subscription', modelId: 'grok-5' },
+      { name: 'responses/astra-6.3/official', kind: 'openai-responses', modelId: 'gpt-6.3-astra', baseURL: OFFICIAL },
     ]
     const recorded = cases.map((entry) => {
       const execution = resolveChatHarness(entry.kind, entry.modelId, entry.baseURL)
@@ -184,6 +185,12 @@ describe('harness parity: behavioral profiles', () => {
     expect(harnessCompactionSystem('LEGACY', none)).toBe(expected.nullCompaction)
     for (const mode of MODES) expect(harnessUltraGuidance(opus, mode)).toBe(expected.opusUltra[mode])
     expect(harnessUltraGuidance(fable, 'agent')).toBeNull()
+    for (const [modelId, style] of Object.entries(expected.current)) {
+      const harness = harnessFor(modelId, 'cursor-subscription')
+      expect(harness.profileId).toBe(modelId)
+      expect(harness.prompts.styleAndWork).toBe(style)
+      for (const mode of MODES) expect(harnessUltraGuidance(harness, mode)).toBeNull()
+    }
   })
 
   it('keeps the Opus environment on the last user message', () => {

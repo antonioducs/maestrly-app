@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "openai-gpt-6-3-astra",
+  "profileVersion": 1,
+  "match": { "caseInsensitive": true, "aliases": ["gpt-6.2-astra", "gpt-6.2-sol"] },
+  "bindings": [
+    {
+      "providerKind": "openai-responses",
+      "endpoint": "official-openai",
+      "overrides": {
+        "identity": { "promptIdentity": "maestrly-openai-gpt-6.3-astra@v1" },
+        "prompts": { "styleAndWork": "prompt.md" }
+      }
+    },
+    {
+      "providerKind": "codex-subscription",
+      "overrides": {
+        "identity": { "promptIdentity": "maestrly-openai-gpt-6.3-astra@v1" },
+        "prompts": { "styleAndWork": "prompt.md" }
+      }
+    },
+    {
+      "providerKind": "cursor-subscription",
+      "overrides": {
+        "identity": { "promptIdentity": "cursor-native-with-host-gpt-6.3-astra-v1" },
+        "prompts": { "styleAndWork": "prompt.md" }
+      }
+    }
+  ]
+}

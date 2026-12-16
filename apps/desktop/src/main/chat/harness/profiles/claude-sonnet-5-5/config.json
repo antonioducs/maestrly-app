@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "maestrly-sonnet-5-5",
+  "profileVersion": 1,
+  "match": { "aliases": ["anthropic/claude-sonnet-5.5"] },
+  "bindings": [
+    {
+      "providerKind": "*",
+      "overrides": {
+        "identity": { "behaviorProfileId": "maestrly-sonnet-5.5-v1" },
+        "prompts": { "styleAndWork": "prompt.md" }
+      }
+    }
+  ]
+}

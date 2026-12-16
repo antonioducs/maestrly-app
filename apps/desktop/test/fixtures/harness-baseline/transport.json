@@ -469,5 +469,30 @@
       "experimentalContext": false,
       "serializableReasoningEfforts": []
     }
+  },
+  {
+    "name": "responses/astra-6.3/official",
+    "profile": "openai-responses-v1",
+    "modelHarnessProfileId": "openai-default-v1",
+    "promptProfile": "maestrly-openai-gpt-6.3-astra@v1",
+    "capabilities": {
+      "responseItems": true,
+      "encryptedReasoning": true,
+      "messagePhase": true,
+      "strictTools": true,
+      "parallelTools": true,
+      "promptCacheKey": true,
+      "reasoningContext": false,
+      "nativeCompaction": false,
+      "toolSearch": true,
+      "nativeShell": false,
+      "nativeApplyPatch": false,
+      "websocket": false,
+      "midTurnSteering": false,
+      "asyncTools": false,
+      "liveReasoningUpdate": false,
+      "experimentalContext": false,
+      "serializableReasoningEfforts": []
+    }
   }
 ]

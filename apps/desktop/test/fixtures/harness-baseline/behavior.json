@@ -115,5 +115,49 @@
     },
     "reason": "frozen-profile-mismatch",
     "profile": null
+  },
+  {
+    "input": {
+      "requestedModelId": "claude-opus-5-5"
+    },
+    "reason": "matched-requested-model",
+    "profile": {
+      "id": "maestrly-opus-5.5-v1",
+      "targetModelId": "claude-opus-5-5",
+      "progressMode": "default"
+    }
+  },
+  {
+    "input": {
+      "requestedModelId": "claude-sonnet-5-5"
+    },
+    "reason": "matched-requested-model",
+    "profile": {
+      "id": "maestrly-sonnet-5.5-v1",
+      "targetModelId": "claude-sonnet-5-5",
+      "progressMode": "default"
+    }
+  },
+  {
+    "input": {
+      "requestedModelId": "claude-fable-5-2"
+    },
+    "reason": "matched-requested-model",
+    "profile": {
+      "id": "maestrly-fable-5.2-v1",
+      "targetModelId": "claude-fable-5-2",
+      "progressMode": "default"
+    }
+  },
+  {
+    "input": {
+      "requestedModelId": "gemini-4-carbon"
+    },
+    "reason": "matched-requested-model",
+    "profile": {
+      "id": "maestrly-gemini-4-carbon-v1",
+      "targetModelId": "gemini-4-carbon",
+      "progressMode": "default"
+    }
   }
 ]
