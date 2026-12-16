@@ -469,8 +469,10 @@ export interface BuildMcpToolsArgs {
    * `typed` (default): cached tools become wrappers with their own schemas, for a runtime that defers them until
    * the model looks them up. `on-demand`: no wrappers; the model reads schemas with `mcp_search` and calls through
    * `mcp_call`, so a catalog of any size adds only the index below to every request.
+   * `stable-on-demand`: keep just server names and the read-only call alias across mode changes.
+   * Search results and actual calls still use the current mode and live read-only checks.
    */
-  surface?: 'typed' | 'on-demand'
+  surface?: 'typed' | 'on-demand' | 'stable-on-demand'
   /**
    * What the description of `mcp_search` tells about the tools: `names` (default) lists them, `servers` only the
    * servers. A runtime that already announces the names of the tools it defers needs no list of its own.
@@ -912,7 +914,8 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
   const tools: ToolSet = {}
   let cachedCount = 0
   const accountsFor = (server: McpServer) => accountsOf.get(server.id) ?? []
-  const wrappers = args.surface !== 'on-demand'
+  const stable = args.surface === 'stable-on-demand'
+  const wrappers = !stable && args.surface !== 'on-demand'
   // How the model names each server: its display name, or its id when two share one.
   const labelOf = (server: McpServer) =>
     servers.filter((other) => other.name === server.name).length > 1 ? server.id : server.name
@@ -954,7 +957,7 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
   }
 
   const index =
-    args.directory === 'servers'
+    stable || args.directory === 'servers'
       ? `Servers: ${directory.map(mcpServerTitle).join(', ')}.`
       : `Servers and their tools (names only):\n${renderMcpDirectory(directory)}`
   tools[MCP_SEARCH_TOOL_NAME] = tool({
@@ -1145,7 +1148,7 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
   tools[MCP_CALL_TOOL_NAME] = callTool(false)
   // A subagent limited to read-only tools needs a call tool that proves it cannot mutate: the wrappers it would use
   // instead are not handed to a runtime without tool search. Plan and Ask already restrict `mcp_call` itself.
-  if (capabilityBehaviorFor(args.mode) === 'agent') tools[MCP_READ_TOOL_NAME] = callTool(true)
+  if (stable || capabilityBehaviorFor(args.mode) === 'agent') tools[MCP_READ_TOOL_NAME] = callTool(true)
   chatDiag({
     kind: 'mcp-lazy-surface-built',
     serverCount: servers.length,

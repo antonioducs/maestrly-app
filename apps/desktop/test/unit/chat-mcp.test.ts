@@ -533,6 +533,22 @@ describe('buildMcpTools catalogs by mode with real stdio and store', () => {
     expect(String(plan.tools.mcp_search.description)).not.toContain('mutate')
   })
 
+  it.each(['ask', 'plan'] as const)('keeps the on-demand catalog stable but enforces %s on both call paths', async (mode) => {
+    const server = registerFixtureServer()
+    await seedCatalog(server.id)
+    const gate = vi.fn(async () => {})
+    const agent = await build({ surface: 'stable-on-demand' })
+    const restricted = await build({ surface: 'stable-on-demand', mode, gate })
+    expect(Object.keys(restricted.tools)).toEqual(Object.keys(agent.tools))
+    expect(restricted.tools.mcp_search.description).toBe(agent.tools.mcp_search.description)
+    expect(JSON.stringify(await search(restricted, { server: server.id }))).not.toContain('mutate')
+    for (const name of ['mcp_call', 'mcp_read']) {
+      const call = restricted.tools[name] as unknown as Executable
+      await expect(call.execute({ server: server.id, tool: 'mutate' }, { toolCallId: 'blocked' })).rejects.toThrow(/not available|not declared read-only/)
+    }
+    expect(gate).not.toHaveBeenCalled()
+  })
+
   it('defers mcp_read with the wrappers and hands a runtime without tool search none of them', async () => {
     const server = registerFixtureServer()
     await seedCatalog(server.id)

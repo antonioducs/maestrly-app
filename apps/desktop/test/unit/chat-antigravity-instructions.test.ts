@@ -52,15 +52,15 @@ describe('Antigravity instructions', () => {
   it.each(['gemini-4-argon', 'gemini-3.1-pro'])(
     'carry the project instructions and the subagent catalog the base layout leaves to the runtime (%s)',
     async (modelId) => {
-      const { instructions, agents } = await build({ modelId })
+      const { instructions, agents, turnReminder, turnSections } = await build({ modelId })
       expect(instructions).toContain('PROJECT_RULE_SENTINEL')
       expect(agents.map((agent) => agent.name)).toContain('explore')
-      expect(instructions).toContain('Available Maestrly agents:\n- explore')
+      expect(turnSections.agents).toContain('Available Maestrly agents:\n- explore')
       // Separate headings keep the catalogs from reading as part of the project's AGENTS.md.
-      expect(instructions).toMatch(/PROJECT_RULE_SENTINEL\n\n# (?:Skills|Subagents)\n/)
-      expect(instructions).toContain('\n\n# Subagents\nMaestrly can delegate')
+      expect(instructions).not.toContain('Available Maestrly agents:')
+      expect(turnSections.agents).toContain('# Subagents\nMaestrly can delegate')
       expect(instructions).toMatch(/\n\n# Maestrly on Antigravity\nYou are running inside Maestrly/)
-      expect(occurrences(instructions, '# Durable project memory')).toBe(1)
+      expect(occurrences(turnReminder, '# Durable project memory')).toBe(1)
     }
   )
 
@@ -71,6 +71,24 @@ describe('Antigravity instructions', () => {
     const pro = await build({ modelId: 'gemini-3.1-pro' })
     expect(pro.instructions).not.toContain('# Errors and persistence')
     expect(pro.instructions).toContain('Be concise, direct and objective')
+  })
+
+  it('binds project rules but keeps mode, catalogs, Ultra and interface settings out of the hash', async () => {
+    const agent = await build({ appToolsEnabled: true, generatedInterfaces: true })
+    for (const mode of ['ask', 'plan', 'design', 'maestro'] as const) {
+      const current = await build({
+        mode,
+        maestrlyUltra: true,
+        generatedInterfaces: false,
+        disabledAppToolGroups: ['memory'],
+      })
+      expect(current.instructions).toBe(agent.instructions)
+      expect(current.instructionHash).toBe(agent.instructionHash)
+      expect(current.turnReminder).toContain(`Maestrly mode: ${mode}.`)
+      expect(current.turnSections.interfaces).toContain('disabled')
+    }
+    writeFileSync(path.join(cwd, 'AGENTS.md'), 'Revised instructions')
+    expect((await build()).instructionHash).not.toBe(agent.instructionHash)
   })
 
   it('keep the date and git state out of the hashed contract', async () => {
@@ -113,19 +131,20 @@ describe('Antigravity instructions', () => {
     const agent = await build({ mode: 'agent' })
     expect(agent.skills.map((skill) => skill.name)).toContain('sentinel-skill')
     const maestro = await build({ mode: 'maestro', maestro: frozenMaestroTurn() })
-    expect(occurrences(maestro.instructions, MAESTRO_SWARM_CONTRACT)).toBe(1)
+    expect(occurrences(maestro.turnReminder, MAESTRO_SWARM_CONTRACT)).toBe(1)
     expect(maestro.skills.map((skill) => skill.name)).toContain('sentinel-skill')
-    expect(maestro.instructions).toContain('sentinel-skill')
-    expect(maestro.instructions).toContain('# Maestro Agent Pool')
-    expect(maestro.instructions).toContain('Strategy: balanced')
+    expect(maestro.turnSections.skills).toContain('sentinel-skill')
+    expect(maestro.instructionHash).toBe(agent.instructionHash)
+    expect(maestro.turnReminder).toContain('# Maestro Agent Pool')
+    expect(maestro.turnReminder).toContain('Strategy: balanced')
   })
 
   it('compose a standalone chat as a general assistant with personal memory only', async () => {
-    const { instructions } = await build({ projectId: null })
+    const { instructions, turnReminder } = await build({ projectId: null })
     expect(instructions).toContain('general assistant inside the Maestrly app')
     expect(instructions).not.toContain('coding assistant inside the Maestrly app')
     expect(instructions).not.toContain('PROJECT_RULE_SENTINEL')
-    expect(occurrences(instructions, '# Personal chat memory')).toBe(1)
+    expect(occurrences(turnReminder, '# Personal chat memory')).toBe(1)
     expect(instructions).not.toContain('# Durable project memory')
   })
 })

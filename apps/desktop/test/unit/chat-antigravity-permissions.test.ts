@@ -32,6 +32,25 @@ describe('Antigravity permission policy', () => {
     })
   })
 
+  it('checks the active grant for eager, lazy, title-only and metadata calls', () => {
+    const enabled = (name: string) => name === 'read'
+    for (const name of ['read', 'write']) {
+      for (const toolCall of [
+        { name: `default_api:mcp_maestrly_${name}` },
+        { title: `Run mcp_maestrly_${name}?` },
+        { name: 'call_mcp_tool', rawInput: JSON.stringify({ ServerName: 'maestrly', ToolName: name }) },
+        { _meta: { mcp: { server: 'maestrly', tool: name } } },
+      ]) {
+        expect(decideAntigravityPermission({ toolCall, options: ALL_OPTIONS }, enabled)).toEqual({
+          outcome: { outcome: 'selected', optionId: name === 'read' ? 'allow' : 'deny' },
+        })
+      }
+    }
+    expect(decideAntigravityPermission(request({ mcp: { server: 'maestrly' } }), enabled)).toEqual({
+      outcome: { outcome: 'selected', optionId: 'deny' },
+    })
+  })
+
   it('falls back to reject_always, then cancels', () => {
     const rejectAlways: AcpPermissionOption[] = [{ optionId: 'never', name: 'Never', kind: 'reject_always' }]
     expect(decideAntigravityPermission(request(undefined, rejectAlways))).toEqual({

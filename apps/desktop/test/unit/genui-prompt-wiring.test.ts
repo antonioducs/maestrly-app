@@ -53,8 +53,11 @@ describe('generated interfaces in the system prompt', () => {
       'codex-subscription/runner.ts': 1, // Shared by standalone and project turn guidance.
       'github-copilot/runner.ts': 1,
       'cursor-subscription/session.ts': 1,
-      'antigravity-subscription/session.ts': 1,
+
     }
+    const antigravity = main('antigravity-subscription/runner.ts')
+    expect(antigravity).toContain('const interfacesEnabled = generatedInterfacesEnabled()')
+    expect(antigravity).toContain('generatedInterfaces: interfacesEnabled,')
     for (const [path, count] of Object.entries(sites))
       expect(main(path).split('generatedInterfaces: generatedInterfacesEnabled(),').length - 1, path).toBe(count)
   })
