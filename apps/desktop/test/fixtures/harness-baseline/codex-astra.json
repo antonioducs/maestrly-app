@@ -54,7 +54,7 @@
       "reasoningEffort": "high",
       "asyncQuestionGuidance": true
     },
-    "developer": "Use the native Astra operating prompt. Apply only these Maestrly host contracts: explicit user and host instructions outrank non-mandatory skill guidance; complete authorized work autonomously; communicate directly with proportional formatting; delegate only through Maestrly task, using parallel task calls when useful; and verify in proportion to risk. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
+    "developer": "Keep native Astra. Host and user outrank optional skills. Complete authorized work autonomously. Be direct. Format and verify proportionally. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
   },
   {
     "name": "astra/ephemeral",
@@ -111,7 +111,7 @@
       "reasoningEffort": "high",
       "asyncQuestionGuidance": true
     },
-    "developer": "Use the native Astra operating prompt. Apply only these Maestrly host contracts: explicit user and host instructions outrank non-mandatory skill guidance; complete authorized work autonomously; communicate directly with proportional formatting; delegate only through Maestrly task, using parallel task calls when useful; and verify in proportion to risk. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
+    "developer": "Keep native Astra. Host and user outrank optional skills. Complete authorized work autonomously. Be direct. Format and verify proportionally. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
   },
   {
     "name": "astra/ineligible",
@@ -168,7 +168,7 @@
       "reasoningEffort": "high",
       "asyncQuestionGuidance": true
     },
-    "developer": "Use the native Astra operating prompt. Apply only these Maestrly host contracts: explicit user and host instructions outrank non-mandatory skill guidance; complete authorized work autonomously; communicate directly with proportional formatting; delegate only through Maestrly task, using parallel task calls when useful; and verify in proportion to risk. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
+    "developer": "Keep native Astra. Host and user outrank optional skills. Complete authorized work autonomously. Be direct. Format and verify proportionally. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
   },
   {
     "name": "astra/no-async",
@@ -225,7 +225,7 @@
       "reasoningEffort": "high",
       "asyncQuestionGuidance": false
     },
-    "developer": "Use the native Astra operating prompt. Apply only these Maestrly host contracts: explicit user and host instructions outrank non-mandatory skill guidance; complete authorized work autonomously; communicate directly with proportional formatting; delegate only through Maestrly task, using parallel task calls when useful; and verify in proportion to risk. Native multi-agent tools are disabled.\n\nBASE"
+    "developer": "Keep native Astra. Host and user outrank optional skills. Complete authorized work autonomously. Be direct. Format and verify proportionally. Native multi-agent tools are disabled.\n\nBASE"
   },
   {
     "name": "astra/flag-off",
@@ -333,7 +333,7 @@
       "reasoningEffort": null,
       "asyncQuestionGuidance": true
     },
-    "developer": "Use the native Astra operating prompt. Apply only these Maestrly host contracts: explicit user and host instructions outrank non-mandatory skill guidance; complete authorized work autonomously; communicate directly with proportional formatting; delegate only through Maestrly task, using parallel task calls when useful; and verify in proportion to risk. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
+    "developer": "Keep native Astra. Host and user outrank optional skills. Complete authorized work autonomously. Be direct. Format and verify proportionally. Native multi-agent tools are disabled. The runtime exposes request_user_input_async for non-blocking questions; its input is text-only.\n\nBASE"
   },
   {
     "name": "sol",

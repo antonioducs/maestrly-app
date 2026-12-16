@@ -243,6 +243,7 @@ describe('Claude isolated subagent runner', () => {
     expect(options.model).toBe('claude-fable-5-1')
     expect(options.systemPrompt).toContain('maestrly-fable-5.1-v1')
     expect(options.systemPrompt).toContain('report to the parent')
+    expect(options.systemPrompt).not.toContain('memory_upsert')
     // The read-only child has no `bash`, so its environment leaves the shell out.
     expect(options.allowedTools).not.toContain('mcp__maestrly__bash')
     expect(options.systemPrompt).toContain(

@@ -10,7 +10,6 @@ import {
   runAntigravitySubagent,
 } from '../../src/main/chat/antigravity-subscription/subagent-runner'
 import { insertConversation } from '../../src/main/store'
-import { PERSONAL_MEMORY_TOOL_GUIDANCE, MEMORY_TOOL_GUIDANCE } from '../../src/main/chat/memory-tool-guidance'
 import { createFakeAntigravity, type FakeAntigravity, listedToolNames } from '../helpers/antigravity-fake'
 import { closeDb, freshDb } from '../helpers/db'
 
@@ -126,8 +125,10 @@ describe('Antigravity subagent runner', () => {
         },
       })
       const systemPrompt = lastSystemPromptText()
-      expect(systemPrompt).toContain(PERSONAL_MEMORY_TOOL_GUIDANCE)
-      expect(systemPrompt).not.toContain(MEMORY_TOOL_GUIDANCE)
+      expect(systemPrompt).toContain('# Personal chat memory')
+      expect(systemPrompt).not.toContain('# Durable project memory')
+      expect(systemPrompt).not.toMatch(/memory_list|memory_search/)
+      expect(systemPrompt.includes('memory_upsert')).toBe(!readOnly)
       const available = availableTools(systemPrompt)
       expect(available).toContain('memory_read')
       expect(available.includes('memory_upsert')).toBe(!readOnly)
@@ -151,7 +152,8 @@ describe('Antigravity subagent runner', () => {
     expect(updates.length).toBeGreaterThan(0)
     const systemPrompt = lastSystemPromptText()
     const prompt = lastPromptText()
-    expect(systemPrompt).toContain(MEMORY_TOOL_GUIDANCE)
+    expect(systemPrompt).toContain('# Durable project memory')
+    expect(systemPrompt).not.toMatch(/memory_(read|search|upsert)/)
     expect(systemPrompt).toContain('You are the delegated Maestrly subagent "worker"')
     expect(systemPrompt).toContain(subagentEnvironment({ cwd: input.cwd, standalone: false, commandShell: false }))
     expect(availableTools(systemPrompt)).toEqual(expect.arrayContaining(['read', 'write']))

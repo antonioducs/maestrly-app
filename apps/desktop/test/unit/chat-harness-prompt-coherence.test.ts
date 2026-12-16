@@ -3,20 +3,41 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildAntigravityInstructions } from '../../src/main/chat/antigravity-subscription/session'
+import { buildClaudeSystemPrompt } from '../../src/main/chat/claude-agent-sdk/runner'
+import {
+  codexStandaloneInstructions,
+  maestrlyDeveloperInstructions,
+  maestrlyAstraHostInstructions,
+} from '../../src/main/chat/codex-subscription/runner'
 import { buildCursorHarnessContext, renderCursorEnvelopeText } from '../../src/main/chat/cursor-subscription/session'
+import { buildCopilotSystemPrompt } from '../../src/main/chat/github-copilot/runner'
+import { resolveGitHubCopilotHarness } from '../../src/main/chat/harness/adapters/copilot'
 import { harnessRegistry } from '../../src/main/chat/harness/catalog'
 import { resolveChatHarness } from '../../src/main/chat/harness/execution'
-import { buildMaestrlyBasePrompt } from '../../src/main/chat/harness/host-contracts'
-import { appToolAllowed } from '../../src/main/chat/tool-policy'
-import { builtinToolNamesForMode } from '../../src/main/chat/tools'
+import {
+  buildMaestrlyBasePrompt,
+  HOST_WORKING_AGREEMENT,
+  hostDelegatedPrompt,
+  hostSubagentMemory,
+  harnessSubagentPrompt,
+} from '../../src/main/chat/harness/host-contracts'
+import { buildHarnessDeveloperInstructions, buildHarnessPrompt } from '../../src/main/chat/harness/prompt-builder'
+import {
+  composeOpenAIChildPrompt,
+  openAINativeToolsPromptOverlay,
+} from '../../src/main/chat/harness/strategies/prompt-layout'
+import { byokAgentsCatalog, byokUltraBlock } from '../../src/main/chat/runner'
+import { APP_TOOL_POLICY, appToolAllowed } from '../../src/main/chat/tool-policy'
+import { builtinToolNamesForMode, selectSubagentToolNames } from '../../src/main/chat/tools'
 import { reviewPlanTool } from '../../src/main/chat/tools/review-plan'
-import { CHAT_BEHAVIORS } from '../../src/shared/chat-mode'
+import { CHAT_BEHAVIORS, capabilityBehaviorFor } from '../../src/shared/chat-mode'
 import type { ChatBehavior } from '../../src/shared/conversation-experience'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 
 vi.mock('../../src/main/git-service', () => ({ gitEnvInfo: async () => null }))
 
+const official = 'https://api.openai.com/v1'
 const cases = CHAT_BEHAVIORS.flatMap((mode) =>
   [false, true].flatMap((appToolsEnabled) => {
     const scopes = mode === 'maestro' ? (['project'] as const) : (['project', 'standalone'] as const)
@@ -26,6 +47,9 @@ const cases = CHAT_BEHAVIORS.flatMap((mode) =>
 
 // Match tool names, not ordinary prose like "Do NOT edit" or the restricted notes catalog.
 function checkTools(prompt: string, mode: ChatBehavior, hasAgents = false) {
+  expect(prompt.split('# Working agreement')).toHaveLength(2)
+  expect(prompt).toContain(HOST_WORKING_AGREEMENT)
+  expect(prompt).not.toMatch(/unless the user explicitly changes the task|NATIVELY in your tool set|Use them directly/)
   const tools = builtinToolNamesForMode(mode)
   for (const name of ['edit', 'write', 'bash']) {
     if (!tools.has(name)) expect(prompt).not.toContain('`' + name + '`')
@@ -33,10 +57,12 @@ function checkTools(prompt: string, mode: ChatBehavior, hasAgents = false) {
   if (!tools.has('todo_write')) expect(prompt).not.toContain('todo_write')
   if (!tools.has('review_plan')) expect(prompt).not.toContain('review_plan')
   if (tools.has('review_plan') && mode === 'plan') expect(prompt).toContain('review_plan')
-  expect(/`task`|through task\b/.test(prompt)).toBe(hasAgents)
+  expect(/`task`|through task\b|task (?:tool|calls)|Maestrly task\b/.test(prompt)).toBe(hasAgents)
   if (tools.has('bash')) {
     expect(prompt).not.toMatch(/Dangerous actions .*ask for the user's approval/)
-    expect(prompt).toContain('selected permission policy')
+    expect(prompt).not.toMatch(
+      /(?:all|every) (?:actions?|commands?|edits?|tool calls?) (?:need|require)s? (?:user )?approval|always ask (?:the user )?for approval/i
+    )
   }
 }
 
@@ -47,24 +73,27 @@ function checkProjectMemory(prompt: string, mode: ChatBehavior, enabled: boolean
   expect(prompt.includes('`memory_upsert`')).toBe(enabled && appToolAllowed(mode, 'memory_upsert'))
 }
 
-const profiles = harnessRegistry().list().map(({ folderId, definition }) => {
-  const binding = definition.bindings[0]!
-  const kind = binding.providerKind === '*' ? 'claude-subscription' : binding.providerKind
-  const { harness } = resolveChatHarness(kind, folderId, 'https://api.openai.com/v1', { metadataOnly: true })
-  return { folderId, harness }
-})
+const profiles = harnessRegistry()
+  .list()
+  .map(({ folderId, definition }) => {
+    const binding = definition.bindings[0]!
+    const kind = binding.providerKind === '*' ? 'claude-subscription' : binding.providerKind
+    const { harness } = resolveChatHarness(kind, folderId, official, { metadataOnly: true })
+    return { folderId, harness }
+  })
 
 describe.each(profiles)('host prompts and exposed tools for $folderId', ({ folderId, harness }) => {
-  it('preserves clickable code references in the resolved style and work instructions', () => {
+  it('leaves shared rules to the host', () => {
     expect(harness.profileId).toBe(folderId)
-    expect(harness.prompts.styleAndWork).toContain('file_path:line_number')
+    expect(harness.prompts.styleAndWork).not.toMatch(
+      /file_path:line_number|emojis|bypass (hooks|safety checks)|before editing/i
+    )
   })
 
   it.each(cases)('base $scope $mode with app tools $appToolsEnabled', (input) => {
-    const base = buildMaestrlyBasePrompt({ ...input, harness, cwd: '/repo', hasNotesTab: true })
-    // The legacy Responses layouts keep their profile text in base instead of styleAndWork.
-    const prompt = [base, harness.prompts.base].filter(Boolean).join('\n\n')
+    const prompt = buildMaestrlyBasePrompt({ ...input, harness, cwd: '/repo', hasNotesTab: true })
     checkTools(prompt, input.mode)
+    if (capabilityBehaviorFor(input.mode) === 'agent') expect(prompt).toContain('selected permission policy')
     if (input.scope === 'project') {
       checkProjectMemory(prompt, input.mode, input.appToolsEnabled)
       const tools = builtinToolNamesForMode(input.mode)
@@ -95,11 +124,101 @@ describe('plan review', () => {
   })
 })
 
+it('pins the complete host agreement independently of profile defaults', () => {
+  expect(Buffer.byteLength(HOST_WORKING_AGREEMENT)).toBeLessThanOrEqual(600)
+  expect(HOST_WORKING_AGREEMENT).toMatchInlineSnapshot(`
+    "# Working agreement
+    For code work, cite code as \`file_path:line_number\`. Read relevant files before editing and follow existing conventions. Verify changes when possible. Report exactly what you checked, what failed and what remains unverified. Never claim unconfirmed success. Diagnose failures before retrying or switching tactics. Never bypass hooks or safety checks. Use emojis only if the user does."
+  `)
+})
+
+const matrix = cases.flatMap((input) => [false, true].map((hasAgents) => ({ ...input, hasAgents })))
+// Restricted modes expose explore only in Ultra. Use that catalog for the positive cases.
+const reader = { name: 'explore', source: 'built-in', description: 'Read-only exploration', prompt: 'Read only.' }
+async function runnerPrompts(input: (typeof matrix)[number], cwd: string, conversationId: string) {
+  const { mode, scope, hasAgents, appToolsEnabled } = input
+  const maestrlyUltra = true
+  const modelId = 'generic-model'
+  const agents = hasAgents ? [reader] : []
+  const args = {
+    ...input,
+    cwd,
+    conversationId,
+    modelId,
+    projectId: scope === 'project' ? 'p' : null,
+    maestrlyUltra,
+    hasNotesTab: false,
+    agents,
+    skills: [],
+    projectContext: '',
+    env: 'ENV',
+  }
+  const prompts: Record<string, string> = {}
+  const agentMode = capabilityBehaviorFor(mode) === 'agent'
+  for (const id of [modelId, 'gpt-6-astra']) {
+    const harness = resolveChatHarness('codex-subscription', id).harness
+    const developer = harness.prompts.developerPrefix ? maestrlyAstraHostInstructions : maestrlyDeveloperInstructions
+    // Codex bridges general app tools only for Agent-equivalent modes.
+    const codexAppTools = appToolsEnabled && agentMode
+    const base =
+      scope === 'standalone'
+        ? codexStandaloneInstructions({ ...args, harness, appToolsEnabled: codexAppTools }, [], agents)
+        : developer(mode, [], agents, {
+            conversationId,
+            appToolsEnabled: codexAppTools,
+            memoryToolsEnabled: codexAppTools,
+          })
+    prompts['Codex ' + id] = buildHarnessDeveloperInstructions(base, harness, { asyncTools: false })
+  }
+  prompts.Claude = buildClaudeSystemPrompt({
+    ...args,
+    autonomous: false,
+    nativeToolsAvailable: appToolsEnabled ? ['ToolSearch'] : [],
+    harness: resolveChatHarness('claude-subscription', 'claude-opus-5-5').harness,
+  })
+  for (const id of [modelId, 'openai/gpt-5.6-sol', 'openai/gpt-6-astra']) {
+    const copilot = resolveGitHubCopilotHarness(id, harnessRegistry())
+    prompts['Copilot ' + id] = buildCopilotSystemPrompt({
+      ...args,
+      modelId: id,
+      copilot,
+      harness: resolveChatHarness('github-copilot-subscription', id).harness,
+    }).systemMessage
+  }
+  for (const id of [modelId, 'gpt-5.6-sol', 'gpt-6-astra']) {
+    const harness = resolveChatHarness('openai-responses', id, official).harness
+    const agentsContext = byokAgentsCatalog(agents, conversationId, !agentMode)
+    const ultraContext = byokUltraBlock(harness, mode, maestrlyUltra, hasAgents)
+    const nativeTools = { localShell: agentMode, applyPatch: agentMode }
+    prompts['BYOK ' + id] =
+      harness.prompts.layout === 'maestrly-base'
+        ? [
+            buildMaestrlyBasePrompt({ ...args, harness, nativeTools }),
+            openAINativeToolsPromptOverlay(nativeTools, mode === 'maestro' ? 'agent' : mode),
+            agentsContext,
+            ultraContext,
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : buildHarnessPrompt({ ...args, harness, agentsContext, ultraContext, nativeTools }).instructions
+    const cursor = await buildCursorHarnessContext({ ...args, modelId: id })
+    expect(cursor.agents.length > 0).toBe(hasAgents)
+    prompts['Cursor ' + id] = renderCursorEnvelopeText(cursor.envelope)
+  }
+  const antigravity = await buildAntigravityInstructions(args)
+  expect(antigravity.agents.length > 0).toBe(hasAgents)
+  prompts.Antigravity = antigravity.instructions + '\n' + antigravity.environment
+  return prompts
+}
+
 describe('provider instructions and tool catalogs', () => {
   let cwd: string
+  let disabledId: string
   beforeAll(() => {
     freshDb()
     cwd = mkdtempSync(path.join(os.tmpdir(), 'prompt-coherence-'))
+    const project = makeWorkspace({ path: cwd })
+    disabledId = makeConversation(project.id, { cwd, uiPrefs: { chat: { subagentsEnabled: false } } }).id
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -109,45 +228,107 @@ describe('provider instructions and tool catalogs', () => {
     rmSync(cwd, { recursive: true, force: true })
   })
 
-  async function checkProviders(
-    mode: ChatBehavior,
-    projectId: string | null,
-    appToolsEnabled: boolean,
-    conversationId = 'c',
-    maestrlyUltra = false
-  ) {
-    const args = { cwd, conversationId, projectId, mode, appToolsEnabled, maestrlyUltra, modelId: 'generic-model' }
-    const antigravity = await buildAntigravityInstructions(args)
-    const cursor = await buildCursorHarnessContext(args)
-    for (const [prompt, agents] of [
-      [antigravity.instructions + '\n' + antigravity.environment, antigravity.agents],
-      [renderCursorEnvelopeText(cursor.envelope), cursor.agents],
-    ] as const) {
-      checkTools(prompt, mode, agents.length > 0)
-      expect(prompt.includes('review_plan')).toBe(builtinToolNamesForMode(mode).has('review_plan'))
-      if (projectId) checkProjectMemory(prompt, mode, appToolsEnabled)
-      else expect(prompt).not.toContain('Project directory:')
-      if (!appToolsEnabled) expect(prompt).not.toContain('The conversation has a Notes tab')
+  it.each(matrix)('Ultra $scope $mode, app tools $appToolsEnabled, agents $hasAgents', async (input) => {
+    const { mode, scope, appToolsEnabled, hasAgents } = input
+    const prompts = await runnerPrompts(input, cwd, hasAgents ? 'c' : disabledId)
+    for (const [name, prompt] of Object.entries(prompts)) {
+      const agentMode = capabilityBehaviorFor(mode) === 'agent'
+      const app = appToolsEnabled && (!name.startsWith('Codex') || agentMode)
+      checkTools(prompt, mode, hasAgents)
+      if (scope === 'project') checkProjectMemory(prompt, mode, app)
+      else {
+        expect(prompt, name).not.toContain('Project directory:')
+        expect(prompt, name).toContain('# Personal chat memory')
+        expect(prompt.includes('memory_upsert'), name).toBe(app && agentMode)
+      }
+      if (!app)
+        expect(prompt, name).not.toMatch(
+          /The conversation has a Notes tab|memory_(read|search|list)|(?:terminal|notes|debug|browser|memory)_\*/
+        )
+      const unavailable = Object.keys(APP_TOOL_POLICY).filter(
+        (tool) => (!app || !appToolAllowed(mode, tool)) && prompt.includes(tool)
+      )
+      expect(unavailable, name).toEqual([])
+      if (!agentMode) expect(prompt, name).not.toMatch(/local_shell|apply_patch/)
+      if (name.startsWith('BYOK') && agentMode) expect(prompt, name).not.toMatch(/`(bash|edit|write)`/)
+      if (name.startsWith('Cursor') || name === 'Antigravity') {
+        expect(prompt.includes('review_plan'), name).toBe(builtinToolNamesForMode(mode).has('review_plan'))
+      }
+      if (name === 'Claude') expect(prompt.includes('ToolSearch')).toBe(app)
+      if (name === 'Antigravity' && app) expect(prompt).toContain('call_tool')
     }
-  }
-
-  it.each(cases)('$scope $mode with app tools $appToolsEnabled', async ({ mode, scope, appToolsEnabled }) => {
-    await checkProviders(mode, scope === 'project' ? 'p' : null, appToolsEnabled)
   })
 
-  it.each(['ask', 'plan'] as const)('allows read-only exploration in Ultra %s', async (mode) => {
-    await checkProviders(mode, 'p', true, 'c', true)
+  it.each(['gpt-5.6-sol', 'gpt-6-astra'])('honors disabled groups in the %s layout', (modelId) => {
+    const harness = resolveChatHarness('openai-responses', modelId, official).harness
+    const prompt = buildHarnessPrompt({
+      harness,
+      cwd,
+      mode: 'design',
+      appToolsEnabled: true,
+      hasNotesTab: true,
+      disabledAppToolGroups: ['memory', 'browser', 'terminal', 'artifacts', 'notes'],
+    }).instructions
+    checkProjectMemory(prompt, 'design', false)
+    expect(prompt).not.toMatch(/browser_navigate|terminal_run|artifact_create|Project notes are available/)
+    expect(prompt).toContain('never publish through any other path')
+    expect(prompt).toContain('never expose to the network')
   })
 
   it('omits review in bot sessions', async () => {
     vi.stubEnv('MAESTRLY_BOT_MODE', '1')
-    await checkProviders('agent', 'p', true)
-    await checkProviders('plan', 'p', true)
+    for (const mode of ['agent', 'plan'] as const) {
+      const prompts = await runnerPrompts(
+        { mode, scope: 'project', hasAgents: false, appToolsEnabled: true },
+        cwd,
+        disabledId
+      )
+      for (const prompt of Object.values(prompts)) expect(prompt).not.toContain('review_plan')
+    }
   })
+})
 
-  it('omits delegation in Ultra when subagents are disabled', async () => {
-    const project = makeWorkspace({ path: cwd })
-    const conversation = makeConversation(project.id, { cwd, uiPrefs: { chat: { subagentsEnabled: false } } })
-    await checkProviders('agent', project.id, false, conversation.id, true)
+describe('delegated prompts', () => {
+  it.each([false, true])('limits memory to the child catalog, standalone %s', (standalone) => {
+    for (const names of [[], ['memory_read'], ['memory_read', 'memory_search', 'memory_list', 'memory_upsert']]) {
+      const tools = selectSubagentToolNames({ definition: reader, readOnly: true, providedHostTools: new Set(names) })
+      const delegated = hostDelegatedPrompt({
+        agentName: reader.name,
+        definition: reader,
+        standalone,
+        readOnly: true,
+        toolNames: tools,
+      })
+      const memory = hostSubagentMemory(standalone, true, tools)
+      const prompts = [
+        delegated,
+        ...profiles.map(({ harness }) => harnessSubagentPrompt(delegated, harness)),
+        ...profiles.map(({ harness }) => harnessSubagentPrompt(reader.prompt + '\n\n' + memory, harness)),
+      ]
+      if (!standalone) {
+        for (const { harness } of profiles) {
+          if (harness.prompts.layout === 'maestrly-base') continue
+          const child = composeOpenAIChildPrompt(harness, {
+            cwd: '/repo',
+            mode: 'ask',
+            generatedInterfaces: false,
+            child: { prompt: reader.prompt, memory },
+          })!
+          expect(child.instructions).toContain(reader.prompt)
+          expect(child.instructions).not.toMatch(/start_conversations|create_workspace|preview_interface/)
+          prompts.push(child.instructions)
+        }
+      }
+      for (const prompt of prompts) {
+        expect(prompt).toContain(standalone ? '# Personal chat memory' : '# Durable project memory')
+        expect(prompt).not.toMatch(/memory_upsert|review_plan|todo_write|`task`/)
+        for (const name of ['memory_read', 'memory_search']) expect(prompt.includes(name)).toBe(tools.has(name))
+      }
+    }
+  })
+  it.each([false, true])('keeps writes only for workers with memory_upsert, standalone %s', (standalone) => {
+    expect(hostSubagentMemory(standalone, false, ['memory_read'])).not.toContain('memory_upsert')
+    expect(hostSubagentMemory(standalone, false, ['memory_read', 'memory_upsert'])).toContain('memory_upsert')
+    expect(hostSubagentMemory(standalone, true, ['memory_read', 'memory_upsert'])).not.toContain('memory_upsert')
   })
 })

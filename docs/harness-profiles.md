@@ -68,11 +68,26 @@ on `default`. A manifest can change the Responses protocol even if its effort li
 Claude keeps the SDK's display choice. Progress updates do not require summarized reasoning.
 The catalog can still offer [xhigh and max](https://platform.claude.com/docs/en/build-with-claude/effort).
 Codex can still offer [persistent reasoning](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
-`styleAndWork` replaces the entire default style and work section. Keep the shared working
-instructions and the clickable `file_path:line_number` format in each replacement.
-Codex standalone chats use this section. **`styleAndWork` does not reach Codex project threads.**
-They keep their native operating prompt and the existing Maestrly developer instructions.
-Setting a developer prefix would also switch the host instruction layout.
+
+### Host working agreement
+
+`host-contracts.ts` supplies one **Working agreement** for code work in every main-agent
+prompt, including both Responses layouts and Codex developer instructions. It owns clickable
+`file_path:line_number` citations, reading before editing, following local conventions, accurate
+verification reports, diagnosing failures before retrying or switching tactics, preserving hooks
+and safety checks, and using emojis only when the user does. In standalone chats this applies
+only to requested file or code work. Ask and Plan keep their restrictions.
+
+`styleAndWork` replaces the entire default style and work section. Write only model-specific
+guidance such as tone, progress cadence and how to organize a report. Leave the agreement,
+permission policy, memory access and available tool names to the host. Codex standalone chats
+use this section. Codex project threads keep the native operating prompt and receive the
+agreement in developer instructions. Setting a developer prefix also switches the host layout.
+
+App tools may require discovery or a wrapper call. Delegation guidance follows the available
+agent catalog. Read-only children receive memory guidance limited to their inherited readers.
+Changes to profile text or host instructions can restart a persisted session once when its
+contract or prompt hash changes.
 
 Gemini 4 Neon and Hydrogen keep `default` and their [runtime thinking levels](https://aistudio.google.com/docs/thinking),
 including `xhigh`. Other GPT-6.x Sol, Terra and Luna ids also keep `default`. A shared effort tier
@@ -127,7 +142,7 @@ and `null` only disables a reference or option that accepts it. There is no `ext
 | `identity.promptIdentity` | Prompt template identity, independent from transport |
 | `prompts.layout` | `maestrly-base`, `openai-codex-port` or `openai-astra` |
 | `prompts.base` | Base instructions for the `openai-*` layouts |
-| `prompts.styleAndWork` | Style and work body of the Maestrly layout |
+| `prompts.styleAndWork` | Replaceable style and work guidance, separate from the host agreement |
 | `prompts.behaviorHeader` | Emit the execution-scoped behavioral header |
 | `prompts.subagent`, `prompts.compaction` | Texts appended to subagent and compaction prompts |
 | `prompts.ultra` | `{ base, byMode: { agent, ask, plan, design, maestro? } }` (`maestro` falls back to `agent`) |

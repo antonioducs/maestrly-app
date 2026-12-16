@@ -181,7 +181,7 @@ describe('chat runner helpers', () => {
 
     expect(design.match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
     expect(design).toContain('You are operating in Maestrly Design mode')
-    expect(design).toContain('ON — you receive them NATIVELY in your tool set')
+    expect(design).toContain('Deferred tools may require tool search or a wrapper call.')
     expect(design).toContain('terminal_*, browser_*, notes_*, memory_*, debug_*')
     expect(design).not.toContain("this mode's restricted catalog")
     expect(design).not.toContain('PLAN MODE')

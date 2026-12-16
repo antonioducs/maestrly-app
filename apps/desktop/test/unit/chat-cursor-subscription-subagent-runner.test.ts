@@ -184,6 +184,9 @@ describe('Cursor isolated subagent runner', () => {
     expect(resolveModelSelection).toHaveBeenCalledWith('composer-2.5', fastMode, false, 'high')
     expect(createOptions[0]).toMatchObject({ model: selection })
     expect(sendOptions[0]).toMatchObject({ model: selection })
+    const prompt = (agent.send.mock.calls[0]![0] as { text: string }).text
+    expect(prompt).toContain('# Durable project memory')
+    expect(prompt).not.toContain('memory_upsert')
     expect(result.text).toBe('Hello, Cursor')
     expect(textUpdates).toEqual([
       { kind: 'append', text: 'Hello' },

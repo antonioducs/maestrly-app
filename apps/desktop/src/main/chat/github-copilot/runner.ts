@@ -82,7 +82,12 @@ import {
 import { IN_TURN_COMPACT_RATIO } from '../runner'
 import { harnessFor } from '../harness/execution'
 import { captureHarnessFlags } from '../harness/flags'
-import { buildMaestrlyBasePrompt, hostAgentUltraGuidance, harnessUltraGuidance } from '../harness/host-contracts'
+import {
+  type MaestrlyBasePromptInput,
+  buildMaestrlyBasePrompt,
+  hostAgentUltraGuidance,
+  harnessUltraGuidance,
+} from '../harness/host-contracts'
 import { buildHarnessPrompt } from '../harness/prompt-builder'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
@@ -461,6 +466,70 @@ export function agentsCatalog(agents: readonly ChatAgent[], conversationId = '',
   )
 }
 
+export function buildCopilotSystemPrompt(
+  input: MaestrlyBasePromptInput & {
+    conversationId: string
+    agents: readonly ChatAgent[]
+    skills: readonly ChatSkill[]
+    projectContext: string
+    env: string
+    maestrlyUltra: boolean
+    maestro?: MaestroTurnSnapshotV1
+    modelId: string
+    copilot: ReturnType<typeof resolveGitHubCopilotHarness>
+  }
+): { systemMessage: string; stableSystemMessage: string } {
+  const { harness, skills, agents, projectContext, env, copilot } = input
+  const capabilityMode = capabilityBehaviorFor(input.mode)
+  const profileUltra = harnessUltraGuidance(harness, input.mode)
+  const skillContext = skillsCatalog(skills, input.scope !== 'standalone')
+  const agentContext = agentsCatalog(
+    agents,
+    input.conversationId,
+    capabilityMode === 'plan' || capabilityMode === 'ask'
+  )
+  const maestroSwarmContext = input.mode === 'maestro' && input.maestro ? renderMaestroSwarmSection(input.maestro) : ''
+  const ultra = input.maestrlyUltra
+    ? input.mode === 'design'
+      ? [renderDesignUltraGuidance(input.mode), profileUltra ?? ''].filter(Boolean).join('\n\n')
+      : profileUltra
+        ? profileUltra
+        : capabilityMode === 'agent'
+          ? hostAgentUltraGuidance(agents.length > 0)
+          : `Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply,${agents.length ? ' delegate independent exploration when useful,' : ''} and cross-check the conclusion.`
+    : ''
+  const runtimeOverlay =
+    `\n\n# Active runtime\nYou are running through the official GitHub Copilot SDK/CLI runtime with the ` +
+    `${copilot.profile} Maestrly harness selected from model ${input.modelId}. Copilot is the transport; ` +
+    `the selected model family governs behavioral instructions. Only the explicitly supplied tools are available.`
+  // The environment (date, git state) changes between turns; only the stable part may sign a standalone session.
+  let stableSystemMessage =
+    buildMaestrlyBasePrompt(input) +
+    runtimeOverlay +
+    projectContext +
+    (skillContext ? `\n\n# ${input.scope === 'standalone' ? 'Available' : 'Project'} skills\n${skillContext}` : '') +
+    (agentContext ? `\n\n# Subagents\n${agentContext}` : '') +
+    (maestroSwarmContext ? `\n\n${maestroSwarmContext}` : '') +
+    (ultra ? `\n\n# Ultra mode\n${ultra}` : '')
+  let systemMessage = `${stableSystemMessage}\n\n# Environment\n${env}`
+  // Copilot's legacy prompt key selects the textual axis only; it never enables advanced policies.
+  if (copilot.harness.prompts.layout !== 'maestrly-base') {
+    const compiled = buildHarnessPrompt({
+      ...input,
+      harness: copilot.harness,
+      projectContext,
+      skillsContext: skillContext,
+      agentsContext: [agentContext, maestroSwarmContext].filter(Boolean).join('\n\n'),
+      envContext: env,
+      ultraContext: ultra,
+      nativeTools: { localShell: false, applyPatch: false },
+    })
+    systemMessage = compiled.instructions
+    stableSystemMessage = compiled.stablePrefix
+  }
+  return { systemMessage, stableSystemMessage }
+}
+
 async function prepareRuntime(
   args: GitHubCopilotRuntimePreparationArgs,
   assistantId: string,
@@ -684,15 +753,7 @@ async function prepareRuntime(
     const harness =
       args.harness ??
       harnessFor('github-copilot-subscription', args.selection.modelId, { flags: captureHarnessFlags() })
-    const profileUltra = harnessUltraGuidance(harness, args.mode)
     const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
-    const skillContext = skillsCatalog(skills, args.projectId !== null)
-    const agentContext = agentsCatalog(
-      agents,
-      args.conversationId,
-      capabilityMode === 'plan' || capabilityMode === 'ask'
-    )
-    const maestroSwarmContext = args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : ''
     const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)
     const gitLine = git ? ` Git branch: ${git.branch} (${git.dirty ? 'uncommitted changes' : 'clean'}).` : ''
     const env = environmentLine({
@@ -700,63 +761,25 @@ async function prepareRuntime(
       privateDirectory: args.projectId === null,
       commandShell: enabledBuiltins.has('bash'),
     }) + gitLine
-    const ultra = args.maestrlyUltra
-      ? args.mode === 'design'
-        ? [renderDesignUltraGuidance(args.mode), profileUltra ?? ''].filter(Boolean).join('\n\n')
-        : profileUltra
-          ? profileUltra
-          : capabilityMode === 'agent'
-            ? hostAgentUltraGuidance(agents.length > 0)
-            : `Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply,${agents.length ? ' delegate independent exploration when useful,' : ''} and cross-check the conclusion.`
-      : ''
-    const notes = Boolean(getConversation(args.conversationId))
-    const runtimeOverlay =
-      `\n\n# Active runtime\nYou are running through the official GitHub Copilot SDK/CLI runtime with the ` +
-      `${copilot.profile} Maestrly harness selected from model ${args.selection.modelId}. Copilot is the transport; ` +
-      `the selected model family governs behavioral instructions. Only the explicitly supplied tools are available.`
-    // The environment (date, git state) changes between turns; only the stable part may sign a standalone session.
-    let stableSystemMessage =
-      buildMaestrlyBasePrompt({
-        harness,
-        scope: args.projectId === null ? 'standalone' : 'project',
-        cwd: args.cwd,
-        conversationId: args.conversationId,
-        appToolsEnabled,
-        disabledAppToolGroups: appAccess.disabledGroups,
-        mode: args.mode,
-        hasNotesTab: notes,
-        generatedInterfaces: generatedInterfacesEnabled(),
-      }) +
-      runtimeOverlay +
-      projectContext +
-      (skillContext ? `\n\n# ${args.projectId === null ? 'Available' : 'Project'} skills\n${skillContext}` : '') +
-      (agentContext ? `\n\n# Subagents\n${agentContext}` : '') +
-      (maestroSwarmContext ? `\n\n${maestroSwarmContext}` : '') +
-      (ultra ? `\n\n# Ultra mode\n${ultra}` : '')
-    let systemMessage = `${stableSystemMessage}\n\n# Environment\n${env}`
-    // Copilot's legacy prompt key selects the textual axis only; it never enables advanced policies.
-    if (copilot.harness.prompts.layout !== 'maestrly-base') {
-      const compiled = buildHarnessPrompt({
-        scope: args.projectId === null ? 'standalone' : 'project',
-        harness: copilot.harness,
-        cwd: args.cwd,
-        conversationId: args.conversationId,
-        mode: args.mode,
-        appToolsEnabled,
-        disabledAppToolGroups: appAccess.disabledGroups,
-        hasNotesTab: notes,
-        projectContext,
-        skillsContext: skillContext,
-        agentsContext: [agentContext, maestroSwarmContext].filter(Boolean).join('\n\n'),
-        envContext: env,
-        ultraContext: ultra,
-        nativeTools: { localShell: false, applyPatch: false },
-        generatedInterfaces: generatedInterfacesEnabled(),
-      })
-      systemMessage = compiled.instructions
-      stableSystemMessage = compiled.stablePrefix
-    }
-
+    const { systemMessage, stableSystemMessage } = buildCopilotSystemPrompt({
+      harness,
+      scope: args.projectId === null ? 'standalone' : 'project',
+      cwd: args.cwd,
+      conversationId: args.conversationId,
+      appToolsEnabled,
+      disabledAppToolGroups: appAccess.disabledGroups,
+      mode: args.mode,
+      hasNotesTab: Boolean(getConversation(args.conversationId)),
+      generatedInterfaces: generatedInterfacesEnabled(),
+      agents,
+      skills,
+      projectContext,
+      env,
+      maestrlyUltra: Boolean(args.maestrlyUltra),
+      ...(args.maestro ? { maestro: args.maestro } : {}),
+      modelId: args.selection.modelId,
+      copilot,
+    })
     const toolSignature = gitHubCopilotToolSignature(tools, agents)
     const signature =
       args.projectId === null

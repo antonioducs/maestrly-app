@@ -8,7 +8,7 @@ import { selectSubagentToolNames } from '../tools'
 import { subagentEnvironment } from '../tools/command-shell'
 import { PARENT_ONLY_CONVERSATION_TOOL_NAMES } from '../tool-policy'
 import { recordModelCallUsage } from '../usage-diagnostics'
-import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
+import { hostDelegatedPrompt, harnessSubagentPrompt } from '../harness/host-contracts'
 import { hardDeleteGitHubCopilotSession } from './lifecycle'
 import type {
   GitHubCopilotAccountIdentity,
@@ -19,7 +19,6 @@ import { queueGitHubCopilotSessionCleanup } from './session-store'
 import { COPILOT_TOOL_SEARCH_DEFER_THRESHOLD } from './tools'
 import { harnessFor } from '../harness/execution'
 import { captureHarnessFlags } from '../harness/flags'
-import { harnessSubagentPrompt } from '../harness/host-contracts'
 import { chatDiag } from '../diag-log'
 
 const SESSION_WAIT_TIMEOUT_MS = 24 * 60 * 60 * 1_000
@@ -171,14 +170,13 @@ export async function runGitHubCopilotSubagent(
         return
     }
   }
-  const legacySystemMessage = [
-    args.definition.prompt,
-    `You are the delegated Maestrly subagent "${args.agentName}". Work only on the supplied task.`,
-    args.conversationScope === 'standalone' ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE,
-    args.readOnly
-      ? 'This delegated run is strictly read-only. Do not modify files, execute mutating commands, or spawn subagents.'
-      : 'You are a worker. Do not spawn subagents. Return a concise result to the parent when the task is complete.',
-  ].join('\n\n')
+  const legacySystemMessage = hostDelegatedPrompt({
+    agentName: args.agentName,
+    definition: args.definition,
+    readOnly: args.readOnly,
+    standalone: args.conversationScope === 'standalone',
+    toolNames: tools.map((tool) => tool.name),
+  })
   // The child resolves its own model; it never inherits the parent's contract.
   const harness = harnessFor('github-copilot-subscription', effective.modelId, { flags: captureHarnessFlags() })
   const systemMessage = `${harnessSubagentPrompt(legacySystemMessage, harness)}\n\n${subagentEnvironment({

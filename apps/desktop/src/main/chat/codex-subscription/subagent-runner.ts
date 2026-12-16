@@ -9,7 +9,7 @@ import type { ChatAgent } from '../agents'
 import type { NormalizedAiUsage } from '../subagent-runner'
 import { createSubagentTextEmitter, type SubagentTextUpdateHandler } from '../subagent-text-stream'
 import { recordModelCallUsage } from '../usage-diagnostics'
-import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
+import { hostDelegatedPrompt } from '../harness/host-contracts'
 import { isSubagentToolAllowed } from '../tools'
 import { subagentEnvironment } from '../tools/command-shell'
 import { allowedConversationProcessEnv, type ConversationProcessEnv } from '../conversation-env'
@@ -496,15 +496,17 @@ export async function runCodexSubagent(args: RunCodexSubagentArgs): Promise<Code
             : {}),
         },
         developerInstructions: [
-          args.definition.prompt,
-          `You are the delegated Maestrly subagent "${args.agentName}". Work only on the supplied task.`,
-          args.conversationScope === 'standalone' ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE,
+          hostDelegatedPrompt({
+            agentName: args.agentName,
+            definition: args.definition,
+            readOnly: args.readOnly,
+            standalone: args.conversationScope === 'standalone',
+            toolNames: providedDynamicToolNames,
+            noCommands: true,
+          }),
           autonomousPolicy('')
             ? 'This is unattended work. Never ask for a plan approval or an answer from a person. Resolve ordinary technical choices; return concrete blockers to the parent. Use only the provided Maestrly tools under the inherited permissions.'
             : '',
-          args.readOnly
-            ? 'This delegated run is strictly read-only. Do not modify files, execute commands, or spawn subagents.'
-            : 'Do not spawn subagents. Return a concise result to the parent when the task is complete.',
           // Codex describes its own native shell; this names the shell of Maestrly's `bash` tool when it is bridged.
           subagentEnvironment({
             cwd: args.cwd,

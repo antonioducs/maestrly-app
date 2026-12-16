@@ -2,8 +2,11 @@ import { hasPersonalMemoryTools, PERSONAL_MEMORY_TOOLS } from '../mcp'
 import { deferredLoadingToolNames } from '../tool-policy'
 import { isBotMode } from '../../fleet/instance/config'
 import {
+  type MaestrlyBasePromptInput,
   buildMaestrlyBasePrompt,
   HOST_ASK_DISPATCH_GUIDANCE,
+  HOST_WORKING_AGREEMENT,
+  hostDesignPrompt,
   hostGenUiSection,
   hostProjectMemoryGuidance,
 } from '../harness/host-contracts'
@@ -98,7 +101,7 @@ import { createSubagentSessionRecorder } from '../subagent-session'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
 import { buildSubagentSupervisionTools } from '../maestro-supervision-tools'
 import { recordModelCallUsage } from '../usage-diagnostics'
-import { renderDesignModePrompt, renderDesignUltraGuidance } from '../design-mode-prompt'
+import { renderDesignUltraGuidance } from '../design-mode-prompt'
 import {
   getProvider,
   isAntigravitySubscriptionProvider,
@@ -736,6 +739,20 @@ interface CodexPromptOptions {
   maestro?: MaestroTurnSnapshotV1
   generatedInterfaces?: boolean
   memoryToolsEnabled?: boolean
+  appToolsEnabled?: boolean
+  disabledAppToolGroups?: MaestrlyBasePromptInput['disabledAppToolGroups']
+}
+
+export function codexStandaloneInstructions(
+  input: MaestrlyBasePromptInput & { conversationId: string },
+  skills: readonly ChatSkill[],
+  agents: readonly ChatAgent[]
+): string {
+  return (
+    buildMaestrlyBasePrompt({ ...input, scope: 'standalone' }) +
+    maestrlySkillCatalog(skills, false) +
+    subagentCatalog(agents, input.conversationId, capabilityBehaviorFor(input.mode) !== 'agent')
+  )
 }
 
 export function maestrlyDeveloperInstructions(
@@ -745,13 +762,11 @@ export function maestrlyDeveloperInstructions(
   options: CodexPromptOptions = {}
 ): string {
   const conversationId = options.conversationId ?? ''
-  const designPrompt = renderDesignModePrompt(mode)
+  const designPrompt = hostDesignPrompt(mode, options.appToolsEnabled ?? true, options.disabledAppToolGroups)
   const common =
-    'You are running inside Maestrly through the official Codex runtime. Keep your native Codex operating ' +
-    'instructions and tool discipline. Maestrly renders GitHub-flavored Markdown and fenced `mermaid` diagrams. ' +
-    'Dynamic tools supplied by the host are real Maestrly app/MCP tools; use them when relevant. Use the native ' +
-    'request_user_input interaction when a decision from the user is genuinely required.' +
-    hostGenUiSection(options.generatedInterfaces) +
+    'Keep native Codex instructions. Maestrly renders GFM and Mermaid. Use relevant host tools and request_user_input for necessary decisions.\n\n' +
+    HOST_WORKING_AGREEMENT +
+    hostGenUiSection(options.generatedInterfaces, options.appToolsEnabled) +
     maestrlySkillCatalog(skills) +
     subagentCatalog(agents, conversationId, mode === 'plan' || mode === 'ask') +
     (mode === 'maestro' && options.maestro ? `\n\n${renderMaestroSwarmSection(options.maestro)}` : '') +
@@ -789,11 +804,12 @@ export function maestrlyAstraHostInstructions(
       : mode === 'ask'
         ? 'Ask mode is read-only. Do not edit files or run commands.'
         : mode === 'design'
-          ? `Design mode has Agent-equivalent capabilities under the selected permissions.\n\n${renderDesignModePrompt(mode)}`
+          ? `Design mode has Agent-equivalent capabilities under the selected permissions.\n\n${hostDesignPrompt(mode, options.appToolsEnabled ?? true, options.disabledAppToolGroups)}`
           : `${mode === 'maestro' ? 'Maestro' : 'Agent'} mode: complete and verify authorized work within the selected permissions.`
   return (
+    `${HOST_WORKING_AGREEMENT}\n\n` +
     modeBoundary +
-    hostGenUiSection(options.generatedInterfaces) +
+    hostGenUiSection(options.generatedInterfaces, options.appToolsEnabled) +
     maestrlySkillCatalog(skills) +
     subagentCatalog(agents, options.conversationId, mode === 'plan' || mode === 'ask') +
     (mode === 'maestro' && options.maestro ? `\n\n${renderMaestroSwarmSection(options.maestro)}` : '') +
@@ -2732,20 +2748,21 @@ export async function runCodexSubscriptionChat(
   const shellContext = specs.some((spec) => spec.name === 'bash') ? `\n\n# Shell\n${commandShellEnvironment()}` : ''
   const developerInstructionsFor = (profile: CodexThreadHarness): string => {
     if (args.projectId === null) {
-      const standalone =
-        buildMaestrlyBasePrompt({
+      const standalone = codexStandaloneInstructions(
+        {
           harness: profile.harness,
           cwd: args.cwd,
           conversationId: args.conversationId,
           scope: 'standalone',
           mode: args.mode,
-          appToolsEnabled: dynamic.appToolsEnabled,
+          appToolsEnabled: capabilityMode === 'agent' && dynamic.appToolsEnabled,
           disabledAppToolGroups: dynamic.disabledAppToolGroups,
           hasNotesTab: true,
           generatedInterfaces: generatedInterfacesEnabled(),
-        }) +
-        maestrlySkillCatalog(dynamic.skills, false) +
-        subagentCatalog(dynamic.agents, args.conversationId, capabilityMode !== 'agent')
+        },
+        dynamic.skills,
+        dynamic.agents
+      )
       return (
         buildHarnessDeveloperInstructions(standalone, profile.harness, {
           asyncTools: profile.asyncQuestionGuidance,
@@ -2755,19 +2772,17 @@ export async function runCodexSubscriptionChat(
       )
     }
     const memoryToolsEnabled = specs.some((spec) => spec.name === 'memory_read')
-    const base = profile.usesNativeOperatingPrompt
-      ? maestrlyAstraHostInstructions(args.mode, dynamic.skills, dynamic.agents, {
-          conversationId: args.conversationId,
-          maestro: args.maestro,
-          memoryToolsEnabled,
-          generatedInterfaces: generatedInterfacesEnabled(),
-        })
-      : maestrlyDeveloperInstructions(args.mode, dynamic.skills, dynamic.agents, {
-          conversationId: args.conversationId,
-          maestro: args.maestro,
-          memoryToolsEnabled,
-          generatedInterfaces: generatedInterfacesEnabled(),
-        })
+    const developerInstructions = profile.usesNativeOperatingPrompt
+      ? maestrlyAstraHostInstructions
+      : maestrlyDeveloperInstructions
+    const base = developerInstructions(args.mode, dynamic.skills, dynamic.agents, {
+      conversationId: args.conversationId,
+      maestro: args.maestro,
+      memoryToolsEnabled,
+      appToolsEnabled: capabilityMode === 'agent' && dynamic.appToolsEnabled,
+      disabledAppToolGroups: dynamic.disabledAppToolGroups,
+      generatedInterfaces: generatedInterfacesEnabled(),
+    })
     return (
       buildHarnessDeveloperInstructions(base, profile.harness, { asyncTools: profile.asyncQuestionGuidance }) +
       projectContext +
