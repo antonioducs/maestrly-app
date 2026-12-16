@@ -234,6 +234,15 @@ network. Permission modes map user intent to read-only, workspace-write, or
 full-access behavior where the provider supports it. Tool implementations also
 validate project scope and command/file arguments.
 
+Codex subscription threads start read-only. Every turn sets its own sandbox,
+approval policy and execution environment. Ask and Plan select no execution
+environment and refuse native command, file and permission escalation requests.
+This also blocks input to a native terminal opened in an earlier turn. Maestrly
+checks dynamic and local MCP tools against the active turn before execution.
+Ask retains its authorized conversation handoffs and Plan can submit a plan.
+Agent with Ask or Auto permissions keeps native patch editing and routes shell
+commands through the Maestrly permission broker.
+
 An "Always allow" answer to a command saves a prefix rule such as `npm test *`.
 Before a command is checked against saved rules it is split into the commands it
 would run, with the rules of the shell that runs it (`/bin/sh`, or PowerShell on

@@ -84,6 +84,14 @@ permission policy, memory access and available tool names to the host. Codex sta
 use this section. Codex project threads keep the native operating prompt and receive the
 agreement in developer instructions. Setting a developer prefix also switches the host layout.
 
+For persistent native threads, `buildHostSessionInstructions` keeps the host contract
+stable and `buildHostTurnGuidance` supplies the current mode and tool limits.
+Codex sends the latter with the current catalogs and Ultra guidance as keyed
+`additionalContext` fragments. The runtime deduplicates unchanged fragments.
+The thread hash still covers the session instructions, project instructions,
+frozen memory core and native compaction policy. Resume also checks the account,
+last message, registered tools and harness snapshot.
+
 App tools may require discovery or a wrapper call. Delegation guidance follows the available
 agent catalog. Read-only children receive memory guidance limited to their inherited readers.
 Changes to profile text or host instructions can restart a persisted session once when its

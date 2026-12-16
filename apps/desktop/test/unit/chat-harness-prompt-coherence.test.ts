@@ -14,13 +14,21 @@ import { buildCopilotSystemPrompt } from '../../src/main/chat/github-copilot/run
 import { resolveGitHubCopilotHarness } from '../../src/main/chat/harness/adapters/copilot'
 import { harnessRegistry } from '../../src/main/chat/harness/catalog'
 import { resolveChatHarness } from '../../src/main/chat/harness/execution'
+import { ASSISTANT_ROLE_PROMPT, setAssistantRoleResolver } from '../../src/main/chat/harness/assistant-role'
+import { GENUI_PROMPT } from '../../src/main/chat/harness/genui-prompt'
 import {
+  buildHostSessionInstructions,
+  buildHostTurnGuidance,
   buildMaestrlyBasePrompt,
+  HOST_ASK_DISPATCH_GUIDANCE,
   HOST_WORKING_AGREEMENT,
   hostDelegatedPrompt,
   hostSubagentMemory,
   harnessSubagentPrompt,
 } from '../../src/main/chat/harness/host-contracts'
+import { clearBotIdentity, setBotIdentity } from '../../src/main/fleet/instance/identity'
+import { parallelTasksPolicy, setBotTaskPolicy } from '../../src/main/fleet/instance/task-policy'
+import { GENUI_PREVIEW_TOOL } from '../../src/shared/genui-widget'
 import { buildHarnessDeveloperInstructions, buildHarnessPrompt } from '../../src/main/chat/harness/prompt-builder'
 import {
   composeOpenAIChildPrompt,
@@ -330,5 +338,364 @@ describe('delegated prompts', () => {
     expect(hostSubagentMemory(standalone, false, ['memory_read'])).not.toContain('memory_upsert')
     expect(hostSubagentMemory(standalone, false, ['memory_read', 'memory_upsert'])).toContain('memory_upsert')
     expect(hostSubagentMemory(standalone, true, ['memory_read', 'memory_upsert'])).not.toContain('memory_upsert')
+  })
+})
+
+describe('host session/turn prompt split', () => {
+  const codexGeneric = resolveChatHarness('codex-subscription', 'generic-model').harness
+  const codexAstra = resolveChatHarness('codex-subscription', 'gpt-6-astra').harness
+  const claudeOpus = resolveChatHarness('claude-subscription', 'claude-opus-5').harness
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    setAssistantRoleResolver(null)
+    clearBotIdentity('/bot/chat')
+    setBotTaskPolicy('bot-conv', null)
+  })
+
+  it.each([
+    { label: 'Codex generic', harness: codexGeneric, nativeOperatingPrompt: false },
+    { label: 'Codex Astra', harness: codexAstra, nativeOperatingPrompt: true },
+    { label: 'Claude reusable', harness: claudeOpus, nativeOperatingPrompt: false },
+    { label: 'Claude native-op', harness: claudeOpus, nativeOperatingPrompt: true },
+  ])(
+    'keeps session instructions stable across mode, tool, design, memory and genui switches ($label)',
+    ({ harness, nativeOperatingPrompt }) => {
+      for (const scope of ['project', 'standalone'] as const) {
+        const baseline = buildHostSessionInstructions({
+          harness,
+          cwd: '/repo',
+          conversationId: 'conv-1',
+          scope,
+          mode: 'agent',
+          appToolsEnabled: true,
+          hasNotesTab: true,
+          generatedInterfaces: true,
+          nativeOperatingPrompt,
+        })
+        expect(baseline.split('# Working agreement')).toHaveLength(2)
+        expect(baseline).toContain(HOST_WORKING_AGREEMENT)
+        // Session instructions must stay free of volatile turn rules and caller-composed sections.
+        expect(baseline).not.toMatch(
+          /supersedes previous|# Maestrly Design mode|# Durable project memory|# Personal chat memory|# Interactive answers|inline-html|preview_interface|review_plan|Maestrly app tools|ASK MODE|PLAN MODE|use_skill|`task`|# Maestro swarm contract|Maestrly Ultra|# Shell|Keep native Astra/
+        )
+        const modes = scope === 'standalone' ? (['agent', 'plan', 'ask', 'design'] as const) : CHAT_BEHAVIORS
+        for (const mode of modes) {
+          for (const appToolsEnabled of [false, true]) {
+            for (const generatedInterfaces of [true, false]) {
+              const variant = buildHostSessionInstructions({
+                harness,
+                cwd: '/repo',
+                conversationId: 'conv-1',
+                scope,
+                mode,
+                appToolsEnabled,
+                disabledAppToolGroups: appToolsEnabled ? ['memory', 'browser'] : undefined,
+                hasNotesTab: !appToolsEnabled,
+                generatedInterfaces,
+                nativeTools: { localShell: appToolsEnabled, applyPatch: appToolsEnabled },
+                nativeOperatingPrompt,
+              })
+              expect(variant).toBe(baseline)
+            }
+          }
+        }
+      }
+    }
+  )
+
+  it('maps project nativeOperatingPrompt to Astra vs standard Codex host contracts', () => {
+    const standardSession = buildHostSessionInstructions({
+      harness: codexGeneric,
+      cwd: '/repo',
+      scope: 'project',
+      mode: 'agent',
+      appToolsEnabled: true,
+      hasNotesTab: true,
+      nativeOperatingPrompt: false,
+    })
+    const astraSession = buildHostSessionInstructions({
+      harness: codexAstra,
+      cwd: '/repo',
+      scope: 'project',
+      mode: 'agent',
+      appToolsEnabled: true,
+      hasNotesTab: true,
+      nativeOperatingPrompt: true,
+    })
+    expect(standardSession).toContain('Maestrly renders GFM and Mermaid')
+    expect(standardSession).toContain(HOST_WORKING_AGREEMENT)
+    expect(astraSession).toBe(HOST_WORKING_AGREEMENT)
+
+    const turnFor = (mode: ChatBehavior, nativeOperatingPrompt: boolean) =>
+      buildHostTurnGuidance({
+        harness: nativeOperatingPrompt ? codexAstra : codexGeneric,
+        cwd: '/repo',
+        scope: 'project',
+        mode,
+        appToolsEnabled: capabilityBehaviorFor(mode) === 'agent',
+        memoryToolsEnabled: capabilityBehaviorFor(mode) === 'agent',
+        hasNotesTab: false,
+        nativeOperatingPrompt,
+      })
+
+    expect(turnFor('agent', false)).toContain('This turn is Agent mode:')
+    expect(turnFor('plan', false)).toContain('This turn is Plan mode:')
+    expect(turnFor('ask', false)).toContain('This turn is Ask mode:')
+    expect(turnFor('ask', false)).toContain(HOST_ASK_DISPATCH_GUIDANCE)
+    expect(turnFor('design', false)).toContain('This turn is Design mode with Agent-equivalent capabilities')
+    expect(turnFor('maestro', false)).toContain('This turn is Maestro mode with Agent-equivalent capabilities')
+
+    expect(turnFor('agent', true)).toContain('Agent mode: complete and verify authorized work')
+    expect(turnFor('plan', true)).toContain('Plan mode: investigate read-only')
+    expect(turnFor('ask', true)).toContain('Ask mode is read-only. Do not edit files or run commands.')
+    expect(turnFor('design', true)).toContain('Design mode has Agent-equivalent capabilities')
+    expect(turnFor('maestro', true)).toContain('Maestro mode: complete and verify authorized work')
+  })
+
+  it('preserves standalone style, assistant role, bot identity and bot task policy in session instructions', () => {
+    setAssistantRoleResolver((id) => id === 'assistant-conv')
+    const assistantSession = buildHostSessionInstructions({
+      harness: codexGeneric,
+      cwd: '/standalone/dir',
+      conversationId: 'assistant-conv',
+      scope: 'standalone',
+      mode: 'agent',
+      appToolsEnabled: true,
+      hasNotesTab: true,
+      nativeOperatingPrompt: false,
+    })
+    expect(assistantSession).toContain('This is a standalone conversation, with no project or repository.')
+    expect(assistantSession).toContain('The private working directory is /standalone/dir.')
+    expect(assistantSession).not.toContain('Project directory:')
+    expect(assistantSession).toContain(ASSISTANT_ROLE_PROMPT)
+    if (codexGeneric.prompts.chatStyle?.trim()) {
+      expect(assistantSession).toContain(codexGeneric.prompts.chatStyle.trim())
+    }
+    expect(assistantSession).toContain(HOST_WORKING_AGREEMENT)
+    expect(assistantSession).toContain('Mermaid DIAGRAMS')
+
+    vi.stubEnv('MAESTRLY_BOT_MODE', '1')
+    setBotIdentity('/bot/chat', {
+      botId: 'scout',
+      name: 'Scout',
+      instructions: 'Track updates.',
+      ceiling: 'ask',
+      selection: null,
+      compaction: null,
+      gateway: { peersEnabled: false, artifactsEnabled: false, desktopBridgeEnabled: false },
+    })
+    setBotTaskPolicy('bot-conv', () => parallelTasksPolicy(3))
+
+    const botSession = buildHostSessionInstructions({
+      harness: codexGeneric,
+      cwd: '/bot/chat',
+      conversationId: 'bot-conv',
+      scope: 'standalone',
+      mode: 'plan',
+      appToolsEnabled: true,
+      hasNotesTab: true,
+      nativeOperatingPrompt: false,
+    })
+    expect(botSession).toContain('This is your persistent bot conversation, with no project or repository.')
+    expect(botSession).toContain('# Bot identity\nYour name is Scout.')
+    expect(botSession).toContain('at most 3 run at once')
+    expect(botSession).not.toContain(ASSISTANT_ROLE_PROMPT)
+
+    const botTurn = buildHostTurnGuidance({
+      harness: codexGeneric,
+      cwd: '/bot/chat',
+      conversationId: 'bot-conv',
+      scope: 'standalone',
+      mode: 'plan',
+      appToolsEnabled: false,
+      memoryToolsEnabled: false,
+      hasNotesTab: false,
+      nativeOperatingPrompt: false,
+    })
+    expect(botTurn).toContain('supersedes previous')
+    expect(botTurn).not.toContain('# Personal chat memory')
+    expect(botTurn).not.toContain('review_plan')
+  })
+
+  it('rejects Maestro mode in standalone turn guidance', () => {
+    expect(() =>
+      buildHostTurnGuidance({
+        harness: codexGeneric,
+        cwd: '/standalone/dir',
+        scope: 'standalone',
+        mode: 'maestro',
+        appToolsEnabled: true,
+        memoryToolsEnabled: true,
+        hasNotesTab: true,
+        nativeOperatingPrompt: false,
+      })
+    ).toThrow('project-required')
+  })
+
+  it.each(
+    cases.flatMap((entry) =>
+      [false, true].flatMap((nativeOperatingPrompt) =>
+        [false, true].flatMap((memoryToolsEnabled) =>
+          [true, false].map((generatedInterfaces) => ({
+            ...entry,
+            nativeOperatingPrompt,
+            memoryToolsEnabled,
+            generatedInterfaces,
+          }))
+        )
+      )
+    )
+  )(
+    'keeps combined session + turn coherent ($scope $mode native=$nativeOperatingPrompt app=$appToolsEnabled mem=$memoryToolsEnabled genui=$generatedInterfaces)',
+    ({ scope, mode, appToolsEnabled, nativeOperatingPrompt, memoryToolsEnabled, generatedInterfaces }) => {
+      const harness = nativeOperatingPrompt ? codexAstra : codexGeneric
+      const input = {
+        harness,
+        cwd: '/repo',
+        conversationId: 'conv-coherence',
+        scope,
+        mode,
+        appToolsEnabled,
+        hasNotesTab: false,
+        generatedInterfaces,
+        nativeOperatingPrompt,
+      }
+      const session = buildHostSessionInstructions(input)
+      const turn = buildHostTurnGuidance({ ...input, memoryToolsEnabled })
+      const combined = [session, turn].join('\n\n')
+      const agentMode = capabilityBehaviorFor(mode) === 'agent'
+
+      expect(turn).toContain('supersedes previous')
+      expect(turn).not.toContain('# Working agreement')
+      checkTools(combined, mode, false)
+
+      if (scope === 'project') {
+        checkProjectMemory(combined, mode, memoryToolsEnabled)
+        if (appToolsEnabled && !memoryToolsEnabled) expect(turn).not.toContain('memory_*')
+      } else {
+        expect(combined).not.toContain('Project directory:')
+        expect(combined.match(/# Personal chat memory/g)).toHaveLength(1)
+        expect(combined.includes('memory_read')).toBe(memoryToolsEnabled)
+        expect(combined.includes('memory_search')).toBe(memoryToolsEnabled)
+        expect(combined.includes('memory_list')).toBe(memoryToolsEnabled)
+        expect(combined.includes('memory_upsert')).toBe(memoryToolsEnabled && agentMode)
+      }
+
+      if (mode === 'design') {
+        expect(turn.match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
+      } else {
+        expect(combined).not.toContain('# Maestrly Design mode')
+      }
+
+      if (generatedInterfaces) {
+        expect(turn).toContain('# Interactive answers')
+        expect(turn).toContain('inline-html')
+        expect(turn.includes(GENUI_PREVIEW_TOOL)).toBe(appToolsEnabled)
+        if (appToolsEnabled) expect(turn).toContain(GENUI_PROMPT)
+      } else {
+        expect(combined).not.toContain('# Interactive answers')
+        expect(combined).not.toContain('inline-html')
+        expect(combined).not.toContain(GENUI_PREVIEW_TOOL)
+        expect(turn).toContain('Generated interfaces are disabled')
+      }
+
+      if (!appToolsEnabled && !memoryToolsEnabled) {
+        expect(combined).not.toMatch(
+          /The conversation has a Notes tab|memory_(read|search|list)|(?:terminal|notes|debug|browser|memory)_\*/
+        )
+        const leaked = Object.keys(APP_TOOL_POLICY).filter((tool) => combined.includes(tool))
+        expect(leaked).toEqual([])
+      }
+      if (appToolsEnabled) {
+        const disallowed = Object.keys(APP_TOOL_POLICY).filter(
+          (tool) => !appToolAllowed(mode, tool) && combined.includes(tool)
+        )
+        expect(disallowed).toEqual([])
+      }
+    }
+  )
+
+  it('honors disabled app-tool groups and mode switches without changing session instructions', () => {
+    const disabledAppToolGroups = ['memory', 'browser', 'terminal', 'artifacts', 'notes'] as const
+    for (const scope of ['project', 'standalone'] as const) {
+      const sessionPlan = buildHostSessionInstructions({
+        harness: codexGeneric,
+        cwd: '/repo',
+        scope,
+        mode: 'plan',
+        appToolsEnabled: false,
+        hasNotesTab: true,
+        generatedInterfaces: true,
+        nativeOperatingPrompt: false,
+      })
+      const sessionDesign = buildHostSessionInstructions({
+        harness: codexGeneric,
+        cwd: '/repo',
+        scope,
+        mode: 'design',
+        appToolsEnabled: true,
+        disabledAppToolGroups,
+        hasNotesTab: true,
+        generatedInterfaces: false,
+        nativeOperatingPrompt: false,
+      })
+      expect(sessionDesign).toBe(sessionPlan)
+
+      const turnDesignDisabled = buildHostTurnGuidance({
+        harness: codexGeneric,
+        cwd: '/repo',
+        scope,
+        mode: 'design',
+        appToolsEnabled: true,
+        memoryToolsEnabled: true,
+        disabledAppToolGroups,
+        hasNotesTab: true,
+        generatedInterfaces: false,
+        nativeOperatingPrompt: false,
+      })
+      expect(turnDesignDisabled).toContain('supersedes previous')
+      expect(turnDesignDisabled).toContain('# Maestrly Design mode — design-v2')
+      expect(turnDesignDisabled).not.toMatch(/browser_navigate|terminal_run|artifact_create|memory_read|memory_upsert/)
+      expect(turnDesignDisabled).toContain('never publish through any other path')
+      expect(turnDesignDisabled).toContain('never expose to the network')
+      expect(turnDesignDisabled).toContain('Generated interfaces are disabled')
+
+      const turnBackToAgent = buildHostTurnGuidance({
+        harness: codexGeneric,
+        cwd: '/repo',
+        scope,
+        mode: 'agent',
+        appToolsEnabled: true,
+        memoryToolsEnabled: true,
+        hasNotesTab: true,
+        generatedInterfaces: true,
+        nativeOperatingPrompt: false,
+      })
+      expect(turnBackToAgent).toContain('supersedes previous')
+      expect(turnBackToAgent).not.toContain('# Maestrly Design mode')
+      expect(turnBackToAgent).toContain('memory_read')
+      expect(turnBackToAgent).toContain('memory_upsert')
+      expect(turnBackToAgent).toContain(GENUI_PROMPT)
+    }
+  })
+
+  it('omits review_plan in bot mode for both project and standalone turn guidance', () => {
+    vi.stubEnv('MAESTRLY_BOT_MODE', '1')
+    for (const scope of ['project', 'standalone'] as const) {
+      for (const nativeOperatingPrompt of [false, true]) {
+        const turn = buildHostTurnGuidance({
+          harness: nativeOperatingPrompt ? codexAstra : codexGeneric,
+          cwd: '/repo',
+          scope,
+          mode: 'plan',
+          appToolsEnabled: true,
+          memoryToolsEnabled: true,
+          hasNotesTab: false,
+          nativeOperatingPrompt,
+        })
+        expect(turn).not.toContain('review_plan')
+      }
+    }
   })
 })

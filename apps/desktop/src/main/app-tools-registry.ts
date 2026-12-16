@@ -34,7 +34,7 @@ function buildNativeAppToolsServer(name: string): {
   return { server, locale, t }
 }
 
-export function buildAppToolsServer(conversationId: string): McpServer {
+export function buildAppToolsServer(conversationId: string, includeInterfaceSchema = false): McpServer {
   const { server, locale, t } = buildNativeAppToolsServer('maestrly-app-tools')
 
   const ctx = { server, convId: conversationId, locale, t }
@@ -65,6 +65,6 @@ export function buildAppToolsServer(conversationId: string): McpServer {
   registerBotModeTools(ctx)
   registerServerModeTools(ctx)
   // Only where the prompt teaches interfaces, and not when the person turned them off.
-  if (generatedInterfacesEnabled()) registerInterfaceTools(ctx)
+  if (includeInterfaceSchema || generatedInterfacesEnabled()) registerInterfaceTools(ctx)
   return server
 }

@@ -1170,6 +1170,8 @@ function loadAppToolsRegistry(): Promise<typeof import('../app-tools-registry')>
  * Reuse conversation-scoped tools from the registry while preserving their stable public names.
  */
 export async function buildAppTools(args: {
+  /** For immutable native tool catalogs. Only allowed tools get executable wrappers. */
+  onDeclaration?: (entry: ListedMcpTool) => void
   conversationId: string
   mode: ChatBehavior
   gate: (toolName: string, toolCallId: string, signal?: AbortSignal) => Promise<void>
@@ -1186,7 +1188,7 @@ export async function buildAppTools(args: {
 }): Promise<{ tools: ToolSet; close: () => Promise<void> }> {
   const { buildAppToolsServer } = await loadAppToolsRegistry()
   const [clientT, serverT] = InMemoryTransport.createLinkedPair()
-  const server = buildAppToolsServer(args.conversationId)
+  const server = buildAppToolsServer(args.conversationId, Boolean(args.onDeclaration))
   const client = new Client({ name: 'maestrly-chat-app', version: '1.0.0' })
   try {
     await server.connect(serverT)
@@ -1215,7 +1217,10 @@ export async function buildAppTools(args: {
     (n) => n,
     (n) => `Maestrly app tool: ${n}.`,
     args.gate,
-    accept,
+    (entry) => {
+      if (entry.name !== 'review_plan') args.onDeclaration?.(entry)
+      return accept(entry)
+    },
     NO_TIMEOUT_MS,
     (listedTool) => {
       const policy = restricted ? appToolMetadata(listedTool.name) : undefined
@@ -1224,7 +1229,7 @@ export async function buildAppTools(args: {
     { supportsImages: args.supportsImages, describeImage: args.describeImage },
     args.conversationId
   )
-  if (Object.keys(tools).length === 0) {
+  if (!args.onDeclaration && Object.keys(tools).length === 0) {
     console.warn('[chat] buildAppTools: in-process registry returned no tools.')
   }
   return {
