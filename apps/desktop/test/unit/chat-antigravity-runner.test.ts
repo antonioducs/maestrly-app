@@ -9,9 +9,14 @@ import type { ChatStreamEvent } from '../../src/shared/chat'
 const h = vi.hoisted(() => ({
   mcpTools: {} as Record<string, unknown>,
   diag: [] as Array<Record<string, unknown>>,
+  describeEphemeralToolMedia: vi.fn(async () => null as { text: string } | null),
   describeEphemeralToolImage: vi.fn(async () => null as { text: string; model?: string } | null),
 }))
 vi.mock('../../src/main/chat/diag-log', () => ({ chatDiag: (entry: Record<string, unknown>) => h.diag.push(entry) }))
+vi.mock('../../src/main/chat/media-interpreter', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/main/chat/media-interpreter')>()),
+  describeEphemeralToolMedia: h.describeEphemeralToolMedia,
+}))
 vi.mock('../../src/main/chat/image-interpreter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/main/chat/image-interpreter')>()
   return {
@@ -44,7 +49,11 @@ import {
 } from '../../src/main/chat/antigravity-subscription/session'
 import { getAntigravitySessionBinding } from '../../src/main/chat/antigravity-subscription/session-store'
 import { memorySpaceForConversation } from '../../src/main/memory/spaces'
-import { mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
+import {
+  cacheEphemeralToolMedia,
+  clearEphemeralToolMedia,
+  mcpResultToChatToolOutput,
+} from '../../src/main/chat/tool-output'
 import { saveConversationMemoryState } from '../../src/main/store/conversation-memory-state'
 import { PRELOAD_APP_TOOLS_TIMEOUT_MS, preloadAppToolsRegistry } from '../helpers/app-tools'
 import { createFakeAntigravity, type FakeAntigravity, listedToolNames } from '../helpers/antigravity-fake'
@@ -55,6 +64,17 @@ const echo = tool({
   description: 'Echo text back.',
   inputSchema: z.object({ text: z.string() }),
   execute: async ({ text }) => `echo:${text}`,
+})
+
+const videoTool = tool({
+  description: 'Return a video clip.',
+  inputSchema: z.object({}),
+  execute: async () => ({
+    text: 'Read video clip.mp4',
+    media: [
+      cacheEphemeralToolMedia(Buffer.from('AAAAGGZ0eXBpc29t', 'base64'), 'video', 'video/mp4', { name: 'clip.mp4' })!,
+    ],
+  }),
 })
 
 let fake: FakeAntigravity
@@ -71,6 +91,7 @@ beforeEach(async () => {
   conversationId = makeConversation(makeWorkspace().id, { cwd }).id
   h.mcpTools = { echo }
   h.diag = []
+  h.describeEphemeralToolMedia.mockReset()
   h.describeEphemeralToolImage.mockReset()
   h.describeEphemeralToolImage.mockResolvedValue(null)
   fake = createFakeAntigravity()
@@ -79,6 +100,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  clearEphemeralToolMedia()
   await fake.cleanup()
   await closeAntigravityHostMcpServer()
   closeDb()
@@ -797,6 +819,34 @@ describe('Antigravity chat runner', () => {
     expect(sessionsWithTools()).toHaveLength(2)
     expect(promptText(fake.requests('session/prompt').at(-1))).toContain('earlier-answer')
   }, 20_000)
+
+  it('keeps the reply when the video interpreter recovers a timed-out handoff', async () => {
+    fake.env.FAKE_ACP_SCENARIO = 'steer-hang'
+    h.mcpTools = { video_clip: videoTool }
+    h.describeEphemeralToolMedia.mockResolvedValue({ text: 'A kite flies over the beach.' })
+    const { events } = await turn('TOOL video_clip {}', { steerAckTimeoutMs: 50 })
+    expect(h.describeEphemeralToolMedia).toHaveBeenCalledTimes(1)
+    expect(textOf(events)).toContain('A kite flies over the beach.')
+    expect(events.at(-1)?.kind).toBe('finish')
+    expect(manager.liveSessionCount()).toBe(0)
+    expect(getAntigravitySessionBinding(conversationId)).toBeUndefined()
+  })
+
+  it.each(['steer-empty', 'steer-late-empty'])('reports missing video replies in %s', async (scenario) => {
+    fake.env.FAKE_ACP_SCENARIO = scenario
+    h.mcpTools = { video_clip: videoTool }
+    await turn('ECHO warm-up')
+    const { events } = await turn('TOOL video_clip {}', { steerAckTimeoutMs: 50 })
+    expect(textOf(events).trim()).toBe('Checking the video.')
+    expect(fake.requests('session/prompt')).toHaveLength(3)
+    if (scenario === 'steer-late-empty') {
+      expect(h.diag).toContainEqual(expect.objectContaining({ reason: 'timeout' }))
+    }
+    expect(events.at(-1)).toMatchObject({ kind: 'error', message: expect.stringMatching(/media.*try again/i) })
+    expect(h.diag).toContainEqual(expect.objectContaining({ kind: 'antigravity-media-no-reply' }))
+    expect(manager.liveSessionCount()).toBe(0)
+    expect(getAntigravitySessionBinding(conversationId)).toBeUndefined()
+  })
 
   describe('direct tool image delivery', () => {
     const SMALL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='

@@ -2,6 +2,10 @@
  * Catálogo `main` (pt-BR — tradução) — espelha `en/main.ts`. Chave ausente cai no en (fallbackLng). `{{var}}`.
  */
 export default {
+  antigravity: {
+    mediaNoReply: 'O Antigravity encerrou o turno sem responder após a leitura da mídia. Tente novamente.',
+  },
+
   accountPool: {
     providerName: '{{provider}} — Conta ativa',
     providerNameWithAccount: '{{provider}} — Conta ativa ({{account}})',

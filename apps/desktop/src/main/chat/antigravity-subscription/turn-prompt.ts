@@ -60,8 +60,9 @@ export interface CreateAntigravityTurnPromptArgs {
   signal: AbortSignal
   /** How long a cancelled turn waits for `session/cancel` acknowledgment; 0 returns immediately on abort. */
   cancelGraceMs?: number
-  /** Maximum time to wait for the server to supersede the active `session/prompt` during a steer. */
+  /** Slow acknowledgment threshold. Allow two more intervals before falling back. */
   steerAckTimeoutMs?: number
+  onSteerDelayed?: (elapsedMs: number) => void
   onSteerFallback?: (reason: AntigravitySteerFallbackReason, detail?: string) => void
 }
 
@@ -221,6 +222,7 @@ function trackPrompt(id: number, promise: Promise<AcpPromptResult>): PromptAttem
 export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArgs): AntigravityTurnPromptController {
   const cancelGraceMs = args.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS
   const steerAckTimeoutMs = args.steerAckTimeoutMs ?? DEFAULT_ANTIGRAVITY_STEER_ACK_TIMEOUT_MS
+  const steerDeadlineMs = 3 * steerAckTimeoutMs
   let nextId = 1
   let active: PromptAttempt | null = null
   let finished = false
@@ -236,6 +238,7 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
       return false
     }
     const itemCount = (payload.images?.length ?? 0) + (payload.audios?.length ?? 0) + (payload.videos?.length ?? 0)
+    if (tainted) return false
     if (finished || !active || itemCount === 0) {
       args.onSteerFallback?.('finished')
       return false
@@ -253,6 +256,7 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
       releaseSteer = resolve
     })
     let ackTimer: ReturnType<typeof setTimeout> | null = null
+    let slowTimer: ReturnType<typeof setTimeout> | null = null
     let onAbort: (() => void) | null = null
     try {
       const next = trackPrompt(
@@ -266,7 +270,13 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
         prev.done.then(() => 'prev' as const),
         next.done.then(() => 'next' as const),
         new Promise<'timeout'>((resolve) => {
-          ackTimer = setTimeout(() => resolve('timeout'), steerAckTimeoutMs)
+          // A late end_turn can still transfer ownership. Keep both RPCs in the same
+          // race through the grace period, without resending the media.
+          if (args.onSteerDelayed) {
+            slowTimer = setTimeout(() => args.onSteerDelayed?.(steerAckTimeoutMs), steerAckTimeoutMs)
+            slowTimer.unref?.()
+          }
+          ackTimer = setTimeout(() => resolve('timeout'), steerDeadlineMs)
           ackTimer.unref?.()
         }),
         new Promise<'aborted'>((resolve) => {
@@ -299,7 +309,7 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
       }
       if (winner === 'timeout') {
         tainted = true
-        args.onSteerFallback?.('timeout', `steer ack timed out after ${steerAckTimeoutMs}ms`)
+        args.onSteerFallback?.('timeout', `steer ack timed out after ${steerDeadlineMs}ms`)
         return false
       }
       // `next` settled before `prev` was superseded: if rejected, the server refused the steer and `prev` continues;
@@ -314,6 +324,7 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
       return false
     } finally {
       if (ackTimer) clearTimeout(ackTimer)
+      if (slowTimer) clearTimeout(slowTimer)
       if (onAbort) args.signal.removeEventListener('abort', onAbort)
       activeSteer = null
       releaseSteer()

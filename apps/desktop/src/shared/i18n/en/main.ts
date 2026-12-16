@@ -1,4 +1,8 @@
 export default {
+  antigravity: {
+    mediaNoReply: 'Antigravity ended the turn without a reply after a media tool returned. Please try again.',
+  },
+
   accountPool: {
     providerName: '{{provider}} — Active account',
     providerNameWithAccount: '{{provider}} — Active account ({{account}})',
