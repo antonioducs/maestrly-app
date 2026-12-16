@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, appendFileSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
-import { tasks, init } from './tasks.mjs'
+import { tasks, init, suiteTasks } from './tasks.mjs'
 import { totals } from './metrics.mjs'
 import { gateway } from './network.mjs'
 import { environment, base, root, kit, directory } from './environment.mjs'
@@ -13,6 +13,7 @@ process.umask(0o077)
 const { values: v } = parseArgs({
   options: {
     'dry-run': { type: 'boolean' },
+    suite: { type: 'string', default: 'smoke' },
     live: { type: 'boolean' },
     task: { type: 'string' },
     arm: { type: 'string' },
@@ -41,7 +42,7 @@ if (
 const jobs = []
 for (const provider of providers) {
   for (const arm of ['maestrly', 'cli']) {
-    for (const task of Object.keys(tasks)) {
+    for (const task of suiteTasks(v.suite)) {
       if ((v.task && task !== v.task) || (v.arm && v.arm !== arm) || (v.provider && provider !== v.provider)) continue
       const switching = task === 'switch'
       if (switching && (arm === 'cli' || provider !== pair[0])) continue
@@ -125,10 +126,11 @@ for (const job of jobs) {
     if (turns.some((t) => t.failed)) error ??= 'provider failed'
     const final = turns.at(-1)?.final ?? ''
     const completed = Boolean(
-      !error && final && turns.length === tasks[job.task].steps.length && !turns.some((t) => t.asked)
+      !error && final.trim() && turns.length === tasks[job.task].steps.length && !turns.some((t) => t.asked)
     )
     const row = {
       revision,
+      suite: v.suite,
       fixture,
       dry,
       task: job.task,
@@ -140,6 +142,8 @@ for (const job of jobs) {
       violations,
       checkpoint,
       turns: turns.length,
+      asked: turns.some((t) => t.asked),
+      endedWithQuestion: turns.some((t) => t.endedWithQuestion),
       ...totals(turns),
       ms: Date.now() - start,
       final,

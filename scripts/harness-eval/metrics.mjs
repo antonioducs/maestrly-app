@@ -33,6 +33,7 @@ export function desktopMetrics(messages, model, asked, harness, diag = []) {
     cacheRead: sum(usage, 'cacheRead'),
     toolCalls: tools.length,
     invalidToolCalls: tools.filter((t) => invalid.test(t.state.error)).length,
+    pending: asked,
     asked: asked || tools.some((t) => /question|request_user_input/.test(t.toolName) || t.state.status === 'denied'),
     failed:
       Boolean(profile && profile.resolvedModel !== model) ||
@@ -43,8 +44,7 @@ export function desktopMetrics(messages, model, asked, harness, diag = []) {
       terminal?.parts
         .filter((p) => p.type === 'text')
         .map((p) => p.text)
-        .join('')
-        .trim() ?? '',
+        .join('') ?? '',
   }
 }
 
@@ -54,12 +54,14 @@ export function cliMetrics(events, model) {
     toolCalls: 0,
     invalidToolCalls: 0,
     asked: false,
+    pending: false,
     failed: false,
     final: '',
     input: null,
     output: null,
     cacheRead: null,
   }
+  const pending = new Set()
   let complete = false
   let session
   for (const e of events) {
@@ -85,12 +87,21 @@ export function cliMetrics(events, model) {
       for (const block of e.message?.content ?? []) {
         if (block.type === 'tool_use') {
           result.toolCalls++
-          if (block.name === 'AskUserQuestion') result.asked = true
+          if (block.name === 'AskUserQuestion') {
+            result.asked = true
+            pending.add(block.id)
+          }
         }
+        if (block.type === 'tool_result') pending.delete(block.tool_use_id)
         if (block.is_error && invalid.test(JSON.stringify(block.content))) result.invalidToolCalls++
         if (block.type === 'text' && e.type === 'assistant') result.final = block.text
       }
     }
+    if (e.type === 'control_request' && e.request?.subtype === 'can_use_tool') {
+      result.asked = true
+      pending.add(e.request_id)
+    }
+    if (e.type === 'control_response') pending.delete(e.response?.request_id)
     if (e.type === 'turn.failed' || e.type === 'error' || e.is_error) result.failed = true
     if (e.type === 'turn.completed' || e.type === 'result') {
       complete = true
@@ -104,7 +115,17 @@ export function cliMetrics(events, model) {
       }
     }
   }
-  result.failed ||= !complete
-  result.final = result.final.trim()
+  result.pending = pending.size > 0
+  result.failed ||= !complete && !result.pending
   return { result, session }
+}
+
+export function normalizeAnswer(raw) {
+  let text = raw.trim()
+  const outside = text.endsWith('.')
+  if (outside) text = text.slice(0, -1).trimEnd()
+  if (text.length >= 2 && ['"', "'", '`'].includes(text[0]) && text.at(-1) === text[0]) {
+    text = text.slice(1, -1).trim()
+  }
+  return !outside && text.endsWith('.') ? text.slice(0, -1).trimEnd() : text
 }

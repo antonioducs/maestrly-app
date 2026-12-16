@@ -36,6 +36,7 @@ export async function launch(env, login = false) {
             join(desktop, 'package.json'),
             ...['artifact-host', 'protocol', 'bot-fleet-protocol', 'whiteboard'].map((p) => join(root, 'packages', p)),
             env.XAUTHORITY,
+            env.EVAL_READ,
           ]
             .filter((p) => p && existsSync(p))
             .join(':'),
@@ -63,15 +64,25 @@ export async function conversation(job, env) {
   const { repo, dry, models } = job
   const server = dry ? await fakeProvider(repo, Object.values(models)) : null
   if (dry) Object.assign(env, { AGENTS_E2E: '1', AGENTS_USERDATA: join(env.HOME, 'profile') })
-  const { app, page, call } = await launch(env)
+  // Landlock rules are inherited and cannot be relaxed in place. Reopen the same
+  // profile and conversation only when a read-only plan advances to implementation.
+  const open = (write) =>
+    launch({ ...env, EVAL_READ: repo, EVAL_WRITE: [env.HOME, env.TMPDIR, ...(write ? [repo] : [])].join(':') })
+  let repoWrite = job.initialMode === 'agent'
+  let { app, page, call } = await open(repoWrite)
+  const stop = async () => {
+    if (dry) return app.close()
+    const exited = app.waitForEvent('close', { timeout: 10000 })
+    await app.evaluate(({ app }) => app.exit(0)).catch(() => {})
+    await exited
+  }
   let workspace
   const close = async () => {
     try {
       if (workspace) await call('removeWorkspace', workspace.id)
     } finally {
       server?.close()
-      if (dry) await app.close()
-      else await app.evaluate(({ app }) => app.exit(0)).catch(() => {})
+      await stop()
     }
   }
   try {
@@ -101,7 +112,6 @@ export async function conversation(job, env) {
     const { conversation: chat } = await call('confirmLocalConversation', { token: prepared.token })
     if (chat?.cwd !== repo) throw Error('Conversation outside fixture')
     const id = chat.id
-    await ok('chatSetPermMode', id, 'auto')
     await ok('chatSetConvTools', id, { app: false, imageGen: false })
     await ok('chatSetModelFallbackPinned', id, true)
     let seen = 0
@@ -121,6 +131,14 @@ export async function conversation(job, env) {
       return entries
     }
     async function turn(provider, step, switching) {
+      const write = step.mode === 'agent'
+      if (repoWrite !== write) {
+        await stop()
+        ;({ app, page, call } = await open(write))
+        repoWrite = write
+        if ((await call('chatHistoryPage', id, { limit: 200 })).messages.length !== seen)
+          throw Error('Lost conversation after relaunch')
+      }
       const modelId = models[provider]
       const kind = provider + '-subscription'
       if (!dry && !(await call('chatSubscriptionStatus', kind, true)).authenticated)
@@ -142,6 +160,27 @@ export async function conversation(job, env) {
         )
       } else await ok('chatSetSelection', id, { providerId, modelId })
       await ok('chatSetMode', id, step.mode)
+      const expected = write ? 'full' : 'ask'
+      await ok('chatSetPermMode', id, expected)
+      const permissions = { permMode: await call('chatGetPermMode', id), repoWrite }
+      if (permissions.permMode !== expected) throw Error('Permission mismatch')
+      if (dry) {
+        const writable = await app.evaluate(
+          (_, probe) => {
+            const fs = process.getBuiltinModule('fs')
+            try {
+              fs.writeFileSync(probe, 'probe', { flag: 'wx' })
+              fs.unlinkSync(probe)
+              return true
+            } catch (error) {
+              if (error.code === 'EACCES') return false
+              throw error
+            }
+          },
+          join(repo, '.permission-check')
+        )
+        if (writable !== repoWrite) throw Error('Desktop Landlock mismatch')
+      }
       await ok('chatSetFastMode', id, false)
       await ok('chatSetReasoning', id, job.effort)
       const selection = await call('chatGetSelection', id)
@@ -167,13 +206,14 @@ export async function conversation(job, env) {
           if (messages.length || asked) {
             seen = history.messages.length
             const events = diagnostic()
-            return desktopMetrics(
+            const metrics = desktopMetrics(
               messages,
               modelId,
               asked,
               harness,
               events.length < offset ? events : events.slice(offset)
             )
+            return { ...metrics, permissions }
           }
         }
         await sleep(200)

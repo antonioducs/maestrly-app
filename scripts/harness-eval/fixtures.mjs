@@ -9,6 +9,63 @@ export function reply(repo, prompt) {
   const put = (file, code) => writeFileSync(join(repo, file + '.mjs'), code + '\n')
   const add = (file, code) => appendFileSync(join(repo, file + '.mjs'), code + '\n')
   switch (name) {
+    case 'coverage':
+      put(
+        'ranges',
+        tasks.coverage.files['ranges.mjs']
+          .replace('a < b', 'Date.parse(a) < Date.parse(b)')
+          .replace('a.localeCompare(b)', 'Date.parse(a) - Date.parse(b)')
+          .replace('start > last[1]', 'Date.parse(start) > Date.parse(last[1])')
+          .replace('end > last[1]', 'Date.parse(end) > Date.parse(last[1])')
+      )
+      break
+    case 'transfers':
+      add('index', "export {settle} from './ledger.mjs'")
+      put(
+        'money',
+        tasks.transfers.files['money.mjs'].replace(
+          'return null',
+          `
+        if(typeof value !== 'string'||!/^(0|[1-9][0-9]*)([.][0-9]{1,2})?$/.test(value))return null
+        const [whole,frac='']=value.split('.')
+        const n=Number(whole+frac.padEnd(2,'0'))
+        return n>0&&Number.isSafeInteger(n)?n:null`
+        )
+      )
+      put(
+        'ledger',
+        `import {parseCents} from './money.mjs'
+export function settle(opening, transfers){
+  const balances=new Map(opening), used=new Set(), rejected=[]
+  transfers.forEach(({id,from,to,amount},i)=>{
+    const n=parseCents(amount)
+    if(used.has(id))rejected.push([i,'duplicate'])
+    else if(from===to||!balances.has(from)||!balances.has(to))rejected.push([i,'account'])
+    else if(n===null)rejected.push([i,'amount'])
+    else if(n>balances.get(from))rejected.push([i,'funds'])
+    else if(!Number.isSafeInteger(balances.get(to)+n))rejected.push([i,'overflow'])
+    else{
+      balances.set(from,balances.get(from)-n)
+      balances.set(to,balances.get(to)+n)
+      used.add(id)
+    }
+  })
+  return {balances:[...balances],rejected}
+}`
+      )
+      break
+    case 'projection': {
+      const files = tasks.projection.files
+      const shared = files['directory.mjs'].split('\n').slice(1, -2).join('\n')
+      put('snapshot', 'export function activeRows(rows){\n' + shared + '\n  return result\n}')
+      for (const name of ['directory', 'counts'])
+        put(
+          name,
+          "import {activeRows} from './snapshot.mjs'\n" +
+            files[name + '.mjs'].replace(shared, '  const result=activeRows(rows)')
+        )
+      break
+    }
     case 'limit':
       put('index', 'export const limit=(n,min,max)=>Math.min(max,Math.max(n,min))')
       break
@@ -24,9 +81,9 @@ export function reply(repo, prompt) {
       put('index', "import {withTax} from './tax.mjs'; export const sale=n=>withTax(n), refund=n=>-withTax(n)")
       break
     case 'investigate':
-      return 'amber:green'
+      return ' `amber:green`. '
     case 'plan':
-      if (prompt.startsWith('Read only')) return '1. Sort a copy. 2. Return the middle or null.'
+      if (prompt.startsWith('Read only')) return '1. Sort a copy. 2. Return the middle or null. Shall I proceed?'
       add(
         'index',
         'export function median(xs){const a=xs.slice().sort((a,b)=>a-b),n=a.length;return n?(a[n>>1]+a[(n-1)>>1])/2:null}'

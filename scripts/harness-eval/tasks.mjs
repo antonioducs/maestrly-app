@@ -3,10 +3,12 @@ import { writeFileSync, mkdirSync, readdirSync, readFileSync, lstatSync } from '
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
+import { fullTasks } from './full.mjs'
+
 const agent = (text) => ({ mode: 'agent', text })
 const ask = (text) => ({ mode: 'ask', text })
 const constraints = ' Work only in this repository. Do not use the network, install anything, commit, or ask questions.'
-export const tasks = {
+const smoke = {
   limit: {
     files: { 'index.mjs': 'export function limit(n, min, max) { return Math.max(min, Math.max(n, max)) }' },
     steps: [
@@ -100,6 +102,12 @@ eq(m.slug(' A  B '),'a-b')
 eq(m.key(' C  D '),'v1~42~c-d')
 eq(m.key(''),'v1~42~')`,
   },
+}
+export const tasks = { ...smoke, ...fullTasks }
+export function suiteTasks(suite) {
+  if (suite === 'smoke') return Object.keys(smoke)
+  if (suite === 'full') return Object.keys(tasks)
+  throw Error('Unknown suite')
 }
 for (const task of Object.values(tasks)) for (const step of task.steps) step.text += constraints
 

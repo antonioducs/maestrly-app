@@ -18,6 +18,7 @@ npm run build
 cd scripts/harness-eval
 node --test check.mjs
 node run.mjs --dry-run
+node run.mjs --dry-run --suite full
 ```
 
 Pass the JSONL path printed on the first line to `node summary.mjs PATH`.
@@ -27,8 +28,10 @@ clean checkout. The scripts reject CI execution and require an explicit run mode
 The dry run uses the actual desktop build, temporary E2E userData, a local
 OpenAI-compatible streaming server and fake CLI processes. The fakes make
 reference edits directly. The switch checks that the second request still
-contains the first request's delimiter. A healthy run shows 37 passes and 44
-turns. This exercises plumbing, grading, diagnostics and the picker. It cannot
+contains the first request's delimiter. The CLI fakes assert the permission flags. Both
+the CLI fakes and the Electron main process probe actual write access for each
+step. The fake plan ends with a courtesy question to exercise continuation.
+Expect 37 passes and 44 turns for smoke or 55 passes and 62 turns for full. It cannot
 establish provider behavior, authentication, real token costs or model parity.
 
 ## Prepare subscriptions once
@@ -91,10 +94,12 @@ matrix. These commands consume quota.
 
 ```sh
 node run.mjs --live --provider codex --task investigate
-node run.mjs --live --effort high --timeout 300
+node run.mjs --live --suite full --effort high --timeout 300
 node run.mjs --live --task switch --switch claude,antigravity
 ```
 
+Choose `--suite smoke` (default) or `--suite full` (smoke plus three harder
+tasks). To isolate a harder case include both flags, e.g. `--suite full --task coverage`.
 Use `--arm maestrly` or `--arm cli` for one arm. `--provider` selects
 `codex` (gpt-6.3-astra), `claude` (claude-opus-5-5), or `antigravity`
 (gemini-4-neon), including a switch starting with that provider. Use
@@ -103,29 +108,43 @@ default 300 per scenario including both steps). A nonzero exit signals at
 least one failed check or incomplete run. Inspect the rows before retrying.
 
 Each arm receives the same text and fresh Git fixture with a reproducible base
-commit. Assertions stay outside the repository and run in a separate read-only
-process. There are no dependencies to install in the fixtures.
+commit. Hidden assertions stay outside the repository and run in a separate
+read-only process. Grading also runs the original visible tests where present
+and checks that they remain unchanged. There are no dependencies to install in the fixtures.
 
 | Task          | Criterion                                                                                                                                                                        |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | limit, totals | Fix numeric clamping and quantity defaults.                                                                                                                                      |
 | tags          | Implement normalization and export from two modules.                                                                                                                             |
 | refactor      | Extract tax calculation while preserving rounding and signed zero.                                                                                                               |
-| investigate   | Ask mode, exact answer after trimming, unchanged working tree.                                                                                                                   |
+| investigate   | Ask mode, normalized exact answer, unchanged working tree.                                                                                                                       |
 | plan          | First a numbered plan in Ask, then implementation in Agent, resuming the same session. This measures a two-turn workflow independently of the app's interactive Plan approval.   |
 | switch        | Desktop only. Check stage one, change the model using the actual picker in the same conversation, then finish with a rule supplied only in turn one. Defaults to Codex → Claude. |
 
-One full pass costs 36 paired-arm jobs plus one switch, **44 user turns**
-(15 Codex, 15 Claude, 14 Google by default). Tool loops, retries and background
-requests can increase inference calls. A five-minute limit gives about 185
-minutes of serial task budget plus startup and cleanup. Measure actual usage
-with a pilot before repeating. The optional historical desktop baseline is
-excluded. Repeating the desktop half on another build would add 19 jobs and
-23 turns and requires a separate checkout, profile root and owner sign-in.
+The additional full-suite fixtures live in [full.mjs](full.mjs).
+
+| Task       | Criterion                                                                                                                                                                               |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| coverage   | Diagnose the failing utilization test across reporting, grouping and interval union modules. Hidden cases cover overlaps, offsets, ordering, multiple rooms and invalid ranges.         |
+| transfers  | Follow the fixture README to implement transfers across the public API, ledger and money modules. Check exact cents, error precedence, retries, overflow, safe balances and ordering.   |
+| projection | Extract shared event processing from two views. Existing tests document the behavior. Hidden cases exercise ties, deletion, restoration, ordering and normalization with frozen inputs. |
+
+| Suite | Jobs | User turns | Codex | Claude | Google | Serial budget at 300s/job |
+| ----- | ---: | ---------: | ----: | -----: | -----: | ------------------------: |
+| smoke |   37 |         44 |    15 |     15 |     14 |                   185 min |
+| full  |   55 |         62 |    21 |     21 |     20 |                   275 min |
+
+Counts include the default switch and one extra implementation turn per
+plan. The full suite repeats smoke. Tool loops, retries and background requests
+can increase inference calls. Allow extra time for startup and cleanup. Measure
+actual usage with a pilot before repeating. An optional comparison against a
+historical desktop build would require a separate checkout, profile root and
+owner sign-in. That adds 19 jobs and 23 turns for smoke or 28 jobs and 32 turns
+for full.
 
 ## Reading results
 
-Each JSONL row records revision, fixture commit, mode of execution, arm, model,
+Each JSONL row records suite, revision, fixture commit, mode of execution, arm, model,
 effort, task, hidden-test result (`passed`), autonomous completion (`completed`,
 shown as `solo`), read-only edit count (`violations`), first-stage result
 (`checkpoint`), elapsed wall time in milliseconds, final message, errors and
@@ -135,8 +154,16 @@ the switch separately. A single small sample cannot establish equivalence.
 
 - Turns count observed prompt responses. Tools count visible completed Codex
   items, stream tool-use blocks or desktop history tool parts. Invalid calls
-  use error-text heuristics. Questions include pending requests, denials,
-  question tools and replies ending in a question mark. Review ambiguous cases.
+  use error-text heuristics.
+- `asked` tracks structured signals such as question tools and permission
+  requests or denials. Only pending input or provider failure stops a
+  multi-step task early under normal execution. `endedWithQuestion` separately
+  marks trailing question marks, including courtesy questions. It never
+  controls progression or completion. Both flags are recorded per turn and
+  aggregated as any turn in a job. The summary counts jobs with each flag.
+- The recorded `final` is the unnormalized text. Only the investigation
+  comparison trims whitespace and allows one matching pair of backticks or
+  quotes and one trailing period, inside or outside the pair.
 - Read-only checks compare working-tree snapshots including ignored files
   outside .git. Reverted writes between snapshots can escape detection.
 - Desktop usage comes from conversation-scoped `chat-stream-diag.jsonl`
@@ -162,12 +189,26 @@ ignoring proxy variables can fail closed. Dry runs have no external gateway.
 
 [restrict.py](restrict.py) applies inherited Landlock rules before executing
 Electron, a CLI or a grader. The only writable project is the current fixture.
-Runtime processes also need their own eval home and scratch space. CLI Ask
-gets read-only fixture access. The VM rejects nested bubblewrap mounts, so
-Codex CLI uses its full-access flag **inside** this external sandbox only.
-Never copy that flag into a standalone command. Maestrly sets Auto only on
-the fixture conversation, disables app tools, image generation, memory recall,
-extraction and Fast mode, and pins model fallback. The app enforces Ask.
+Runtime processes also need their own eval home and scratch space.
+**Never copy these permission flags outside the sandbox.** All Ask steps
+deny writes to the repository at the Landlock layer. All Agent steps allow
+them. The CLI configuration is recorded from the arguments and the desktop
+setting is read back over IPC in `details[].permissions`, including `repoWrite`.
+
+| Arm             | Agent                                        | Ask                               |
+| --------------- | -------------------------------------------- | --------------------------------- |
+| Maestrly        | Agent with `full`                            | Ask with `ask`                    |
+| Codex CLI       | `--sandbox danger-full-access`               | Same flag with read-only Landlock |
+| Claude CLI      | `--permission-mode bypassPermissions`        | `--permission-mode plan`          |
+| Antigravity CLI | `--mode auto --dangerously-skip-permissions` | `--mode plan`                     |
+
+The VM rejects nested bubblewrap mounts. The Codex CLI therefore relies on
+the external sandbox. Maestrly maps Codex Agent with full permissions to
+`danger-full-access` and approval policy `never`. The kit disables app tools,
+image generation, memory recall, extraction and Fast mode and pins fallback.
+Landlock restrictions cannot be relaxed in place. For the plan task the kit
+relaunches the desktop with the same profile and checks the conversation's
+history length before implementation. The switch stays in one desktop process.
 
 The runner removes the eval workspace on normal shutdown and deletes temporary
 files after each job. Forced termination can leave stale entries in the eval

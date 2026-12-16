@@ -6,6 +6,7 @@ import { cliMetrics } from './metrics.mjs'
 
 export function argsFor(provider, model, effort, { text, mode }, session) {
   const readOnly = mode === 'ask'
+  if (!readOnly && mode !== 'agent') throw Error('Unknown mode')
   // Nested bubblewrap cannot mount in the VM. Landlock enforces Ask vs Agent below.
   if (provider === 'codex')
     return [
@@ -26,7 +27,7 @@ export function argsFor(provider, model, effort, { text, mode }, session) {
       ...common,
       '--verbose',
       '--permission-mode',
-      readOnly ? 'plan' : 'acceptEdits',
+      readOnly ? 'plan' : 'bypassPermissions',
       ...(session ? ['--resume', session] : []),
       '-p',
       text,
@@ -34,7 +35,8 @@ export function argsFor(provider, model, effort, { text, mode }, session) {
   return [
     ...common,
     '--mode',
-    readOnly ? 'plan' : 'accept-edits',
+    readOnly ? 'plan' : 'auto',
+    ...(readOnly ? [] : ['--dangerously-skip-permissions']),
     ...(session ? ['--conversation', session] : []),
     '-p',
     text,
@@ -51,6 +53,13 @@ export function cli(job, env) {
       const exe = job.dry ? process.execPath : executables(job.runtime)[provider]
       const runtime = provider === 'codex' ? job.runtime : exe
       const args = argsFor(provider, model, job.effort, step, session)
+      const flag = { codex: '--sandbox', claude: '--permission-mode', antigravity: '--mode' }[provider]
+      const permissions = {
+        flag,
+        value: args[args.indexOf(flag) + 1],
+        skipPermissions: args.includes('--dangerously-skip-permissions'),
+        repoWrite: step.mode === 'agent',
+      }
       if (job.dry) args.unshift(join(kit, 'fake-cli.mjs'), provider)
       const execution = promisify(execFile)(restrict, args, {
         cwd: job.repo,
@@ -58,7 +67,7 @@ export function cli(job, env) {
         env: {
           ...env,
           EVAL_EXEC: exe,
-          EVAL_WRITE: [env.HOME, env.TMPDIR, ...(step.mode === 'ask' ? [] : [job.repo])].join(':'),
+          EVAL_WRITE: [env.HOME, env.TMPDIR, ...(permissions.repoWrite ? [job.repo] : [])].join(':'),
           EVAL_READ: [job.repo, job.dry ? kit : runtime].join(':'),
         },
       })
@@ -74,7 +83,7 @@ export function cli(job, env) {
       const parsed = cliMetrics(events, model)
       if (code) parsed.result.failed = true
       session = parsed.session
-      return parsed.result
+      return { ...parsed.result, permissions }
     },
   }
 }

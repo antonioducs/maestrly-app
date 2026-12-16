@@ -7,9 +7,11 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { argsFor, cli } from './cli.mjs'
 import { environment, kit, restrict } from './environment.mjs'
-import { cliMetrics, desktopMetrics, totals } from './metrics.mjs'
+import { cliMetrics, desktopMetrics, totals, normalizeAnswer } from './metrics.mjs'
 import { gateway } from './network.mjs'
-import { init, snapshot, tasks } from './tasks.mjs'
+import { check } from './grade.mjs'
+import { reply } from './fixtures.mjs'
+import { init, snapshot, tasks, suiteTasks } from './tasks.mjs'
 
 function temp(t) {
   const dir = mkdtempSync('/tmp/kit-check-')
@@ -23,6 +25,8 @@ test('no implicit live execution, ambiguous switch or CI', () => {
     ['--live', '--dry-run'],
     ['--dry-run', '--switch', 'claude,claude'],
     ['--dry-run', '--arm', 'invalid'],
+    ['--dry-run', '--suite', 'invalid'],
+    ['--dry-run', '--task', 'coverage'],
   ]) {
     const proc = spawnSync(process.execPath, [join(kit, 'run.mjs'), ...args])
     assert.equal(proc.status, 1)
@@ -174,3 +178,82 @@ echo '{"type":"turn.completed"}'
   assert.equal((await driver.turn('codex', tasks.plan.steps[1])).final, 'ok')
   assert.notEqual(snapshot(repo), before)
 })
+
+test('one wrapper and one period are optional in Ask, without changing recorded text', () => {
+  const answer = tasks.investigate.answer
+  for (const raw of [' amber:green ', '"amber:green".', "'amber:green.'", '`amber:green`', 'amber:green.']) {
+    assert.equal(normalizeAnswer(raw), answer)
+    const cli = cliMetrics([{ type: 'result', result: raw }], 'model').result
+    const chat = desktopMetrics([{ parts: [{ type: 'text', text: raw }] }], 'model', false, null)
+    assert.equal(cli.final, raw)
+    assert.equal(chat.final, raw)
+  }
+  for (const raw of ['"amber:green\'', 'amber:green..', '``amber:green``', 'Result: amber:green', 'amber:green?'])
+    assert.notEqual(normalizeAnswer(raw), answer)
+})
+
+test('structured pending input is independent of a courtesy question or completed request', () => {
+  const final = { type: 'result', result: 'Anything else?' }
+  const request = { type: 'control_request', request_id: 1, request: { subtype: 'can_use_tool' } }
+  const resolved = { type: 'control_response', response: { request_id: 1 } }
+  const metrics = (...events) => cliMetrics(events, 'model').result
+  assert.equal(metrics(final).asked, false)
+  assert.equal(metrics(final).pending, false)
+  assert.equal(metrics(request).pending, true)
+  assert.equal(metrics(request, resolved, final).pending, false)
+  assert.equal(metrics(request, resolved, final).asked, true)
+  assert.equal(desktopMetrics([], 'model', true, null).pending, true)
+})
+
+test('Agent uses full tool permissions while Ask excludes write-capable flags where supported', () => {
+  const [ask, agent] = tasks.plan.steps
+  for (const step of [ask, agent]) {
+    const args = (provider) => argsFor(provider, 'test', 'high', step)
+    assert.equal(args('codex')[2], 'danger-full-access')
+    const claude = args('claude')
+    assert.equal(claude[claude.indexOf('--permission-mode') + 1], step === agent ? 'bypassPermissions' : 'plan')
+    const google = args('antigravity')
+    assert.equal(google[google.indexOf('--mode') + 1], step === agent ? 'auto' : 'plan')
+    assert.equal(google.includes('--dangerously-skip-permissions'), step === agent)
+  }
+})
+
+test('full extends smoke with three single-turn jobs per arm', () => {
+  const smoke = suiteTasks('smoke')
+  assert.equal(smoke.length, 7)
+  assert.deepEqual(suiteTasks('full'), [...smoke, 'coverage', 'transfers', 'projection'])
+  for (const [suite, total] of [
+    ['smoke', 44],
+    ['full', 62],
+  ]) {
+    assert.equal(
+      suiteTasks(suite).reduce((n, id) => n + tasks[id].steps.length * (id === 'switch' ? 1 : 6), 0),
+      total
+    )
+  }
+})
+
+for (const name of ['coverage', 'transfers', 'projection']) {
+  test(name + ' starts unsolved and grades the reference solution against the original fixture', (t) => {
+    const dir = temp(t)
+    const task = tasks[name]
+    const repo = join(dir, 'repo')
+    assert.equal(init(repo, task), init(join(dir, 'copy'), task))
+    const visible = Object.keys(task.files).find((f) => f.endsWith('.test.mjs'))
+    const runTests = () =>
+      spawnSync(process.execPath, ['--test'], { cwd: repo, env: { PATH: '/usr/local/bin:/usr/bin' }, encoding: 'utf8' })
+    if (visible) {
+      const before = runTests()
+      assert.equal(before.status, name === 'coverage' ? 1 : 0)
+      if (name === 'coverage') assert.match(before.stdout, /the clock goes back/)
+    }
+    assert.equal(check(repo, task.check), false)
+    reply(repo, task.steps[0].text)
+    assert.equal(check(repo, task.check, task.files), true)
+    if (visible) {
+      assert.equal(runTests().status, 0)
+      writeFileSync(join(repo, visible), '')
+      assert.equal(check(repo, task.check, task.files), false)
+    }
+  })
+}
