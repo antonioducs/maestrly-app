@@ -30,8 +30,8 @@ import { CODEX_TARGET_LAYOUT, hostRuntimeTarget, type RuntimeAssetDefinition, ty
  * - an `app-server` started with production arguments: handshake, `model/list`, and an ephemeral
  *   `thread/start` registering deferred namespaced dynamic tools and probing both turn controls.
  *
- * Increase `CODEX_COMPATIBILITY_REVISION` whenever this contract changes so validations recorded by older builds
- * are repeated before the runtime is trusted again.
+ * Increase `CODEX_COMPATIBILITY_REVISION` when earlier validations no longer establish the required contracts.
+ * Revision 2 already required these contracts. Relaxing the optional controls needs no revalidation.
  */
 export const CODEX_COMPATIBILITY_REVISION = 2
 export const CODEX_VALIDATION_TIMEOUT_MS = 90_000
@@ -244,7 +244,9 @@ export async function validateCodexRuntime(
     })
 
     await step('Dynamic tool registration and turn controls', async () => {
-      const controls = await probeCodexTurnControls(active, { cwd: temporary, version }, { signal: combined }, [
+      // A failed thread/start (including dynamic tool registration) still throws. The probe logs
+      // per-control evidence, but neither optional RPC is required to activate the runtime.
+      await probeCodexTurnControls(active, { cwd: temporary, version }, { signal: combined }, [
         {
           type: 'namespace',
           name: 'maestrly_validation',
@@ -261,12 +263,6 @@ export async function validateCodexRuntime(
         },
       ])
       combined.throwIfAborted()
-      if (controls.turnSettingsUpdate === false) {
-        throw new CodexCompatibilityError('Incompatible turn/settings/update contract')
-      }
-      if (controls.turnSteer === false) {
-        throw new CodexCompatibilityError('Incompatible turn/steer contract')
-      }
     })
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error

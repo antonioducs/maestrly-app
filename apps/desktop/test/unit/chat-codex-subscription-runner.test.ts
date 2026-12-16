@@ -623,6 +623,17 @@ function persistUser(conversationId: string, id: string, text: string, createdAt
   return message
 }
 
+function ultraGuidance(turn: unknown): string {
+  expect(turn).toMatchObject({
+    collaborationMode: { settings: { developer_instructions: null } },
+    additionalContext: { maestrly_ultra: { kind: 'application', value: expect.any(String) } },
+  })
+  const { value } = (turn as { additionalContext: { maestrly_ultra: { value: string } } }).additionalContext.maestrly_ultra
+  // Codex 0.155.1 and 0.163.0 silently truncate each entry after 4,000 UTF-8 bytes.
+  expect(Buffer.byteLength(value)).toBeLessThanOrEqual(4_000)
+  return value
+}
+
 function runArgs(
   conversationId: string,
   projectId: string | null,
@@ -2477,12 +2488,13 @@ describe('Codex subscription runner', () => {
         mode: 'default',
         settings: {
           reasoning_effort: 'max',
-          developer_instructions: expect.stringMatching(
-            /Maestrly Ultra mode is active[\s\S]*actively look for independent slices[\s\S]*multiple independent `task` calls in the same response[\s\S]*run in parallel[\s\S]*Delegation is encouraged, not mandatory/
-          ),
+          developer_instructions: null,
         },
       },
     })
+    expect(ultraGuidance(client.startTurnCalls[0])).toMatch(
+      /Maestrly Ultra mode is active[\s\S]*actively look for independent slices[\s\S]*multiple independent `task` calls in the same response[\s\S]*run in parallel[\s\S]*Delegation is encouraged, not mandatory/
+    )
 
     const invalid = runArgs(conversation.id, workspace.id, conversation.cwd, new FakeCodexClient())
     invalid.reasoningEffort = MAESTRLY_ULTRA_EFFORT
@@ -2597,10 +2609,8 @@ describe('Codex subscription runner', () => {
     await runCodexSubscriptionChat(args)
 
     expect((await hostMcpTools(client.startThreadCalls[0])).map((spec) => spec.name)).toEqual(['read_media', 'task'])
-    const turn = client.startTurnCalls[0] as {
-      collaborationMode: { settings: { developer_instructions: string } }
-    }
-    const instructions = turn.collaborationMode.settings.developer_instructions
+    const instructions = ultraGuidance(client.startTurnCalls[0])
+    expect(client.startTurnCalls[0]).toMatchObject({ collaborationMode: { mode: mode === 'plan' ? 'plan' : 'default' } })
     expect(instructions).toContain(investigationKind)
     expect(instructions).toContain('multiple independent `task` calls in the same response')
     expect(instructions).toContain('run in parallel')
@@ -2618,11 +2628,9 @@ describe('Codex subscription runner', () => {
       mode: 'ask',
       maestrlyUltra: true,
     })
-    const turn = client.startTurnCalls[0] as {
-      collaborationMode: { settings: { developer_instructions: string } }
-    }
-    expect(turn.collaborationMode.settings.developer_instructions).toContain('Ultra')
-    expect(turn.collaborationMode.settings.developer_instructions).not.toContain('`task`')
+    const instructions = ultraGuidance(client.startTurnCalls[0])
+    expect(instructions).toContain('Ultra')
+    expect(instructions).not.toContain('`task`')
   })
 
   it('Ask exposes only readers, disables native tools and rejects approvals without consulting the broker', async () => {
@@ -2866,13 +2874,10 @@ describe('Codex subscription runner', () => {
         writableRoots: [conversation.cwd],
         networkAccess: false,
       },
-      collaborationMode: {
-        mode: 'default',
-        settings: {
-          developer_instructions: expect.stringContaining('## Design + Ultra guidance'),
-        },
-      },
+      collaborationMode: { mode: 'default' },
     })
+    expect(ultraGuidance(client.startTurnCalls[1])).toContain('## Design + Ultra guidance')
+    expect((client.startTurnCalls[2] as { additionalContext: unknown }).additionalContext).toEqual({})
     expect(client.startTurnCalls[2]).toMatchObject({
       collaborationMode: { mode: 'default', settings: { developer_instructions: null } },
     })
@@ -7890,7 +7895,10 @@ describe('Codex subscription runner', () => {
       })
 
       const emitted: ChatStreamEvent[] = []
-      const resolveNextTarget = vi.fn(async () => failoverTarget(clientB, FALLBACK, 'acc_b'))
+      const resolveNextTarget = vi.fn(async () => ({
+        ...failoverTarget(clientB, FALLBACK, 'acc_b'),
+        runtimeModelId: 'gpt-6-astra',
+      }))
       const onFailoverTransition = vi.fn()
       const onEffectiveTargetChanged = vi.fn()
       const args = runArgs(conversation.id, workspace.id, conversation.cwd, clientA, (e) => emitted.push(e))
@@ -7914,6 +7922,10 @@ describe('Codex subscription runner', () => {
       expect(emitted.filter((e) => e.kind === 'error')).toEqual([])
       expect(clientA.startThreadCalls).toHaveLength(1)
       expect(clientB.startThreadCalls).toHaveLength(1)
+      expect(clientB.startTurnCalls[0]).toMatchObject({
+        model: 'gpt-6-astra',
+        collaborationMode: { settings: { model: 'gpt-6-astra' } },
+      })
       expect(getCodexThreadBinding(conversation.id)?.accountId).toBe('acc_b')
       expect(assistantMessages(conversation.id)).toHaveLength(1)
     })
