@@ -123,8 +123,9 @@ provided by the server.
 Starting with Antigravity CLI `1.5.27`, the ACP `initialize` response advertises
 `agentCapabilities.promptCapabilities.audio: true` alongside `image` and
 `embeddedContext`. When the connected CLI advertises that capability, Maestrly
-delivers user attachments, `@file` media mentions, and `read_media` tool results
-natively over ACP:
+delivers user attachments and `read_media` tool results natively over ACP.
+[`@file` references](chat-context.md#file-and-folder-references) send only the
+path.
 
 - Images use ACP `image` content blocks.
 - Audio files (`wav`, `mp3`, `m4a`, `ogg`, `webm`, `flac`) use ACP `audio`

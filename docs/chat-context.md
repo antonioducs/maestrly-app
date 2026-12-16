@@ -201,6 +201,18 @@ environment's settings. Turning it off removes the instructions and the preview
 from the next turn; answers that already have interfaces keep showing them.
 Delegated subagents never receive them.
 
+## File and folder references
+
+Type `@` to pick a file or folder. A reference such as `@src/index.ts`,
+`@src/index.ts:L10-20`, or `@src/` stays in the message as written across all
+providers. Sending it does not add file contents, media, or a directory listing
+to the prompt. The agent can inspect the path with its available tools under
+the conversation's permissions.
+
+Use the attachment button to include a supported file with your message.
+Older messages may still contain snapshots of referenced files. Editing and
+resending one keeps explicit attachments and drops those snapshots.
+
 ## PDF attachments
 
 Attach PDFs with the **+** menu, by pasting them, or by dragging them onto the

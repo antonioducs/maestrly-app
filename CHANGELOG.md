@@ -5,6 +5,13 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+### Changed
+
+- **Chat file and folder references** now send only the path and any line
+  range across all providers. This prevents binary files from filling the
+  prompt with unreadable text. Use the attachment button to include file
+  contents. See [File and folder references](docs/chat-context.md#file-and-folder-references).
+
 ## [0.48.2] - 2026-12-12
 
 ### Fixed
