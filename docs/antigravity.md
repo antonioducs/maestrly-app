@@ -121,7 +121,8 @@ existing limits.
 | `webfetch`, history, notes, memory, plans, skills, conversation reads, logs, artifact results and large schemas | Follow the returned `continue_output` cursor to finish the requested result. |
 
 File and search pages stop at whole rows, up to the requested `limit`. Offsets
-assume the files stay unchanged. A single oversized row or an already assembled
+assume the files stay unchanged. `grep` marks matching lines clipped at 2,000
+characters. Use `read` for the full line. A single oversized row or an already assembled
 result can span several parts. Each part prefers a line boundary and marks a
 split line explicitly. Follow the `continue_output` hint before any native
 next-page cursor. The last part has no further host hint. The host keeps these
@@ -129,6 +130,7 @@ snapshots in memory for the active turn only (up to 32 results and 32 MiB
 total, oldest evicted first). This avoids repeating a network request or
 changing the contents of a history window between parts. An expired cursor
 requires requesting the original page again.
+A single `read` row over 32 MiB returns a page-store size error.
 
 Commands (`bash`) and external MCP calls keep the CLI's head and tail preview
 and file link. Repeating a command can have side effects, and a third-party

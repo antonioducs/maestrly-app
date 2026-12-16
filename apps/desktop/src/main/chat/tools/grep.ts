@@ -24,6 +24,16 @@ interface Match {
   text: string
 }
 
+const MAX_MATCH_LENGTH = 2000
+
+function addPagedMatch(page: LinePage, file: string, line: number, text: string): boolean {
+  const location = `${file}:${line}: `
+  if (text.length <= MAX_MATCH_LENGTH) return page.add(location + text)
+  // Keep the match locator and next offset accessible without paging through a minified line.
+  const end = /[\uD800-\uDBFF]/.test(text[MAX_MATCH_LENGTH - 1]) ? MAX_MATCH_LENGTH - 1 : MAX_MATCH_LENGTH
+  return page.add(location + text.slice(0, end) + '… (line truncated)', Buffer.byteLength(text))
+}
+
 /** Simple glob → regex (supports *, ?, {a,b}). */
 export function globToRegExp(glob: string): RegExp {
   let re = ''
@@ -110,9 +120,9 @@ async function runRipgrep(args: z.infer<typeof params>, ctx: ToolContext, root: 
         const rel = path.relative(ctx.cwd, file)
         const row = text.replace(/\r?\n$/, '')
         if (page) {
-          if (page.add(`${rel}:${line}: ${row}`)) return
+          if (addPagedMatch(page, rel, line, row)) return
         } else {
-          out.push({ file: rel, line, text: row.slice(0, 2000) })
+          out.push({ file: rel, line, text: row.slice(0, MAX_MATCH_LENGTH) })
         }
         if ((page || out.length >= limit) && !killed) {
           killed = true
@@ -179,10 +189,14 @@ async function runNode(args: z.infer<typeof params>, ctx: ToolContext, root: str
         re.lastIndex = 0
         if (re.test(line)) {
           if (page) {
-            if (!page.add(`${path.relative(ctx.cwd, file)}:${n}: ${line}`)) return page.text()
+            if (!addPagedMatch(page, path.relative(ctx.cwd, file), n, line)) return page.text()
             continue
           }
-          out.push({ file: path.relative(ctx.cwd, file), line: n, text: line.length > 2000 ? line.slice(0, 2000) + '…' : line })
+          out.push({
+            file: path.relative(ctx.cwd, file),
+            line: n,
+            text: line.length > MAX_MATCH_LENGTH ? line.slice(0, MAX_MATCH_LENGTH) + '…' : line,
+          })
           if (out.length >= limit) break
         }
       }

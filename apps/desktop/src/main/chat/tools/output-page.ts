@@ -25,15 +25,17 @@ export class LinePage {
   }
 
   /** False stops the producer. A single huge row is paged by the host, never silently clipped. */
-  add(row: string): boolean {
+  add(row: string, originalBytes = 0): boolean {
     if (++this.seen < this.page.offset) return true
+    // The two JSON quotes cover the escaped newline between rows.
     const size = row.length > this.remaining ? Infinity : encodedTextBytes(row)
     if (this.rows.length >= this.limit || (this.rows.length && size > this.remaining)) {
       this.more = true
       return false
     }
     this.rows.push(row)
-    this.remaining -= size // The two JSON quotes cover the escaped newline between rows.
+    // A clipped preview of a page-sized row still ends the page. Look ahead to find the next real offset.
+    this.remaining = originalBytes > this.page.maxBytes ? 0 : this.remaining - size
     return true
   }
 

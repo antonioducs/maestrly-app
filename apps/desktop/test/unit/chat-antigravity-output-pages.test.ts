@@ -145,6 +145,17 @@ describe('Antigravity MCP result pages', () => {
     expect(matches).toEqual([...lines, ...lines])
   })
 
+  it.each(['match', '(?=match)'])('clips a huge grep match before paging with %s', async (pattern) => {
+    const prefix = 'match'.padEnd(1999, 'x')
+    writeFileSync(path.join(root, 'work', 'a.txt'), prefix + '🌎' + 'x'.repeat(200_000))
+    writeFileSync(path.join(root, 'work', 'b.txt'), 'normal match')
+    await start()
+    const first = await call('grep', { pattern })
+    expect(first).not.toContain('continue_output')
+    expect(first).toBe(`a.txt:1: ${prefix}… (line truncated)\n\n[Continue at offset=2]`)
+    expect(await call('grep', { pattern, offset: 2 })).toBe('b.txt:1: normal match')
+  })
+
   it('continues a single oversized line intact, then resumes at the next line', async () => {
     const line = 'x' + '🌎'.repeat(12_000)
     writeFileSync(path.join(root, 'work', 'a'), line + '\ntail')
