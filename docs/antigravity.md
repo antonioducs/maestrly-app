@@ -98,10 +98,12 @@ web search sessions have their own restricted profiles.
 Switching between Ask, Plan, Agent, Design and Maestro keeps the conversation's
 ACP session and its native history. Changing permissions between ask, auto and
 full also keeps the session. The model sees a stable catalog across these
-switches. Each message names the tools enabled for that turn and supersedes the
-previous mode instructions. Ask and Plan still refuse file changes and commands,
-even with full permissions. Plan can submit a plan for review. Ask can hand off
-work to other conversations under the usual authorization checks.
+switches. Maestrly sends the full mode guidance and enabled tool list when a
+session starts or resumes and whenever the guidance, permissions or enabled
+tools change. Other messages carry a short mode reminder. Ask and Plan still
+refuse file changes and commands, even with full permissions. Plan can submit a
+plan for review. Ask can hand off work to other conversations under the usual
+authorization checks.
 
 Vision-capable Antigravity turns and subagents receive tool images (such as
 `browser_screenshot`, `computer_screenshot`, `preview_interface`, and external
@@ -199,11 +201,12 @@ through it. The project directory is passed to the model in its instructions and
 used by Maestrly's tools. Because the server ignores project rule files,
 Maestrly attaches the project's instructions (`AGENTS.md` or `CLAUDE.md`),
 the initial memory section and the host tool catalog through
-`_meta.antigravity.systemPrompt.append`. Each turn carries its date, git state,
-mode, tool access and any Ultra or Maestro guidance. Skill and subagent catalogs
-and generated-interface instructions travel with the first message, on resume
-and when they change. Changes to the memory section, app tool switches or
-generated interfaces take effect without replaying the conversation.
+`_meta.antigravity.systemPrompt.append`. Each turn carries its date, git state
+and mode. Changes to Ultra or Maestro guidance refresh the full instructions
+for that turn. Skill and subagent catalogs and generated-interface instructions
+travel with the first message, on resume and when they change. Changes to
+the memory section, app tool switches or generated interfaces take effect
+without replaying the conversation.
 
 After a process restart Maestrly resumes a matching session with a fresh
 endpoint. A missing session, a different account, a changed history boundary,

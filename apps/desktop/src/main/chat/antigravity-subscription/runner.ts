@@ -350,6 +350,7 @@ export async function runAntigravitySubscriptionChat(
   args: RunAntigravitySubscriptionChatArgs
 ): Promise<RunAntigravitySubscriptionChatResult> {
   const dropImages = args.dropImages === true
+  const permMode = args.permMode ?? 'ask'
   const responseStartedAt = args.responseStartedAt ?? Date.now()
   const ephemeral = Boolean(args.ephemeralSession)
   const canPersistSession = args.canPersistSession ?? (() => true)
@@ -711,7 +712,7 @@ export async function runAntigravitySubscriptionChat(
           detectExplicitSubagentsForTurn(history, selectableAgentNames),
           selectableAgentNames
         ),
-        permMode: args.permMode ?? 'ask',
+        permMode,
         selection: args.selection,
         fastMode: false,
         reasoningEffort: args.reasoningEffort,
@@ -885,8 +886,12 @@ export async function runAntigravitySubscriptionChat(
       activeToolset.specs.map(({ name }) => name).filter((name) => helpers.has(name) || Object.hasOwn(tools, name))
     )
     const currentGuidance = `${turnReminder}\n\nEnabled tools this turn: ${[...enabled].sort().join(', ')}`
+    // The rendered guidance includes mode and tool names. Permission can change without changing either.
+    const unchanged = session.turnSections?.guidance === currentGuidance && session.turnSections.permMode === permMode
     const guidance = [
-      currentGuidance,
+      unchanged
+        ? `Maestrly mode: ${args.mode}. Use only the enabled tools listed earlier in this session.`
+        : currentGuidance,
       ...(['interfaces', 'skills', 'agents'] as const)
         .filter((key) => session.turnSections?.[key] !== turnSections[key])
         .map((key) => turnSections[key]),
@@ -1241,7 +1246,8 @@ export async function runAntigravitySubscriptionChat(
         memoryHash,
         lastMessageId: assistantId,
       })
-      session.turnSections = terminal.kind === 'finish' ? turnSections : undefined
+      session.turnSections =
+        terminal.kind === 'finish' ? { ...turnSections, guidance: currentGuidance, permMode } : undefined
       args.manager.setLiveSession(args.conversationId, session)
       rememberBoundSessionShape(args.conversationId, session.toolset, instructions)
       sessionKept = true

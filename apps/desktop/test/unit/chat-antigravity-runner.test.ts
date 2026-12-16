@@ -136,12 +136,14 @@ const systemPromptText = (entry: Record<string, unknown> | undefined) => {
   const params = entry?.params as { _meta?: { antigravity?: { systemPrompt?: { append?: string } } } } | undefined
   return params?._meta?.antigravity?.systemPrompt?.append ?? ''
 }
-/** A resumed session gets the reminder and the current environment before the message, never the catalog again. */
-const expectResumedPrompt = (prompt: string, message: string) => {
+/** Both live and resumed prompts keep the current environment without repeating the session catalog. */
+const expectContinuingPrompt = (prompt: string, message: string, full: boolean) => {
   expect(prompt).not.toContain('<maestrly_instructions>')
   expect(prompt).not.toContain('Your only tools are the MCP tools')
   expect(prompt).toMatch(/^<maestrly_turn_context>\nMaestrly mode: \w+\. [\s\S]+\nToday's date: \d{4}-\d{2}-\d{2}\./)
-  expect(prompt).toContain('supersedes previous mode')
+  expect(prompt.includes('supersedes previous mode')).toBe(full)
+  expect(prompt.includes('Enabled tools this turn:')).toBe(full)
+  if (!full) expect(prompt).toContain('Use only the enabled tools listed earlier in this session.')
   expect(prompt).not.toContain('The tools below are not declared')
   expect(prompt.endsWith(`</maestrly_turn_context>\n\n${message}`)).toBe(true)
 }
@@ -443,11 +445,54 @@ describe('Antigravity chat runner', () => {
       fake.requests('session/new').filter((entry) => (entry.params as { mcpServers: unknown[] }).mcpServers.length)
     ).toHaveLength(1)
     expect(fake.requests('session/resume')).toHaveLength(0)
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO two')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO two', false)
     expect(resolutions().map(({ outcome, reason }) => ({ outcome, reason }))).toEqual([
       { outcome: 'new', reason: 'no-binding' },
       { outcome: 'live', reason: undefined },
     ])
+  })
+
+  it('sends full guidance only once across three steady turns and refreshes it on mode and permission changes', async () => {
+    writeFileSync(path.join(cwd, 'sample.txt'), 'one\ntwo\n')
+    const message = 'TOOL read {"path":"sample.txt"}'
+    const options = { projectId: 'p1', mode: 'agent', permMode: 'full' } as const
+    for (let i = 0; i < 3; i++) {
+      const { events } = await turn(message, options)
+      expect(textOf(events)).toContain('two')
+    }
+    const prompts = fake.requests('session/prompt').map(promptText)
+    expect(prompts).toHaveLength(3)
+    expect(prompts[0]).toContain('supersedes previous mode')
+    expect(prompts[0]).toContain('Enabled tools this turn:')
+    for (const prompt of prompts.slice(1)) {
+      expectContinuingPrompt(prompt, message, false)
+      expect(prompt).toMatch(
+        /Maestrly mode: agent\. Use only the enabled tools listed earlier in this session\.\nToday's date:/
+      )
+    }
+    await turn(message, { ...options, maestrlyUltra: true })
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, true)
+    const ask = { ...options, mode: 'ask' as const }
+    await turn(message, ask)
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, true)
+    await turn(message, { ...ask, permMode: 'auto' })
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, true)
+    await turn(message, { ...ask, permMode: 'auto' })
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, false)
+    expect(sessionsWithTools()).toHaveLength(1)
+    expect(fake.requests('session/resume')).toHaveLength(0)
+  })
+
+  it('refreshes the enabled list when only preview availability changes in the live session', async () => {
+    await turn('ECHO before')
+    const before = promptText(fake.requests('session/prompt').at(-1))
+    expect(before).toMatch(/Enabled tools this turn: .*preview_interface/)
+    setAppFlag(GENERATED_INTERFACES_FLAG, false)
+    await turn('ECHO after')
+    const after = promptText(fake.requests('session/prompt').at(-1))
+    expectContinuingPrompt(after, 'ECHO after', true)
+    expect(after).not.toContain('preview_interface')
+    expect(resolutions().at(-1)?.outcome).toBe('live')
   })
 
   it.each(['ask', 'auto', 'full'] as const)(
@@ -668,7 +713,7 @@ describe('Antigravity chat runner', () => {
     expect(refreshed.endsWith('ECHO two')).toBe(true)
     await turn('ECHO three')
     expect(sessionsWithTools()).toHaveLength(1)
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO three')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO three', false)
   })
 
   it('starts a new seeded session when the tool set changes', async () => {
@@ -900,7 +945,7 @@ describe('Antigravity chat runner', () => {
     expect(textOf(events)).toBe('after')
     expect(sessionsWithTools()).toHaveLength(1)
     expect(fake.requests('session/delete')).toHaveLength(0)
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after', true)
     expect(manager.liveSessionCount()).toBe(1)
   })
 
@@ -968,7 +1013,7 @@ describe('Antigravity chat runner', () => {
     expect(resumedUrl).not.toBe(firstUrl)
     const log = fake.log().map((entry) => entry.method)
     expect(log.lastIndexOf('session/set_config_option')).toBeGreaterThan(log.lastIndexOf('session/resume'))
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after', true)
   })
 
   it('selects the ACP model variant for the requested effort', async () => {
