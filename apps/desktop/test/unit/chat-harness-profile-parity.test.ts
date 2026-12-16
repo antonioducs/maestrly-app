@@ -185,12 +185,24 @@ describe('harness parity: behavioral profiles', () => {
     expect(harnessCompactionSystem('LEGACY', none)).toBe(expected.nullCompaction)
     for (const mode of MODES) expect(harnessUltraGuidance(opus, mode)).toBe(expected.opusUltra[mode])
     expect(harnessUltraGuidance(fable, 'agent')).toBeNull()
-    for (const [modelId, style] of Object.entries(expected.current)) {
-      const harness = harnessFor(modelId, 'cursor-subscription')
-      expect(harness.profileId).toBe(modelId)
-      expect(harness.prompts.styleAndWork).toBe(style)
-      for (const mode of MODES) expect(harnessUltraGuidance(harness, mode)).toBeNull()
-    }
+  })
+
+  // UTF-8 byte limits include the final newline stripped by the registry. Use the original
+  // predecessor sizes so later edits to those profiles cannot silently increase the budgets.
+  it.each([
+    ['claude-opus-5-5', 1615],
+    ['claude-sonnet-5-5', 1998],
+    ['claude-fable-5-2', 891],
+    ['gpt-6.3-astra', 1567],
+    ['gemini-4-carbon', 1998],
+  ] as const)('keeps a complete style and work section within budget for %s', (modelId, limit) => {
+    const harness = harnessFor(modelId, 'cursor-subscription')
+    const style = harness.prompts.styleAndWork
+    expect(harness.profileId).toBe(modelId)
+    expect(style).toBe(fixture('behavior-prompt').current[modelId])
+    expect(style).toMatch(/^# Style\n[\s\S]+\n\n# Working on the project\n.+/)
+    expect(Buffer.byteLength(`${style}\n`)).toBeLessThanOrEqual(limit)
+    for (const mode of MODES) expect(harnessUltraGuidance(harness, mode)).toBeNull()
   })
 
   it('keeps the Opus environment on the last user message', () => {

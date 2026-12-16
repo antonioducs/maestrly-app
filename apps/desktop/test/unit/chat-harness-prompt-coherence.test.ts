@@ -55,8 +55,12 @@ const profiles = harnessRegistry().list().map(({ folderId, definition }) => {
 })
 
 describe.each(profiles)('host prompts and exposed tools for $folderId', ({ folderId, harness }) => {
-  it.each(cases)('base $scope $mode with app tools $appToolsEnabled', (input) => {
+  it('preserves clickable code references in the resolved style and work instructions', () => {
     expect(harness.profileId).toBe(folderId)
+    expect(harness.prompts.styleAndWork).toContain('file_path:line_number')
+  })
+
+  it.each(cases)('base $scope $mode with app tools $appToolsEnabled', (input) => {
     const base = buildMaestrlyBasePrompt({ ...input, harness, cwd: '/repo', hasNotesTab: true })
     // The legacy Responses layouts keep their profile text in base instead of styleAndWork.
     const prompt = [base, harness.prompts.base].filter(Boolean).join('\n\n')

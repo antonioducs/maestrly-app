@@ -66,8 +66,11 @@ on `default`. A manifest can change the Responses protocol even if its effort li
 Claude keeps the SDK's display choice. Progress updates do not require summarized reasoning.
 The catalog can still offer [xhigh and max](https://platform.claude.com/docs/en/build-with-claude/effort).
 Codex can still offer [persistent reasoning](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
-Codex standalone chats use the style text. Project turns keep the existing Codex developer
-instructions because setting a developer prefix would also switch the host instruction layout.
+`styleAndWork` replaces the entire default style and work section. Keep the shared working
+instructions and the clickable `file_path:line_number` format in each replacement.
+Codex standalone chats use this section. **`styleAndWork` does not reach Codex project threads.**
+They keep their native operating prompt and the existing Maestrly developer instructions.
+Setting a developer prefix would also switch the host instruction layout.
 
 Gemini 4 Neon and Hydrogen keep `default` and their [runtime thinking levels](https://aistudio.google.com/docs/thinking),
 including `xhigh`. Other GPT-6.x Sol, Terra and Luna ids also keep `default`. A shared effort tier
@@ -186,6 +189,8 @@ CRLF/LF and a trailing newline do not. Volatile data (date, environment, user te
 Switching from `default` to one of the behavioral profiles above changes the snapshot. A persisted
 native session with the previous snapshot restarts once on its next use. The conversation history
 stays in Maestrly. Later turns can resume under the new snapshot.
+The code reference updates for Opus 5 and Fable 5.1 and the progress wording updates for
+Gemini 3.8 Flash and 4 Argon also restart sessions with older snapshots once.
 
 Rows written before snapshots existed have a `NULL` snapshot and keep their previous transport
 checks. Any non-NULL snapshot that is corrupt or different blocks resume, and a frozen execution
