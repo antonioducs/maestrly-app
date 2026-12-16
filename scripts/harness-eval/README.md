@@ -69,18 +69,19 @@ send codes or authorization URLs to the agent or save terminal transcripts.
 | `node login.mjs cli antigravity`                 | `antigravity login --no-browser` prints a URL. Authorize Google in your own browser and paste the authorization code in the terminal.                                                                                                        |
 | `DISPLAY=:0 node login.mjs maestrly codex`       | Open the printed link in your own browser and sign in to ChatGPT. The browser ends on a `http://localhost:1455/…` page that fails to load: copy that whole address and paste it in the terminal.                                             |
 | `DISPLAY=:0 node login.mjs maestrly claude`      | Same as Codex with the Claude link (`http://localhost:<port>/callback…`). If Claude shows a code instead, paste the code.                                                                                                                     |
-| `DISPLAY=:0 node login.mjs maestrly antigravity` | Runs the official `antigravity login --no-browser` of the runtime the app installed, inside the isolated Google AI account. Open the link, authorize Google and paste the code.                                                               |
+| `DISPLAY=:0 node login.mjs maestrly antigravity` | Open the printed Google link, authorize, and paste the code Google shows (or the whole `antigravity.google/oauth-callback` address).                                                                                                          |
 | `node sync-runtime.mjs`                          | After the three desktop logins: copies the Codex and Antigravity runtimes the app installed into the CLI arm and links the Codex one where the unpackaged desktop runs it, so all arms run the versions a packaged app would. `run.mjs --live` refuses to start while they differ. |
 
 The desktop helper drives the isolated window on any X display (it may be
 invisible, such as a headless Xvfb): it clicks the default account card, captures
 the browser launch instead of opening a browser on the VM, prints the sign-in
 link, and replays the pasted loopback address on the VM, where the runtime
-waits for it. Pasted input is hidden. Success is printed only after the app
-confirms the account with a refreshed status. Antigravity 1.5.32 opens a local
-onboarding page instead of Google's sign-in, which the account card does not
-handle, hence its direct runtime login. Use dedicated eval accounts without
-extra MCP servers, extensions, cloud integrations or fallback models.
+waits for it, or submits the pasted code through the app. Pasted input is
+hidden. Success is printed only after the app confirms the account with a
+refreshed status. Append `--scratch` to a desktop login to sign in a fresh,
+throwaway profile under `scratch/` instead of the evaluation account, to check
+the product's sign-in itself; delete it afterwards. Use dedicated eval accounts
+without extra MCP servers, extensions, cloud integrations or fallback models.
 
 These flags were checked with CLI help and the desktop cards were inspected
 offline. Account entitlements and live redirects still need owner verification.

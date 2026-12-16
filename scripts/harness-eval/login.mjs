@@ -1,23 +1,37 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { base, directory, executables, environment, installedRuntime, maestrlyUserData } from './environment.mjs'
+import { base, directory, executables, environment } from './environment.mjs'
 import { launch } from './desktop.mjs'
 
 process.umask(0o077)
-const [arm, provider] = process.argv.slice(2)
+const [arm, provider, flag] = process.argv.slice(2)
 const logins = {
   codex: ['login', '--device-auth'],
   claude: ['auth', 'login', '--claudeai'],
   antigravity: ['login', '--no-browser'],
 }
-if (process.env.CI || !process.stdin.isTTY || !['cli', 'maestrly'].includes(arm) || !Object.hasOwn(logins, provider)) {
-  throw Error('Use an interactive terminal outside CI: node login.mjs maestrly|cli codex|claude|antigravity')
+if (
+  process.env.CI ||
+  !process.stdin.isTTY ||
+  !['cli', 'maestrly'].includes(arm) ||
+  !Object.hasOwn(logins, provider) ||
+  (flag && (flag !== '--scratch' || arm !== 'maestrly'))
+) {
+  throw Error(
+    'Use an interactive terminal outside CI: node login.mjs maestrly|cli codex|claude|antigravity [--scratch]'
+  )
 }
-const home = join(base, arm === 'cli' ? provider : arm)
+// --scratch signs in a fresh, throwaway desktop profile: it checks the product's sign-in without touching the
+// evaluation account. Delete the printed directory afterwards.
+const home =
+  flag === '--scratch'
+    ? mkdtempSync(join(directory(join(base, 'scratch')), 'login-'))
+    : join(base, arm === 'cli' ? provider : arm)
+if (flag) console.log('Scratch profile: ' + home)
 const env = environment(home, join(home, 'tmp'))
 for (const key of ['DISPLAY', 'XAUTHORITY']) if (process.env[key]) env[key] = process.env[key]
 const kind = provider + '-subscription'
@@ -59,8 +73,8 @@ async function clickSignIn(page) {
   return card
 }
 
-// Codex and Claude: start the sign-in from the account card, print the captured links, and replay what the owner
-// pastes. The VM has no browser the owner can see, so nothing is opened here.
+// Start the sign-in from the account card, print the captured links, and replay what the owner pastes. The VM has no
+// browser the owner can see, so nothing is opened here.
 async function cardSignIn(opened) {
   const { app, page, call } = await launch(env, true)
   // Electron runs /usr/bin/xdg-open by absolute path, so its own launches are captured in the main process. The
@@ -76,10 +90,13 @@ async function cardSignIn(opened) {
     await clickSignIn(page)
     console.log(
       '\nOpen the sign-in link below in YOUR OWN browser and sign in.\n' +
-        'When the browser ends on an address starting with http://localhost or http://127.0.0.1 (the page will\n' +
-        'fail to load, which is expected), copy that whole address and paste it here, then press Enter.\n' +
-        (provider === 'claude' ? 'If Claude shows a code instead, paste the code.\n' : '') +
-        'Input is hidden.\n'
+        (provider === 'antigravity'
+          ? 'Google then shows a code (or lands on antigravity.google/oauth-callback): paste the code or that whole\n' +
+            'address here, then press Enter.\n'
+          : 'When the browser ends on an address starting with http://localhost or http://127.0.0.1 (the page will\n' +
+            'fail to load, which is expected), copy that whole address and paste it here, then press Enter.\n' +
+            (provider === 'claude' ? 'If Claude shows a code instead, paste the code.\n' : '')) +
+        'Input is hidden. A first sign-in may download the runtime before the link appears.\n'
     )
     const stopInput = hiddenLines(async (line) => {
       if (!line) return
@@ -88,8 +105,10 @@ async function cardSignIn(opened) {
         if (url) {
           const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
           console.log('Callback delivered (HTTP ' + response.status + '). Finishing sign-in…')
-        } else if (provider === 'claude') {
-          const result = await call('chatClaudeSubscriptionSubmitCode', line)
+        } else if (provider === 'claude' || provider === 'antigravity') {
+          const submit =
+            provider === 'claude' ? 'chatClaudeSubscriptionSubmitCode' : 'chatAntigravitySubscriptionSubmitCode'
+          const result = await call(submit, line)
           console.log(result.ok ? 'Code sent. Finishing sign-in…' : 'Code rejected (' + result.error + '). Try again.')
         } else {
           console.log('Paste the full http://localhost… or http://127.0.0.1… address from the browser.')
@@ -119,7 +138,7 @@ async function cardSignIn(opened) {
     for (;;) {
       const status = await call('chatSubscriptionStatus', kind, false)
       if (signedIn(status) && signedIn(await call('chatSubscriptionStatus', kind, true))) return
-      showLinks(status.authUrl ?? '')
+      showLinks(status.manualUrl ?? status.authUrl ?? '')
       const error = status.state === 'error' ? (status.error ?? 'unknown') : ''
       if (error && error !== lastError) console.log('Sign-in error: ' + error + ' (retry: rerun this command)')
       lastError = error
@@ -130,58 +149,6 @@ async function cardSignIn(opened) {
     stop()
     await close(app)
   }
-}
-
-// Antigravity 1.5.32 opens a local onboarding page instead of Google's sign-in, which the account card ignores and
-// which cannot be reached from another machine. The account is the runtime's own HOME with a file token, so the
-// official link-and-code login of the very runtime Maestrly installed signs it in.
-async function antigravitySignIn() {
-  const current = () => {
-    try {
-      return installedRuntime('antigravity-acp-runtime')
-    } catch {
-      return null
-    }
-  }
-  let runtime = current()
-  if (!runtime) {
-    console.log('Installing the Google AI runtime in the isolated instance…')
-    const { app, page } = await launch(env, true)
-    try {
-      const card = await clickSignIn(page)
-      const deadline = Date.now() + 600000
-      while (!(runtime = current())) {
-        if (Date.now() > deadline) throw Error('The Google AI runtime did not install')
-        await sleep(2000)
-      }
-      await card
-        .getByRole('button', { name: 'Cancel' })
-        .click({ timeout: 5000 })
-        .catch(() => {})
-    } finally {
-      await close(app)
-    }
-  }
-  const account = join(maestrlyUserData, 'antigravity', 'accounts', 'default')
-  console.log('Google AI runtime ' + runtime.version + '. Follow its prompts: open the link, then paste the code.\n')
-  // Same process environment as buildAntigravityProcessEnv in the desktop app.
-  const child = spawnSync(join(runtime.dir, 'antigravity'), logins.antigravity, {
-    cwd: directory(join(account, 'work')),
-    env: {
-      PATH: env.PATH,
-      LANG: env.LANG,
-      TERM: env.TERM,
-      TMPDIR: env.TMPDIR,
-      HOME: account,
-      USERPROFILE: account,
-      GEMINI_HOME: join(account, '.gemini'),
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
-      AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-    },
-    stdio: 'inherit',
-  })
-  if (child.error) throw child.error
-  if (child.status !== 0) throw Error('Antigravity login exited with ' + child.status)
 }
 
 if (arm === 'cli') {
@@ -200,8 +167,7 @@ if (arm === 'cli') {
   writeFileSync(join(shim, 'xdg-open'), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$EVAL_OPENED"\n')
   chmodSync(join(shim, 'xdg-open'), 0o700)
   Object.assign(env, { PATH: shim + ':' + env.PATH, BROWSER: join(shim, 'xdg-open'), EVAL_OPENED: opened })
-  if (provider === 'antigravity') await antigravitySignIn()
-  else await cardSignIn(opened)
+  await cardSignIn(opened)
   const { app, call } = await launch(env, true)
   try {
     const confirmed = await call('chatSubscriptionStatus', kind, true)
