@@ -8,6 +8,8 @@ export interface BrowserProgress {
 
 export const browserProgress = new AsyncLocalStorage<BrowserProgress>()
 
-export function browserProgressHash(url: string, x: number, y: number): string {
-  return createHash('sha256').update(JSON.stringify([url, x, y])).digest('hex')
+export function browserProgressHash(url: string, state: readonly number[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify([url, state]))
+    .digest('hex')
 }

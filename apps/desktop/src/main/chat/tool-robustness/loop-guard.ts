@@ -26,6 +26,8 @@ export interface ToolLoopGuardConfig {
   maxBlocks: number
   /** Polling tools are expected to repeat; they only stop after this many identical results. */
   pollerStopAt: number
+  /** Interactive UI/browser/desktop actions repeat legitimately (scrolling, paging, clicking); stop only at this high safety cap without progress. */
+  uiActionStopAt: number
 }
 
 export const DEFAULT_TOOL_LOOP_GUARD_CONFIG: Readonly<ToolLoopGuardConfig> = Object.freeze({
@@ -35,6 +37,7 @@ export const DEFAULT_TOOL_LOOP_GUARD_CONFIG: Readonly<ToolLoopGuardConfig> = Obj
   failureBlockAt: 3,
   maxBlocks: 3,
   pollerStopAt: 30,
+  uiActionStopAt: 30,
 })
 
 /** Tools whose purpose is waiting for something to change; an unchanged result is their normal answer. */
@@ -53,6 +56,36 @@ export const POLLING_TOOL_NAMES: ReadonlySet<string> = new Set([
   'runner_logs',
   'debug_status',
 ])
+
+/**
+ * Interactive browser and desktop actions whose return value does not encode the resulting UI state
+ * (scrolling an inner container, pressing PageDown, clicking Next, running page JS, etc.). Repeated
+ * identical failures still warn and block quickly; repeated successes skip the tight refusal and only
+ * stop at `uiActionStopAt` when no progress is observed.
+ */
+export const INTERACTIVE_UI_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'browser_evaluate',
+  'browser_scroll',
+  'browser_press_key',
+  'browser_click',
+  'browser_double_click',
+  'browser_right_click',
+  'browser_drag',
+  'browser_mouse_move',
+  'browser_type',
+  'browser_back',
+  'browser_forward',
+  'browser_reload',
+  'computer_scroll',
+  'computer_key',
+  'computer_click',
+  'computer_move',
+  'computer_drag',
+  'computer_type',
+])
+
+/** Browser actions whose constant return text is paired with a private page/scroll progress fingerprint. */
+const BROWSER_PROGRESS_TOOL_NAMES: ReadonlySet<string> = new Set(['browser_evaluate', 'browser_press_key'])
 
 export interface ToolLoopStop {
   toolName: string
@@ -158,7 +191,7 @@ export class ToolLoopGuard {
     }
     if (!state) return { run: true }
     const failing = state.failures >= this.config.failureBlockAt - 1
-    const repeating = state.repeats >= this.config.repeatBlockAt - 1
+    const repeating = !INTERACTIVE_UI_TOOL_NAMES.has(name) && state.repeats >= this.config.repeatBlockAt - 1
     if (!failing && !repeating) return { run: true }
     this.blocked.add(signature)
     this.blocks++
@@ -216,6 +249,12 @@ export class ToolLoopGuard {
         `[Maestrly: \`${name}\` failed the same way ${state.failures} times with these exact arguments. Do not ` +
         'retry it unchanged: read the error and change your approach.]'
       )
+    }
+    if (INTERACTIVE_UI_TOOL_NAMES.has(name)) {
+      if (!outcome.isError && state.repeats >= this.config.uiActionStopAt) {
+        this.stop(name, 'repeated-calls', state.repeats)
+      }
+      return null
     }
     if (!outcome.isError && state.repeats >= this.config.repeatWarnAt) {
       this.onEvent?.({ action: 'warn', toolName: name, reason: 'repeated-calls', count: state.repeats })
@@ -287,7 +326,7 @@ export function guardToolExecute(name: string, execute: Execute, guard: ToolLoop
     const decision = guard.check(name, input)
     if (!decision.run) throw new ToolLoopGuardRefusal(decision.message)
     const innerOptions = options && typeof options === 'object' ? { ...options, [COUNTED_BY_GUARD]: true } : options
-    const progress: BrowserProgress | undefined = name === 'browser_evaluate' ? {} : undefined
+    const progress: BrowserProgress | undefined = BROWSER_PROGRESS_TOOL_NAMES.has(name) ? {} : undefined
     let output: unknown
     try {
       output = progress

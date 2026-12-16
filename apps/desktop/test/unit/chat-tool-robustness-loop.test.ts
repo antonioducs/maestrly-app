@@ -2,6 +2,7 @@ import { tool, type ToolSet } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
+  DEFAULT_TOOL_LOOP_GUARD_CONFIG,
   guardToolExecute,
   guardToolSet,
   MAX_INVALID_TOOL_STEPS,
@@ -55,7 +56,10 @@ function caller(tools: ToolSet) {
 describe('ToolLoopGuard', () => {
   it('isolates concurrent browser evaluations across runs and nested guards', async () => {
     const input = { expression: 'nextPage()' }
-    const parent = new ToolLoopGuard()
+    const tightConfig = { ...DEFAULT_TOOL_LOOP_GUARD_CONFIG, uiActionStopAt: 4 }
+    const parent = new ToolLoopGuard(tightConfig)
+    const movingGuard = new ToolLoopGuard(tightConfig)
+    const stationaryGuard = new ToolLoopGuard(tightConfig)
     const execute = async (_input: unknown, options: unknown) => {
       const progress = browserProgress.getStore()!
       progress.hash = (options as { observation: string }).observation
@@ -64,19 +68,61 @@ describe('ToolLoopGuard', () => {
       return 'undefined'
     }
     const parentRun = guardToolExecute('browser_evaluate', execute, parent, undefined)
-    const moving = guardToolExecute('browser_evaluate', parentRun, new ToolLoopGuard(), undefined)
-    const stationary = guardToolExecute('browser_evaluate', parentRun, new ToolLoopGuard(), undefined)
+    const moving = guardToolExecute('browser_evaluate', parentRun, movingGuard, undefined)
+    const stationary = guardToolExecute('browser_evaluate', parentRun, stationaryGuard, undefined)
     for (let i = 1; i <= 4; i++) {
       const [advanced, still] = await Promise.all([
         moving(input, { observation: String(i) }),
         stationary(input, { observation: 'same' }),
       ])
       expect(advanced).toBe('undefined')
-      if (i < 3) expect(still).toBe('undefined')
-      else expect(still).toContain('Maestrly:')
+      expect(still).toBe('undefined')
     }
+    expect(movingGuard.stopped).toBeNull()
+    expect(stationaryGuard.stopped).toMatchObject({ toolName: 'browser_evaluate', reason: 'repeated-calls' })
+    await expect(stationary(input, { observation: 'same' })).rejects.toThrow('stopped this turn')
+    expect(await moving(input, { observation: '5' })).toBe('undefined')
     expect(browserProgress.getStore()).toBeUndefined()
     expect(await parentRun(input, { observation: 'same' })).toBe('undefined')
+  })
+
+  it('lets interactive UI actions repeat past normal limits while keeping failure blocks strict', async () => {
+    const scrollRun = vi.fn(async () => 'Desktop scroll completed.')
+    const evalRun = vi.fn(async () => 'undefined')
+    const keyRun = vi.fn(async () => 'Pressed PageDown')
+    const guard = new ToolLoopGuard()
+    const computerScroll = guardToolExecute('computer_scroll', scrollRun, guard, undefined)
+    const browserEvaluate = guardToolExecute('browser_evaluate', evalRun, guard, undefined)
+    const browserPressKey = guardToolExecute('browser_press_key', keyRun, guard, undefined)
+
+    for (let i = 0; i < 12; i++) {
+      expect(await browserEvaluate({ expression: 'panel.scrollTop += 500' }, {})).toBe('undefined')
+    }
+    for (let i = 0; i < 12; i++) {
+      expect(await browserPressKey({ key: 'PageDown' }, {})).toBe('Pressed PageDown')
+    }
+    for (let i = 0; i < 29; i++) {
+      expect(await computerScroll({ x: 400, y: 400, deltaY: 5 }, {})).toBe('Desktop scroll completed.')
+    }
+    expect(guard.stopped).toBeNull()
+    // The 30th consecutive identical stationary call hits the runaway safety cap.
+    expect(await computerScroll({ x: 400, y: 400, deltaY: 5 }, {})).toBe('Desktop scroll completed.')
+    expect(guard.stopped).toMatchObject({ toolName: 'computer_scroll', reason: 'repeated-calls' })
+    await expect(computerScroll({ x: 400, y: 400, deltaY: 5 }, {})).rejects.toThrow('stopped this turn')
+
+    // Repeated failures on interactive UI tools still warn on 2nd, refuse on 3rd, and stop on 4th.
+    const failingScroll = guardToolExecute(
+      'browser_scroll',
+      vi.fn(async () => {
+        throw new Error('scroll target not found')
+      }),
+      new ToolLoopGuard(),
+      undefined
+    )
+    await expect(failingScroll({ container: '.missing', dy: 500 }, {})).rejects.toThrow('scroll target not found')
+    await expect(failingScroll({ container: '.missing', dy: 500 }, {})).rejects.toThrow('failed the same way 2 times')
+    await expect(failingScroll({ container: '.missing', dy: 500 }, {})).rejects.toThrow('already failed 2 times')
+    await expect(failingScroll({ container: '.missing', dy: 500 }, {})).rejects.toThrow('stopped this turn')
   })
 
   it('still blocks identical browser failures even with different observations', async () => {
