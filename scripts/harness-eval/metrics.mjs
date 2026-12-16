@@ -1,0 +1,110 @@
+const invalid =
+  /invalid (?:tool|argument|input|parameter)|unknown tool|tool (?:not found|does not exist)|schema validation|malformed (?:json|tool)/i
+export function sum(rows, key) {
+  return rows.length && rows.every((r) => Number.isFinite(r[key])) ? rows.reduce((n, r) => n + r[key], 0) : null
+}
+export function totals(turns) {
+  return Object.fromEntries(
+    ['input', 'output', 'cacheRead', 'toolCalls', 'invalidToolCalls'].map((k) => [k, sum(turns, k)])
+  )
+}
+export function desktopMetrics(messages, model, asked, harness, diag = []) {
+  const parts = messages.flatMap((m) => m.parts)
+  const tools = parts.filter((p) => p.type === 'tool')
+  const calls = diag.filter((d) => d.kind === 'model-call-usage')
+  const usage = calls.length
+    ? calls
+    : messages
+        .filter((m) => m.usage)
+        .map(({ usage: u }) => ({
+          input: u.input,
+          output: u.output,
+          cacheRead: u.cachedInput,
+        }))
+  const terminal = messages.at(-1)
+  const profile = diag.find((e) => e.kind === 'harness-behavior-profile' && !e.agent)
+  return {
+    model,
+    harness: profile?.profile ?? harness,
+    effectiveEffort: profile?.effort ?? null,
+    diagCalls: calls.length,
+    input: sum(usage, 'input'),
+    output: sum(usage, 'output'),
+    cacheRead: sum(usage, 'cacheRead'),
+    toolCalls: tools.length,
+    invalidToolCalls: tools.filter((t) => invalid.test(t.state.error)).length,
+    asked: asked || tools.some((t) => /question|request_user_input/.test(t.toolName) || t.state.status === 'denied'),
+    failed:
+      Boolean(profile && profile.resolvedModel !== model) ||
+      messages.some(
+        (m) => m.error || m.errorCode || m.finishReason === 'error' || (m.model && m.model.modelId !== model)
+      ),
+    final:
+      terminal?.parts
+        .filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join('')
+        .trim() ?? '',
+  }
+}
+
+export function cliMetrics(events, model) {
+  const result = {
+    model,
+    toolCalls: 0,
+    invalidToolCalls: 0,
+    asked: false,
+    failed: false,
+    final: '',
+    input: null,
+    output: null,
+    cacheRead: null,
+  }
+  let complete = false
+  let session
+  for (const e of events) {
+    session ??= e.thread_id ?? e.session_id ?? e.conversation_id
+    if (e.type === 'system' && e.subtype === 'init' && e.model && e.model !== model) result.failed = true
+    if (e.type === 'item.completed') {
+      const i = e.item
+      if (i.type === 'agent_message') result.final = i.text
+      else if (
+        [
+          'command_execution',
+          'file_change',
+          'mcp_tool_call',
+          'web_search',
+          'collab_tool_call',
+          'dynamic_tool_call',
+        ].includes(i.type)
+      )
+        result.toolCalls++
+      if (invalid.test(i.error?.message ?? i.error)) result.invalidToolCalls++
+    }
+    if (e.type === 'assistant' || e.type === 'user') {
+      for (const block of e.message?.content ?? []) {
+        if (block.type === 'tool_use') {
+          result.toolCalls++
+          if (block.name === 'AskUserQuestion') result.asked = true
+        }
+        if (block.is_error && invalid.test(JSON.stringify(block.content))) result.invalidToolCalls++
+        if (block.type === 'text' && e.type === 'assistant') result.final = block.text
+      }
+    }
+    if (e.type === 'turn.failed' || e.type === 'error' || e.is_error) result.failed = true
+    if (e.type === 'turn.completed' || e.type === 'result') {
+      complete = true
+      result.asked ||= Boolean(e.permission_denials?.length)
+      if (typeof e.result === 'string') result.final = e.result
+      const u = e.usage
+      if (u) {
+        result.cacheRead = u.cached_input_tokens ?? u.cache_read_input_tokens ?? null
+        result.input = u.input_tokens == null ? null : u.input_tokens - (u.cached_input_tokens ?? 0)
+        result.output = u.output_tokens ?? null
+      }
+    }
+  }
+  result.failed ||= !complete
+  result.final = result.final.trim()
+  return { result, session }
+}
