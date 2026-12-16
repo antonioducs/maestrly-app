@@ -1,13 +1,13 @@
 import { parseArgs } from 'node:util'
 import { join } from 'node:path'
-import { mkdtempSync, rmSync, appendFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, appendFileSync, readFileSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { tasks, init, suiteTasks } from './tasks.mjs'
 import { totals } from './metrics.mjs'
 import { gateway } from './network.mjs'
-import { environment, base, root, kit, directory } from './environment.mjs'
+import { environment, base, root, kit, directory, installedRuntimes } from './environment.mjs'
 
 process.umask(0o077)
 const { values: v } = parseArgs({
@@ -51,6 +51,26 @@ for (const provider of providers) {
   }
 }
 if (!jobs.length) throw Error('No matching evaluation jobs')
+// The isolated Maestrly installs the latest compatible runtimes; the CLI arm must run the same versions.
+function runtimeVersions() {
+  if (dry) return null
+  const installed = installedRuntimes()
+  const expected = { codex: installed.codex.version, antigravity: installed.antigravity.version }
+  let synced = null
+  try {
+    synced = JSON.parse(readFileSync(join(base, 'runtime', 'versions.json'), 'utf8'))
+  } catch {}
+  if (JSON.stringify(synced) !== JSON.stringify(expected))
+    throw Error(
+      'CLI runtime ' +
+        JSON.stringify(synced) +
+        ' differs from Maestrly ' +
+        JSON.stringify(expected) +
+        ': run node sync-runtime.mjs'
+    )
+  return expected
+}
+runtimeVersions()
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
 const output = join(directory(join(base, 'results')), (dry ? 'dry' : 'live') + '-' + Date.now() + '.jsonl')
 console.log(output)
@@ -67,6 +87,7 @@ for (const job of jobs) {
   const home = dry ? join(work, 'home') : join(base, job.arm === 'cli' ? job.providers[0] : 'maestrly')
   const socket = join(work, 'gateway')
   const start = Date.now()
+  const runtimes = runtimeVersions()
   const server = dry ? null : await gateway(socket)
   try {
     const fixture = init(repo, tasks[job.task])
@@ -137,6 +158,7 @@ for (const job of jobs) {
       arm: job.arm,
       model: job.providers.map((p) => models[p]).join(' -> '),
       effort: job.effort,
+      runtimes,
       passed,
       completed,
       violations,

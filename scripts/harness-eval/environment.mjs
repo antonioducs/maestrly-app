@@ -1,11 +1,26 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 
 export const kit = import.meta.dirname
 export const root = resolve(kit, '../..')
 export const base = join(homedir(), '.config', 'maestrly-harness-eval')
 export const restrict = join(kit, 'restrict.py')
+/** userData of the isolated instance (desktop.mjs checks the same path at launch). */
+export const maestrlyUserData = join(base, 'maestrly', '.config', 'maestrly-app-dev-harness-eval')
+
+/**
+ * The runtimes the isolated Maestrly installed. It takes the latest compatible release, not the registry pin, so the
+ * CLI arm must run these exact binaries (sync-runtime.mjs) for both arms to compare the same runtime.
+ */
+export function installedRuntimes() {
+  return { codex: installedRuntime('codex-runtime'), antigravity: installedRuntime('antigravity-acp-runtime') }
+}
+export function installedRuntime(id) {
+  const assets = join(maestrlyUserData, 'runtime-assets', id)
+  const dir = join(assets, 'versions', JSON.parse(readFileSync(join(assets, 'current.json'), 'utf8')).directory)
+  return { dir, version: JSON.parse(readFileSync(join(dir, '.runtime-asset.json'), 'utf8')).version }
+}
 export function executables(runtime) {
   return {
     codex: join(runtime, 'bin/codex'),

@@ -40,9 +40,10 @@ Run `./setup.sh` from this directory on a fresh machine before live use. It
 installs the Codex 0.177.3 npm vendor tree and the Antigravity 1.5.29 binary
 (checked against the desktop registry digest). Skip it if this runtime already
 exists. Claude uses the native binary installed by the repository's locked
-Claude Agent SDK dependency (2.1.330 in this checkout). The desktop manages
-its own subscription components. Use its Settings to check the installed
-versions and record any difference from the CLI versions with your results.
+Claude Agent SDK dependency (2.1.330 in this checkout). The desktop installs
+the latest compatible Codex and Antigravity releases rather than these pins, so
+run `node sync-runtime.mjs` after the desktop logins (below). Each live result
+row records the runtime versions in `runtimes`.
 
 The kit uses `~/.config/maestrly-harness-eval/` with separate homes for
 `maestrly`, `codex`, `claude` and `antigravity`, a read-only runtime during
@@ -66,15 +67,19 @@ send codes or authorization URLs to the agent or save terminal transcripts.
 | `node login.mjs cli codex`                       | `codex login --device-auth` prints a URL and device code. Use your own browser and authorize ChatGPT. The CLI uses `codex/.codex` as CODEX_HOME.                                                                                             |
 | `node login.mjs cli claude`                      | `claude auth login --claudeai` selects the Claude subscription. Use the browser link and paste a code in the terminal when offered. Keep a VM browser available for a localhost callback. CLAUDE_CONFIG_DIR is `claude/.claude`.             |
 | `node login.mjs cli antigravity`                 | `antigravity login --no-browser` prints a URL. Authorize Google in your own browser and paste the authorization code in the terminal.                                                                                                        |
-| `DISPLAY=:0 node login.mjs maestrly codex`       | In the isolated window use Settings → Accounts → ChatGPT, Install & connect or Sign in with ChatGPT. Use the VM browser for the local callback. The local card defaults to browser login even though the runtime also supports device codes. |
-| `DISPLAY=:0 node login.mjs maestrly claude`      | Use Settings → Accounts → Claude → Sign in with Claude. The manual link can be opened remotely. Paste the result in Authorization code and choose Continue, or use the VM browser.                                                           |
-| `DISPLAY=:0 node login.mjs maestrly antigravity` | Use Settings → Accounts → Google AI → Install & connect or Sign in with Google. Complete the local OAuth callback in the VM browser.                                                                                                         |
+| `DISPLAY=:0 node login.mjs maestrly codex`       | Open the printed link in your own browser and sign in to ChatGPT. The browser ends on a `http://localhost:1455/…` page that fails to load: copy that whole address and paste it in the terminal.                                             |
+| `DISPLAY=:0 node login.mjs maestrly claude`      | Same as Codex with the Claude link (`http://localhost:<port>/callback…`). If Claude shows a code instead, paste the code.                                                                                                                     |
+| `DISPLAY=:0 node login.mjs maestrly antigravity` | Runs the official `antigravity login --no-browser` of the runtime the app installed, inside the isolated Google AI account. Open the link, authorize Google and paste the code.                                                               |
+| `node sync-runtime.mjs`                          | After the three desktop logins: copies the Codex and Antigravity runtimes the app installed into the CLI arm, so both arms run the same versions. `run.mjs --live` refuses to start while they differ.                                        |
 
-The helper clicks through the default account card for you. Keep the VM display
-available for all three desktop logins. If the system browser does not launch,
-open the displayed link in a browser **on that VM** for loopback redirects.
-Finish any component installation or retry in that window. Close any remaining
-login browser windows before running. Use dedicated eval accounts without
+The desktop helper drives the isolated window on any X display (it may be
+invisible, such as a headless Xvfb): it clicks the default account card, captures
+the browser launch instead of opening a browser on the VM, prints the sign-in
+link, and replays the pasted loopback address on the VM, where the runtime
+waits for it. Pasted input is hidden. Success is printed only after the app
+confirms the account with a refreshed status. Antigravity 1.5.32 opens a local
+onboarding page instead of Google's sign-in, which the account card does not
+handle, hence its direct runtime login. Use dedicated eval accounts without
 extra MCP servers, extensions, cloud integrations or fallback models.
 
 These flags were checked with CLI help and the desktop cards were inspected
