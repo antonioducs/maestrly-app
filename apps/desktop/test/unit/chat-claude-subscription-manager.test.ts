@@ -944,8 +944,9 @@ describe('Claude subscription manager', () => {
   })
 
   describe('with a managed runtime selection', () => {
-    function probingQueryFactory() {
+    function probingQueryFactory(models = [{ value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus' }]) {
       const close = vi.fn()
+      const supportedModels = vi.fn(async () => models)
       const queryFactory = vi.fn((_params: { options?: { pathToClaudeCodeExecutable?: string } }) => ({
         initializationResult: async () => ({
           account: {
@@ -955,11 +956,73 @@ describe('Claude subscription manager', () => {
             subscriptionType: 'max',
           },
         }),
-        supportedModels: async () => [{ value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus' }],
+        supportedModels,
         close,
       }))
-      return { queryFactory, close }
+      return { queryFactory, close, supportedModels }
     }
+
+    it('uses only aliases reported by the retained executable for picker behavior', async () => {
+      vi.mocked(listCatalogProviderModelIds).mockResolvedValue(['claude-fable-5-2', 'claude-fable-6', 'claude-opus-6'])
+      const { queryFactory } = probingQueryFactory([
+        { value: 'fable', resolvedModel: 'claude-fable-5-1', displayName: 'Fable' },
+        { value: 'claude-fable-5-2', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
+        { value: 'default', resolvedModel: 'claude-opus-5', displayName: 'Default' },
+      ])
+      let executable = '/managed/2.1.296/claude'
+      const { manager } = fixture({
+        queryFactory: queryFactory as never,
+        retainExecutable: () => ({ path: executable, release: vi.fn() }),
+      })
+      const expectedOptions = (fable: string) => ({
+        pathToClaudeCodeExecutable: executable,
+        settings: {
+          modelPicker: {
+            options: [
+              { model: 'claude-fable-5-2', behavesAs: fable },
+              { model: 'claude-fable-6', behavesAs: fable },
+              { model: 'claude-opus-6', behavesAs: 'claude-opus-5-5' },
+            ],
+          },
+        },
+      })
+
+      await manager.listModels()
+      // The first probe has no runtime defaults yet.
+      expect(queryFactory.mock.calls[0][0].options).toMatchObject(expectedOptions('claude-fable-5-2'))
+      manager.createQuery({ prompt: '' }).close()
+      expect(queryFactory.mock.lastCall?.[0].options).toMatchObject(expectedOptions('claude-fable-5-1'))
+
+      // The status executable stays the same. The query lease selects a different binary.
+      executable = '/managed/2.1.330/claude'
+      manager.createQuery({ prompt: '' }).close()
+      expect(queryFactory.mock.lastCall?.[0].options).toMatchObject(expectedOptions('claude-fable-5-2'))
+    })
+
+    it('combines alias probes on a system CLI and drops them when the binary is replaced in place', async () => {
+      vi.mocked(listCatalogProviderModelIds).mockResolvedValue(['claude-opus-6', 'claude-sonnet-6'])
+      const { queryFactory, supportedModels } = probingQueryFactory([])
+      supportedModels
+        .mockResolvedValueOnce([{ value: 'sonnet', resolvedModel: 'claude-sonnet-5', displayName: 'Sonnet' }])
+        .mockResolvedValueOnce([{ value: 'opus', resolvedModel: 'claude-opus-5', displayName: 'Opus' }])
+      const { manager } = fixture({ queryFactory: queryFactory as never })
+      const picker = (opus: string, sonnet: string) => ({
+        settings: {
+          modelPicker: {
+            options: [
+              { model: 'claude-opus-6', behavesAs: opus },
+              { model: 'claude-sonnet-6', behavesAs: sonnet },
+            ],
+          },
+        },
+      })
+      await manager.listModels()
+      manager.createQuery({ prompt: '' }).close()
+      expect(queryFactory.mock.lastCall?.[0].options).toMatchObject(picker('claude-opus-5', 'claude-sonnet-5'))
+      manager.runtimeChanged()
+      manager.createQuery({ prompt: '' }).close()
+      expect(queryFactory.mock.lastCall?.[0].options).toMatchObject(picker('claude-opus-5-5', 'claude-sonnet-5-5'))
+    })
 
     it('runs each query on the executable it retained and releases it once when the query closes', () => {
       const { queryFactory } = probingQueryFactory()

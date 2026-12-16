@@ -1,8 +1,9 @@
-import type { Settings } from '@anthropic-ai/claude-agent-sdk'
+import type { ModelInfo, Settings } from '@anthropic-ai/claude-agent-sdk'
 import { getAppSetting, setAppSetting } from '../../store'
 import { listCatalogProviderModelIds } from '../model-meta'
 
 type AnthropicModelFamily = 'fable' | 'opus' | 'sonnet' | 'haiku'
+export type ClaudeModelDefaults = Partial<Record<AnthropicModelFamily, string>>
 
 const CACHE_KEY = 'chat.claude.modelCatalog'
 const CACHE_TTL_MS = 15 * 60 * 1000
@@ -206,7 +207,17 @@ export async function listClaudeRemoteCatalog(force = false): Promise<ClaudeRemo
   return refresh()
 }
 
-export function claudeModelPickerSnapshot(): NonNullable<Settings['modelPicker']> | null {
+/** Only a runtime alias proves the CLI knows that family's model. Concrete rows may come from our own picker. */
+export function recordClaudeModelDefaults(defaults: ClaudeModelDefaults, models: readonly ModelInfo[]): void {
+  for (const { value, resolvedModel } of models) {
+    const id = resolvedModel?.replace(/\[\d+m\]$/i, '')
+    if (!id || id.length > 128) continue
+    const family = familyFor(id)
+    if (family && value === family) defaults[family] = id
+  }
+}
+
+export function claudeModelPickerSnapshot(defaults?: ClaudeModelDefaults): NonNullable<Settings['modelPicker']> | null {
   seedFromDisk()
   if (!cache?.models.length) return null
   return {
@@ -215,7 +226,7 @@ export function claudeModelPickerSnapshot(): NonNullable<Settings['modelPicker']
       model: model.id,
       label: model.label,
       description: model.description,
-      behavesAs: model.behavesAs,
+      behavesAs: defaults?.[model.family] ?? model.behavesAs,
     })),
   }
 }

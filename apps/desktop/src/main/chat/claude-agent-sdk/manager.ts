@@ -32,10 +32,12 @@ import {
 import { claudeSubscriptionRuntimeEnvironment } from './runtime-env'
 import { allowedConversationProcessEnv, type ConversationProcessEnv } from '../conversation-env'
 import {
+  type ClaudeModelDefaults,
   claudeModelPickerSnapshot,
   claudeRemoteCatalogSnapshot,
   listClaudeRemoteCatalog,
   onClaudeRemoteCatalogChanged,
+  recordClaudeModelDefaults,
 } from './model-catalog'
 import { broadcast } from '../../window-ipc'
 import { CLAUDE_CODE_COMPATIBLE_VERSION, isCompatibleClaudeCodeVersion } from './version'
@@ -402,7 +404,8 @@ export class ClaudeSubscriptionManager {
   private modelDiscovery: { identityKey: string; promise: Promise<ModelInfo[]> } | null = null
   private cachedUsage: { identityKey: string; fetchedAt: number; value: SDKControlGetUsageResponse } | null = null
   private usageDiscovery: { identityKey: string; promise: Promise<SDKControlGetUsageResponse> } | null = null
-  private readonly activeQueries = new Map<Query, AbortController>()
+  private readonly pickerDefaultsByExecutable = new Map<string, ClaudeModelDefaults>()
+  private readonly activeQueries = new Map<Query, { controller: AbortController; defaults: ClaudeModelDefaults }>()
   private profileOperations: Promise<void> = Promise.resolve()
   private loginRequestController: AbortController | null = null
   private profileMutationRequests = 0
@@ -502,7 +505,7 @@ export class ClaudeSubscriptionManager {
   }
 
   abortAllQueries(): void {
-    for (const [activeQuery, controller] of this.activeQueries) {
+    for (const [activeQuery, { controller }] of this.activeQueries) {
       controller.abort(new Error('Claude account or profile changed.'))
       try {
         activeQuery.close()
@@ -636,6 +639,7 @@ export class ClaudeSubscriptionManager {
   private updateIdentity(nextFingerprint: string | null): void {
     if (this.fingerprint !== nextFingerprint) {
       if (this.fingerprint !== null) this.abortAllQueries()
+      this.pickerDefaultsByExecutable.clear()
       this.invalidateModelCache()
       this.invalidateUsageCache()
       this.fingerprint = nextFingerprint
@@ -1134,22 +1138,20 @@ export class ClaudeSubscriptionManager {
     // the conversation's temporary directory, arrive per query. Only those keys pass; they can never replace
     // credentials, the profile or runtime flags.
     Object.assign(environment, allowedConversationProcessEnv(runtimeOptions.shellEnvironment))
-    const modelPicker = claudeModelPickerSnapshot()
-    const incomingSettings = params.options?.settings
-    // All internal paths use inline settings. External paths stay intact because merging JSON would require
-    // owning the file; listModels still merges the catalog in that case.
-    const settings =
-      typeof incomingSettings === 'string'
-        ? incomingSettings
-        : modelPicker
-          ? { ...(incomingSettings ?? {}), modelPicker }
-          : incomingSettings
     const executable = this.dependencies.retainExecutable() ?? {
       path: this.dependencies.resolveExecutable(),
       release: () => {},
     }
+    // A bot can switch binaries while supportedModels() is pending. Keep the probe bound to its own lease.
+    const defaults = this.pickerDefaultsByExecutable.get(executable.path) ?? {}
+    this.pickerDefaultsByExecutable.set(executable.path, defaults)
     let created: Query
     try {
+      const modelPicker = claudeModelPickerSnapshot(defaults)
+      const incomingSettings = params.options?.settings
+      // External settings paths stay intact because merging JSON would require owning the file.
+      const settings =
+        typeof incomingSettings === 'string' || !modelPicker ? incomingSettings : { ...incomingSettings, modelPicker }
       created = this.dependencies.queryFactory({
         prompt: params.prompt,
         options: {
@@ -1183,7 +1185,7 @@ export class ClaudeSubscriptionManager {
       }
       originalClose()
     }
-    this.activeQueries.set(created, abortController)
+    this.activeQueries.set(created, { controller: abortController, defaults })
     return created
   }
 
@@ -1402,7 +1404,10 @@ export class ClaudeSubscriptionManager {
       const initialized = await session.initializationResult()
       signal?.throwIfAborted()
       this.assertSubscriptionRuntimeAccount(initialized.account, identity)
-      return await session.supportedModels()
+      const models = await session.supportedModels()
+      const active = this.activeQueries.get(session)
+      if (active) recordClaudeModelDefaults(active.defaults, models)
+      return models
     } finally {
       signal?.removeEventListener('abort', abort)
       session.close()
@@ -1471,6 +1476,7 @@ export class ClaudeSubscriptionManager {
    */
   runtimeChanged(): void {
     this.cachedStatus = null
+    this.pickerDefaultsByExecutable.clear()
     this.invalidateModelCache()
     this.invalidateUsageCache()
     this.observedContextWindows.clear()
