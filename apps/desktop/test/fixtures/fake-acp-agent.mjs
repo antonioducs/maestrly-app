@@ -320,9 +320,17 @@ async function runPrompt(session, prompt, turn) {
         totalTokens: 1100,
       }
     }
+    const silent = scenario === 'steer-empty' || scenario === 'steer-late-empty'
+    if (silent) chunk('Checking the video.')
     turn.steerable = true
     const called = await runMcpTool(session, name, args)
     turn.steerable = false
+    // Only acknowledge after the host has timed out and returned its fallback.
+    if (turn.pendingAck !== undefined) reply(turn.pendingAck, { stopReason: 'end_turn' })
+    if (silent) {
+      chunk('   ')
+      return { stopReason: 'end_turn' }
+    }
     if (called.errorText) {
       chunk(called.errorText)
       return { stopReason: 'end_turn' }
@@ -647,6 +655,10 @@ async function handle(message) {
         session.activeTurn.steerUsage = undefined
         session.activeTurn.steeredPrompts.push(params.prompt)
         session.activeTurn.id = id
+        if (scenario === 'steer-late-empty') {
+          session.activeTurn.pendingAck = prevId
+          return undefined
+        }
         return reply(prevId, { stopReason: 'end_turn', ...(steerUsage ? { usage: steerUsage } : {}) })
       }
       const turn = { id, steeredPrompts: [], steerUsage: undefined, steerable: false }

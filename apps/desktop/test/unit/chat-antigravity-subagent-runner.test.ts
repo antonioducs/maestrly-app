@@ -1,7 +1,11 @@
 import { tool, type ToolSet } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { subagentEnvironment } from '../../src/main/chat/tools/command-shell'
-import { mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
+import {
+  cacheEphemeralToolMedia,
+  clearEphemeralToolMedia,
+  mcpResultToChatToolOutput,
+} from '../../src/main/chat/tool-output'
 import { z } from 'zod'
 import { closeAntigravityHostMcpServer } from '../../src/main/chat/antigravity-subscription/host-mcp'
 import type { AntigravitySubscriptionManager } from '../../src/main/chat/antigravity-subscription/manager'
@@ -25,6 +29,17 @@ const tools: ToolSet = {
   task: tool({ description: 'Delegate.', inputSchema: z.object({}), execute: async () => 'never' }),
 }
 
+const videoTool = tool({
+  description: 'Return a video clip.',
+  inputSchema: z.object({}),
+  execute: async () => ({
+    text: 'Read video clip.mp4',
+    media: [
+      cacheEphemeralToolMedia(Buffer.from('AAAAGGZ0eXBpc29t', 'base64'), 'video', 'video/mp4', { name: 'clip.mp4' })!,
+    ],
+  }),
+})
+
 let fake: FakeAntigravity
 let manager: AntigravitySubscriptionManager
 
@@ -36,6 +51,7 @@ beforeEach(async () => {
   readExecute.mockClear()
 })
 afterEach(async () => {
+  clearEphemeralToolMedia()
   await fake.cleanup()
   await closeAntigravityHostMcpServer()
   closeDb()
@@ -214,6 +230,18 @@ describe('Antigravity subagent runner', () => {
     })
     expect(result.error).toMatch(/missing/)
     expect(fake.requests('session/prompt')).toHaveLength(0)
+  })
+
+  it('reports missing video replies even after an introductory message', async () => {
+    fake.env.FAKE_ACP_SCENARIO = 'steer-empty'
+    const base = args('TOOL video_clip {}')
+    const result = await runAntigravitySubagent({
+      ...base,
+      tools: { video_clip: videoTool },
+      definition: { ...base.definition, tools: ['video_clip'] },
+    })
+    expect(result.text.trim()).toBe('Checking the video.')
+    expect(result.error).toMatch(/media.*try again/i)
   })
 
   it('delivers small tool images inline and oversized screenshots via mid-turn steering to the child', async () => {
