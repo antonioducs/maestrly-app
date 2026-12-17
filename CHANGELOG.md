@@ -5,12 +5,56 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-17
+
+### Added
+
+- **Maestro return queue and batch result delivery**: adds `Queue` and
+  `History` views in the Maestro activity popover to pause or resume root
+  delivery queues, inspect pending and historical deliveries, cancel or retry
+  individual or selected items, dismiss pending deliveries for already-merged
+  tasks, and batch queued worker results into a single orchestrator wake-up
+  turn.
+- **Orchestrator review for Maestro worker plans**: lets Maestro tasks start
+  workers in Plan mode and route `review_plan` submissions to the orchestrator
+  (`maestro_plan_read`, `maestro_plan_decide`, `maestro_plan_revise`) before
+  moving approved workers to their target implementation mode (`Agent` or
+  `Design`), with plan-review badges and status views in the UI.
+- **Cross-mode session persistence, harness alignment, and manual Google AI
+  sign-in**: preserves native provider sessions and conversation history across
+  mode switches (`Ask`, `Plan`, `Agent`, `Design`, `Maestro`) and permission
+  changes while re-enforcing turn-scoped tool policies; adds new behavioral
+  harness profiles (`gpt-6.3-astra`, `claude-opus-5-5`, `claude-sonnet-5-5`,
+  `claude-fable-5-2`, `gemini-4-carbon`) and lazy optional app-tool schema
+  discovery (`get_tool_schemas` / `call_tool`); and adds manual Google OAuth
+  authorization code and callback URL sign-in for Antigravity CLI (`1.5.32+`
+  and local onboarding fallbacks). See
+  [Google AI subscription (Antigravity)](docs/antigravity.md),
+  [Cursor subscription](docs/cursor.md), and
+  [Harness profiles](docs/harness-profiles.md).
+
 ### Changed
 
 - **Chat file and folder references** now send only the path and any line
   range across all providers. This prevents binary files from filling the
   prompt with unreadable text. Use the attachment button to include file
   contents. See [File and folder references](docs/chat-context.md#file-and-folder-references).
+
+### Fixed
+
+- **Antigravity media handoff and missing-reply handling**: extends the
+  mid-turn media handoff wait window and reports an explicit error when an
+  Antigravity turn completes without a reply.
+- **Interactive UI and nested-scroll loop guard thresholds**: tracks
+  `browser_press_key` progress (tab URL, document scroll coordinates and
+  dimensions, and scrolled nested containers) alongside `browser_evaluate`, and
+  raises the stop threshold for successful interactive browser and desktop UI
+  actions to 30 identical no-progress repeats while keeping standard failure
+  limits.
+- **Dependency security maintenance**: overrides `semver` to `7.8.6` in the
+  workspace dependency tree and adds a time-bounded audit allowlist entry
+  (`GHSA-rfgr-cjwv-66j6`) for the unreachable `semver` dependency inside the
+  pinned Local ML runtime.
 
 ## [0.48.2] - 2026-12-12
 
