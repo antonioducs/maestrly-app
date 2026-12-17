@@ -357,8 +357,8 @@ export const ROUTINE_PROPOSE_TOOL_NAME = 'routine_propose' as const
 export const ROUTINE_RUN_REPORT_TOOL_NAME = 'routine_run_report' as const
 export const ROUTINE_TOOL_NAMES = [ROUTINE_PROPOSE_TOOL_NAME, ROUTINE_RUN_REPORT_TOOL_NAME] as const
 
-/** Built-in, parent-only tool for Maestro to track and update swarm task phases. */
-export const MAESTRO_SWARM_TOOL_NAMES = ['swarm_update'] as const
+/** Built-in, parent-only tools for Maestro to manage swarm task phases and worker plan decisions. */
+export const MAESTRO_SWARM_TOOL_NAMES = ['swarm_update', 'decide_worker_plan'] as const
 
 /** Every tool that starts, reads or messages other conversations (or manages routines/swarms); children never receive them. */
 export const PARENT_ONLY_CONVERSATION_TOOL_NAMES = [

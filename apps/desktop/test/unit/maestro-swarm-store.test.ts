@@ -7,6 +7,7 @@ import {
   findMaestroSwarmTaskByConversation,
   getMaestroSwarmTask,
   listMaestroSwarmTasks,
+  listMaestroSwarmTasksByPhase,
   upsertMaestroSwarmTask,
 } from '../../src/main/store/maestro-swarm'
 import type { MaestroSwarmTask } from '../../src/shared/maestro-swarm'
@@ -25,6 +26,7 @@ function makeTask(overrides: Partial<MaestroSwarmTask> = {}): MaestroSwarmTask {
     conversationId: null,
     branch: null,
     baseCommit: null,
+    implementMode: null,
     phase: 'queued',
     changesReason: null,
     reviewRound: 0,
@@ -98,6 +100,7 @@ describe('maestro swarm store', () => {
       conversationId: 'worker-1',
       branch: 'feat/api',
       baseCommit: 'base000',
+      implementMode: null,
       phase: 'changes',
       changesReason: 'review',
       reviewRound: 1,
@@ -145,5 +148,32 @@ describe('maestro swarm store', () => {
 
     deleteMaestroSwarmTasks(orchB)
     expect(listMaestroSwarmTasks(orchB)).toEqual([])
+  })
+
+  it('persists implementMode across restart and lists tasks by phase', () => {
+    upsertMaestroSwarmTask(
+      makeTask({
+        orchestratorConversationId: orchA,
+        key: 'design-task',
+        conversationId: 'worker-d',
+        implementMode: 'design',
+        phase: 'plan_review',
+      })
+    )
+    upsertMaestroSwarmTask(
+      makeTask({
+        orchestratorConversationId: orchB,
+        key: 'agent-task',
+        conversationId: 'worker-a',
+        implementMode: 'agent',
+        phase: 'implementing',
+      })
+    )
+
+    restartDb()
+    expect(getMaestroSwarmTask(orchA, 'design-task')?.implementMode).toBe('design')
+    expect(listMaestroSwarmTasksByPhase('plan_review').map((t) => [t.key, t.implementMode])).toEqual([
+      ['design-task', 'design'],
+    ])
   })
 })

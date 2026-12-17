@@ -30,7 +30,7 @@ import { responseDurationMs } from '../../../shared/response-duration'
 import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
 import type { AppToolGroup } from '../../../shared/app-tool-groups'
-import { stagePlan } from '../../plan-broker'
+import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
 import { describeEphemeralToolMedia } from '../media-interpreter'
@@ -725,12 +725,15 @@ export function maestrlyDeveloperInstructions(
   options: { conversationId?: string; maestro?: MaestroTurnSnapshotV1; generatedInterfaces?: boolean } = {}
 ): string {
   const conversationId = options.conversationId ?? ''
+  const maestroWorker = Boolean(conversationId && currentMaestroWorkerTurn(conversationId))
   const designPrompt = renderDesignModePrompt(mode)
   const common =
     'You are running inside Maestrly through the official Codex runtime. Keep your native Codex operating ' +
     'instructions and tool discipline. Maestrly renders GitHub-flavored Markdown and fenced `mermaid` diagrams. ' +
-    'Dynamic tools supplied by the host are real Maestrly app/MCP tools; use them when relevant. Use the native ' +
-    'request_user_input interaction when a decision from the user is genuinely required.' +
+    'Dynamic tools supplied by the host are real Maestrly app/MCP tools; use them when relevant.' +
+    (maestroWorker
+      ? ''
+      : ' Use the native request_user_input interaction when a decision from the user is genuinely required.') +
     hostGenUiSection(options.generatedInterfaces) +
     maestrlySkillCatalog(skills) +
     subagentCatalog(agents, conversationId, mode === 'plan' || mode === 'ask') +
@@ -740,16 +743,20 @@ export function maestrlyDeveloperInstructions(
   if (mode === 'plan') {
     return (
       common +
-      ' This turn is Plan mode: investigate read-only, produce a concrete implementation plan, submit the final ' +
-      'plan with the `review_plan` dynamic tool, and stop. Do not modify files or execute mutating commands.'
+      (maestroWorker
+        ? ' This turn is Plan mode for a Maestro worker: investigate read-only, produce a concrete implementation ' +
+          'plan, submit the final plan to the Maestro orchestrator with the `review_plan` dynamic tool, and stop. ' +
+          'Do not modify files or execute mutating commands.'
+        : ' This turn is Plan mode: investigate read-only, produce a concrete implementation plan, submit the final ' +
+          'plan with the `review_plan` dynamic tool, and stop. Do not modify files or execute mutating commands.')
     )
   }
   if (mode === 'ask') {
     return (
       common +
       ' This turn is Ask mode: investigate with the supplied read-only Maestrly readers when useful and answer ' +
-      'from the real project. Do not modify files, run commands, or call mutating app, MCP, or skill tools. You may use ' +
-      'request_user_input only when the answer truly requires a decision from the user. ' +
+      'from the real project. Do not modify files, run commands, or call mutating app, MCP, or skill tools.' +
+      (maestroWorker ? ' ' : ' You may use request_user_input only when the answer truly requires a decision from the user. ') +
       HOST_ASK_DISPATCH_GUIDANCE
     )
   }
@@ -767,9 +774,12 @@ export function maestrlyAstraHostInstructions(
   agents: readonly ChatAgent[],
   options: { conversationId: string; maestro?: MaestroTurnSnapshotV1; generatedInterfaces?: boolean }
 ): string {
+  const maestroWorker = Boolean(currentMaestroWorkerTurn(options.conversationId))
   const modeBoundary =
     mode === 'plan'
-      ? 'Plan mode is read-only: investigate, submit the final plan with review_plan, and stop.'
+      ? maestroWorker
+        ? 'Plan mode for a Maestro worker is read-only: investigate, submit the final plan to the Maestro orchestrator with review_plan, and stop.'
+        : 'Plan mode is read-only: investigate, submit the final plan with review_plan, and stop.'
       : mode === 'ask'
         ? 'Ask mode is read-only unless the user explicitly changes the task.'
         : mode === 'design'
@@ -1517,6 +1527,11 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
       }
     })
     try {
+      if (currentMaestroWorkerTurn(route.conversationId)) {
+        throw new Error(
+          'Interactive user questions are unavailable in Maestro worker turns. Report missing decisions or blockers to the Maestro orchestrator in your final answer.'
+        )
+      }
       if (isBotMode() && questions.some((question) => question.isSecret)) {
         throw new Error('Secret questions are not supported in fleet bot mode. Continue without requesting secrets.')
       }
@@ -2053,7 +2068,8 @@ async function buildDynamicTools(
     }
     // ALL Maestrly skills (`.agents` + `.claude`) enter the same host-owned ToolSet above. Codex's
     // NATIVE catalog is disabled in all modes (`skills.include_instructions: false`).
-    if (!isBotMode() && args.mode !== 'ask') {
+    const isMaestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
+    if (!isBotMode() && args.mode !== 'ask' && (!isMaestroWorker || args.mode === 'plan')) {
       const schema = asSchema(reviewPlanTool.parameters)
       runtimes.push({
         spec: {
@@ -2064,15 +2080,15 @@ async function buildDynamicTools(
         },
         execute: async (input) => {
           const parsed = reviewPlanTool.parameters.parse(input)
-          stagePlan({
-            agentId: args.conversationId,
+          const target = stageChatPlan({
+            conversationId: args.conversationId,
             cwd: args.cwd,
             plan: parsed.plan,
             title: parsed.title,
           })
           state.planSubmitted = true
           state.requestTurnStop()
-          return reviewPlanTool.toModelText(parsed, { staged: true })
+          return reviewPlanTool.toModelText(parsed, { staged: true, target })
         },
       })
     }
@@ -2814,7 +2830,7 @@ export async function runCodexSubscriptionChat(
             web_search: 'disabled',
           }
         : {}),
-      ...(autonomousPolicy(args.conversationId)
+      ...(autonomousPolicy(args.conversationId) || currentMaestroWorkerTurn(args.conversationId)
         ? {
             'features.default_mode_request_user_input': false,
           }

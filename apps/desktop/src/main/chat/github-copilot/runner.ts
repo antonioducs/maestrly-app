@@ -28,7 +28,7 @@ import { applyChatEvent } from '../../../shared/chat'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { getConversation, getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
-import { stagePlan } from '../../plan-broker'
+import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import { gitEnvInfo } from '../../git-service'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { chatDiag } from '../diag-log'
@@ -502,7 +502,7 @@ async function prepareRuntime(
         signal: toolSignal,
       }),
     submitPlan: (plan, title) => {
-      stagePlan({ agentId: args.conversationId, cwd: args.cwd, plan, title })
+      stageChatPlan({ conversationId: args.conversationId, cwd: args.cwd, plan, title })
       activateTerminalStep()
       return true
     },
@@ -515,7 +515,9 @@ async function prepareRuntime(
     ...(assistantTools ? { assistant: assistantTools } : {}),
   })
 
-  const enabledBuiltins = builtinToolNamesForMode(args.mode)
+  const enabledBuiltins = builtinToolNamesForMode(args.mode, {
+    maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
+  })
   // Starting other conversations: only in a main turn admitted from text the person typed.
   const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
   // Reading and messaging other conversations: a turn typed by the person or started by another conversation.

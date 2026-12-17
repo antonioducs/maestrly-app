@@ -22,6 +22,7 @@ import { buildHarnessPrompt } from '../harness/prompt-builder'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import { applyToolPruning, planToolPruning, protectedRecentMessageIds } from '../compaction/tool-pruning'
 import {
   activeChatContext,
@@ -153,16 +154,21 @@ export async function buildAntigravityInstructions(
       : prompt.layout === 'maestrly-base'
         ? [projectContext.trim(), section('Skills', skillsContext), section('Subagents', agentContext)]
         : []
+  const maestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
   const runtime = [
     'You are running inside Maestrly through the official Google Antigravity ACP server. Antigravity adds its own agent instructions; where they conflict with these Maestrly instructions about tools, plans, task or walkthrough files, file locations or progress reports, follow these.',
     `Maestrly mode: ${args.mode}.`,
     `The user's project is ${args.cwd}; your own working directory is a private scratch folder, so always use absolute project paths with Maestrly's tools.`,
     'Use only the tools <maestrly_tools> describes: the functions of MCP server "maestrly" and the tools it lists for call_tool. Built-in Antigravity tools are disabled.',
     `OS: ${platform}. ${commandShellEnvironment()}`,
-    ...(allowPlanReview
-      ? ['The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.']
+    ...(allowPlanReview && (!maestroWorker || args.mode === 'plan')
+      ? [
+          maestroWorker
+            ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
+            : 'The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.',
+        ]
       : []),
-    'The `ask_question` tool asks the user a question and waits for the answer.',
+    ...(maestroWorker ? [] : ['The `ask_question` tool asks the user a question and waits for the answer.']),
     // The Maestrly base layout already carries the capability contract.
     ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
     ...(ultra ? [harnessUltraGuidance(harness, args.mode) ?? ultra] : []),

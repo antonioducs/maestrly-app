@@ -7,6 +7,7 @@ import {
   listSwarm,
   maestroSwarmStatePart,
   onSwarmDispatchStarted,
+  onSwarmPlanDecision,
   onSwarmWorkerResult,
   onSwarmWorkerTurnStarted,
   reconcileSwarmMerges,
@@ -67,9 +68,19 @@ describe('maestro swarm state transitions', () => {
   })
 
   it('refuses host-owned phases such as merged via declareSwarmTasks', () => {
-    expect(MAESTRO_SWARM_HOST_PHASES).toEqual(['implementing', 'delivered', 'merged', 'failed'])
-    const res = declareSwarmTasks(orchId, [{ key: 'api', title: 'API', phase: 'merged' as unknown as 'queued' }])
-    expect(res).toEqual({ ok: false, error: 'merged is set by the host' })
+    expect(MAESTRO_SWARM_HOST_PHASES).toEqual([
+      'planning',
+      'plan_review',
+      'implementing',
+      'delivered',
+      'merged',
+      'failed',
+      'cancelled',
+    ])
+    for (const hostPhase of MAESTRO_SWARM_HOST_PHASES) {
+      const res = declareSwarmTasks(orchId, [{ key: 'api', title: 'API', phase: hostPhase as unknown as 'queued' }])
+      expect(res).toEqual({ ok: false, error: `${hostPhase} is set by the host` })
+    }
     expect(listSwarm(orchId)).toEqual([])
   })
 
@@ -298,10 +309,11 @@ describe('maestro swarm state transitions', () => {
     expect(listSwarm(orchId)[0]).toMatchObject({ phase: 'merged', mergedCommit: 'work111' })
   })
 
-  it('stopSwarm marks implementing tasks blocked with note stopped and returns their conversation ids', () => {
+  it('stopSwarm marks implementing and planning tasks blocked with note stopped and leaves plan_review intact', () => {
     declareSwarmTasks(orchId, [
       { key: 'api', title: 'API' },
       { key: 'ui', title: 'UI' },
+      { key: 'arch', title: 'Arch' },
       { key: 'docs', title: 'Docs' },
     ])
     onSwarmDispatchStarted({
@@ -317,16 +329,123 @@ describe('maestro swarm state transitions', () => {
       conversationId: worker2,
       branch: 'feat/ui',
       title: 'UI',
+      initialMode: 'plan',
     })
-    onSwarmWorkerResult({ orchestratorId: orchId, workerConversationId: worker2, status: 'success' })
+    const worker3 = makeConversation(workspaceId, { name: 'Worker 3' }).id
+    onSwarmDispatchStarted({
+      orchestratorId: orchId,
+      requestKey: 'arch',
+      conversationId: worker3,
+      branch: 'feat/arch',
+      title: 'Arch',
+      initialMode: 'plan',
+    })
+    onSwarmWorkerResult({
+      orchestratorId: orchId,
+      workerConversationId: worker3,
+      status: 'success',
+      planSubmitted: true,
+    })
 
     const stopped = stopSwarm(orchId)
-    expect(stopped).toEqual({ workerConversationIds: [worker1] })
+    expect(stopped).toEqual({ workerConversationIds: [worker1, worker2] })
 
     const tasks = listSwarm(orchId)
     expect(tasks.find((t) => t.key === 'api')).toMatchObject({ phase: 'blocked', note: 'stopped' })
-    expect(tasks.find((t) => t.key === 'ui')).toMatchObject({ phase: 'delivered' })
+    expect(tasks.find((t) => t.key === 'ui')).toMatchObject({ phase: 'blocked', note: 'stopped' })
+    expect(tasks.find((t) => t.key === 'arch')).toMatchObject({ phase: 'plan_review' })
     expect(tasks.find((t) => t.key === 'docs')).toMatchObject({ phase: 'queued' })
+  })
+
+  it('tracks planning, plan_review, revise, approve, cancel, and ignores non-mergeable plan/cancelled tasks', async () => {
+    ensureSwarmTasks(orchId, [
+      { key: 'ui', title: 'UI', resourceId: 'designer', implementMode: 'design' },
+      { key: 'drop', title: 'Drop', resourceId: 'architect', implementMode: 'agent' },
+    ])
+    expect(listSwarm(orchId).find((t) => t.key === 'ui')?.implementMode).toBe('design')
+
+    onSwarmDispatchStarted({
+      orchestratorId: orchId,
+      requestKey: 'ui',
+      conversationId: worker1,
+      branch: 'feat/ui',
+      baseCommit: 'base0',
+      title: 'UI',
+      initialMode: 'plan',
+    })
+    onSwarmDispatchStarted({
+      orchestratorId: orchId,
+      requestKey: 'drop',
+      conversationId: worker2,
+      branch: 'feat/drop',
+      baseCommit: 'base0',
+      title: 'Drop',
+      initialMode: 'plan',
+    })
+    expect(listSwarm(orchId).find((t) => t.key === 'ui')?.phase).toBe('planning')
+
+    onSwarmWorkerResult({
+      orchestratorId: orchId,
+      workerConversationId: worker1,
+      status: 'success',
+      planSubmitted: true,
+    })
+    onSwarmWorkerResult({
+      orchestratorId: orchId,
+      workerConversationId: worker2,
+      status: 'success',
+      planSubmitted: true,
+    })
+    expect(listSwarm(orchId).find((t) => t.key === 'ui')?.phase).toBe('plan_review')
+
+    // Revise sends task back to planning and increments reviewRound.
+    const revised = onSwarmPlanDecision({
+      orchestratorId: orchId,
+      workerConversationId: worker1,
+      action: 'revise',
+    })
+    expect(revised).toMatchObject({ phase: 'planning', reviewRound: 1, changesReason: null })
+
+    // Re-entering plan_review and approving moves to implementing.
+    onSwarmWorkerResult({
+      orchestratorId: orchId,
+      workerConversationId: worker1,
+      status: 'success',
+      planSubmitted: true,
+    })
+    const approved = onSwarmPlanDecision({
+      orchestratorId: orchId,
+      workerConversationId: worker1,
+      action: 'approve',
+    })
+    expect(approved).toMatchObject({ phase: 'implementing', implementMode: 'design' })
+
+    // Cancelling marks cancelled and makes non-note updates immutable.
+    const cancelled = onSwarmPlanDecision({
+      orchestratorId: orchId,
+      workerConversationId: worker2,
+      action: 'cancel',
+      note: 'out of scope',
+    })
+    expect(cancelled).toMatchObject({ phase: 'cancelled', note: 'out of scope' })
+    expect(declareSwarmTasks(orchId, [{ key: 'drop', phase: 'reviewing' }])).toEqual({
+      ok: false,
+      error: 'drop is already cancelled',
+    })
+    expect(declareSwarmTasks(orchId, [{ key: 'drop', note: 'superseded' }]).ok).toBe(true)
+
+    // Worker turn started while in plan mode transitions restartable phase to planning.
+    declareSwarmTasks(orchId, [{ key: 'ui', phase: 'blocked' }])
+    onSwarmWorkerTurnStarted({ fromConversationId: orchId, toConversationId: worker1, currentMode: 'plan' })
+    expect(listSwarm(orchId).find((t) => t.key === 'ui')?.phase).toBe('planning')
+
+    // reconcileSwarmMerges ignores planning, plan_review, and cancelled tasks.
+    await reconcileSwarmMerges(orchId, {
+      branchTip: async () => 'work999',
+      isAncestor: async () => true,
+    })
+    expect(listSwarm(orchId).find((t) => t.key === 'ui')?.phase).toBe('planning')
+    expect(listSwarm(orchId).find((t) => t.key === 'drop')?.phase).toBe('cancelled')
   })
 
   it('calls the listener once per mutation and ignores listener errors', async () => {
@@ -401,6 +520,7 @@ describe('maestro swarm state transitions', () => {
         conversationId: null,
         branch: null,
         baseCommit: null,
+        implementMode: null,
         phase: 'queued',
         changesReason: null,
         reviewRound: 0,
@@ -418,6 +538,7 @@ describe('maestro swarm state transitions', () => {
         conversationId: worker1,
         branch: 'feat/ui',
         baseCommit: 'base000',
+        implementMode: null,
         phase: 'changes' as MaestroSwarmPhase,
         changesReason: 'review',
         reviewRound: 2,
@@ -435,7 +556,7 @@ describe('maestro swarm state transitions', () => {
     )
     expect(
       rendered.endsWith(
-        'Host-owned phases: implementing, delivered, merged, failed. Update the others with swarm_update.'
+        'Host-owned phases: planning, plan_review, implementing, delivered, merged, failed, cancelled. Update the others with swarm_update.'
       )
     ).toBe(true)
   })

@@ -31,27 +31,31 @@ afterEach(() => closeDb())
 
 describe('swarm_update tool', () => {
   it('is registered as an opt-in parent-only tool and never reaches subagents or Maestro workers', () => {
-    expect(MAESTRO_SWARM_TOOL_NAMES).toEqual(['swarm_update'])
-    expect(ALL_TOOL_NAMES).toContain('swarm_update')
-    expect(isOptInToolName('swarm_update')).toBe(true)
-    expect(READ_ONLY_TOOL_NAMES).not.toContain('swarm_update')
-    expect(PARENT_ONLY_CONVERSATION_TOOL_NAMES).toContain('swarm_update')
-    expect(builtinToolNamesForMode('maestro').has('swarm_update')).toBe(false)
-    expect(builtinToolNamesForMode('agent').has('swarm_update')).toBe(false)
+    expect(MAESTRO_SWARM_TOOL_NAMES).toEqual(['swarm_update', 'decide_worker_plan'])
+    for (const toolName of MAESTRO_SWARM_TOOL_NAMES) {
+      expect(ALL_TOOL_NAMES).toContain(toolName)
+      expect(isOptInToolName(toolName)).toBe(true)
+      expect(READ_ONLY_TOOL_NAMES).not.toContain(toolName)
+      expect(PARENT_ONLY_CONVERSATION_TOOL_NAMES).toContain(toolName)
+      expect(builtinToolNamesForMode('maestro').has(toolName)).toBe(false)
+      expect(builtinToolNamesForMode('agent').has(toolName)).toBe(false)
+    }
 
-    const provided = new Set(['swarm_update', 'read', 'bash'])
+    const provided = new Set(['swarm_update', 'decide_worker_plan', 'read', 'bash'])
     const worker = selectSubagentToolNames({
       definition: { name: 'general-purpose', source: 'built-in' },
       readOnly: false,
       providedHostTools: provided,
     })
     const explicit = selectSubagentToolNames({
-      definition: { name: 'custom', tools: ['swarm_update', 'read'] },
+      definition: { name: 'custom', tools: ['swarm_update', 'decide_worker_plan', 'read'] },
       readOnly: false,
       providedHostTools: provided,
     })
     expect(worker.has('swarm_update')).toBe(false)
+    expect(worker.has('decide_worker_plan')).toBe(false)
     expect(explicit.has('swarm_update')).toBe(false)
+    expect(explicit.has('decide_worker_plan')).toBe(false)
   })
 
   it('rejects calls outside Maestro conversations', async () => {

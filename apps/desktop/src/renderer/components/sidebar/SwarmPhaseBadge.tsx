@@ -5,6 +5,8 @@ import type { MaestroSwarmPhase, MaestroSwarmTask } from '../../../shared/maestr
 
 export const SWARM_PHASE_DOT_CLASS: Record<MaestroSwarmPhase, string> = {
   queued: 'bg-muted-foreground/60',
+  planning: 'bg-sky-400',
+  plan_review: 'bg-violet-400',
   implementing: 'bg-sky-400',
   delivered: 'bg-muted-foreground/60',
   reviewing: 'bg-sky-400',
@@ -12,10 +14,13 @@ export const SWARM_PHASE_DOT_CLASS: Record<MaestroSwarmPhase, string> = {
   merged: 'bg-emerald-400',
   blocked: 'bg-amber-400',
   failed: 'bg-red-400',
+  cancelled: 'bg-muted-foreground/50',
 }
 
 export const SWARM_PHASE_TEXT_CLASS: Record<MaestroSwarmPhase, string> = {
   queued: 'text-muted-foreground',
+  planning: 'text-sky-300',
+  plan_review: 'text-violet-300',
   implementing: 'text-sky-300',
   delivered: 'text-muted-foreground',
   reviewing: 'text-sky-300',
@@ -23,10 +28,13 @@ export const SWARM_PHASE_TEXT_CLASS: Record<MaestroSwarmPhase, string> = {
   merged: 'text-emerald-300',
   blocked: 'text-amber-300',
   failed: 'text-red-300',
+  cancelled: 'text-muted-foreground',
 }
 
 const SWARM_PHASE_BADGE_CLASS: Record<MaestroSwarmPhase, string> = {
   queued: 'border-white/[0.08] bg-white/[0.04] text-muted-foreground',
+  planning: 'border-sky-400/25 bg-sky-400/[0.08] text-sky-300',
+  plan_review: 'border-violet-400/25 bg-violet-400/[0.08] text-violet-300',
   implementing: 'border-sky-400/25 bg-sky-400/[0.08] text-sky-300',
   delivered: 'border-white/[0.08] bg-white/[0.04] text-muted-foreground',
   reviewing: 'border-sky-400/25 bg-sky-400/[0.08] text-sky-300',
@@ -34,6 +42,7 @@ const SWARM_PHASE_BADGE_CLASS: Record<MaestroSwarmPhase, string> = {
   merged: 'border-emerald-400/25 bg-emerald-400/[0.08] text-emerald-300',
   blocked: 'border-amber-400/25 bg-amber-400/[0.08] text-amber-300',
   failed: 'border-red-400/25 bg-red-400/[0.08] text-red-300',
+  cancelled: 'border-white/[0.08] bg-white/[0.03] text-muted-foreground',
 }
 
 export function swarmPhaseLabel(

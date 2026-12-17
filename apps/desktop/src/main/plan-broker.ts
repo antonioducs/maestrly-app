@@ -46,6 +46,10 @@ export interface PlanDecisionResult {
   revisionVersion?: number
 }
 
+export interface PlanManagedByMaestro {
+  orchestratorConversationId: string
+}
+
 export interface PlanSubmitInput {
   agentId: string
   cwd: string
@@ -53,6 +57,7 @@ export interface PlanSubmitInput {
   sessionId?: string
   planFilePath?: string
   title?: string
+  managedByMaestro?: PlanManagedByMaestro
 }
 
 /** Renderer payload when a plan arrives for review. */
@@ -64,6 +69,7 @@ export interface PlanReceived {
   title?: string
   version: number
   previousPlan: string | null
+  managedByMaestro?: PlanManagedByMaestro
 }
 
 interface Pending extends PlanSubmitInput {
@@ -160,10 +166,12 @@ function registerPlan(input: PlanSubmitInput): void {
     title: input.title,
     version,
     previousPlan,
+    ...(input.managedByMaestro ? { managedByMaestro: input.managedByMaestro } : {}),
   }
   // Broadcast to mainWindow for App indicators/drawer opening and to the docked/floating plan panel.
   emitPlanEvent(input.agentId, 'plan:received', payload)
-  onPlanReceived?.(input.agentId) // alert respects sound settings and registry deduplication
+  // Maestro-managed worker plans are reviewed by the orchestrator, not by the person.
+  if (!input.managedByMaestro) onPlanReceived?.(input.agentId)
 }
 
 /**
@@ -173,6 +181,43 @@ function registerPlan(input: PlanSubmitInput): void {
  */
 export function stagePlan(input: PlanSubmitInput): void {
   registerPlan({ ...input, plan: stripProposedPlanTag(input.plan) })
+}
+
+/**
+ * Restore a Maestro-managed pending plan after an app restart from durable `chat_plans` storage, without
+ * recording a duplicate `chat_plans` row or playing human plan alerts.
+ */
+export function rehydrateMaestroPendingPlan(
+  input: PlanSubmitInput & {
+    version: number
+    previousPlan: string | null
+    managedByMaestro: PlanManagedByMaestro
+  }
+): void {
+  if (autonomousPolicy(input.agentId)) return
+  const existing = pending.get(input.agentId)
+  if (existing && !existing.done) return
+  const plan = stripProposedPlanTag(input.plan)
+  const entry: Pending = {
+    ...input,
+    plan,
+    version: input.version,
+    done: false,
+    previousPlan: input.previousPlan,
+  }
+  pending.set(input.agentId, entry)
+  lastPlan.set(input.agentId, { plan, version: input.version })
+  revisionReservations.delete(input.agentId)
+  emitPlanEvent(input.agentId, 'plan:received', {
+    agentId: input.agentId,
+    cwd: input.cwd,
+    plan,
+    planFilePath: input.planFilePath,
+    title: input.title,
+    version: input.version,
+    previousPlan: input.previousPlan,
+    managedByMaestro: input.managedByMaestro,
+  } satisfies PlanReceived)
 }
 
 export { stripProposedPlanTag }
@@ -192,6 +237,7 @@ export function getPending(agentId: string): PlanReceived | null {
     title: p.title,
     version: p.version,
     previousPlan: p.previousPlan,
+    ...(p.managedByMaestro ? { managedByMaestro: p.managedByMaestro } : {}),
   }
 }
 

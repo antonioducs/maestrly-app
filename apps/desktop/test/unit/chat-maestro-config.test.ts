@@ -199,6 +199,26 @@ describe('Maestro config persistence and snapshots', () => {
     expect(valid.ok).toBe(true)
     if (valid.ok) expect(valid.value.config.pool[0]?.mode).toBe('design')
 
+    const v2WithPlanMode = {
+      version: 2,
+      strategy: 'balanced',
+      pool: [
+        {
+          id: 'architect',
+          label: 'Architect',
+          enabled: true,
+          description: 'Plans complex tasks',
+          mode: 'plan',
+          specialties: ['architecture'],
+          candidates: [],
+        },
+      ],
+    }
+    const validPlan = validateMaestroConfig(v2WithPlanMode)
+    expect(validPlan.ok).toBe(true)
+    if (validPlan.ok) expect(validPlan.value.config.pool[0]?.mode).toBe('plan')
+    expect(isMaestroConfigV1(v2WithPlanMode)).toBe(true)
+
     const v1WithBadMode = {
       ...v1WithMode,
       pool: [{ ...v1WithMode.pool[0], mode: 'boss', capability: 'worker' }],

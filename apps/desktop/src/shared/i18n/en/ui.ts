@@ -2499,6 +2499,8 @@ export default {
     reviewCheckResolved_other: 'Review: all {{count}} comments are addressed in this revision.',
     reviewCheckOpen_one: 'Review: {{count}} comment is still open in this revision. See the conversation.',
     reviewCheckOpen_other: 'Review: {{count}} comments are still open in this revision. See the conversation.',
+    managedByMaestroBanner:
+      'Waiting for Maestro decision — the orchestrator will approve, request revisions, or cancel this plan.',
     discard: 'Discard plan',
   },
 

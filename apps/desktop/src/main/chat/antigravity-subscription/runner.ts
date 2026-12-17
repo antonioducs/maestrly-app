@@ -27,7 +27,7 @@ import type { ChatBehavior } from '../../../shared/conversation-experience'
 import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { tMain } from '../../i18n'
-import { stagePlan } from '../../plan-broker'
+import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
 import { deferredLoadingToolNames } from '../tool-policy'
@@ -450,7 +450,7 @@ export async function runAntigravitySubscriptionChat(
           signal,
         }),
       submitPlan: (plan, title) => {
-        stagePlan({ agentId: args.conversationId, cwd: args.cwd, plan, title })
+        stageChatPlan({ conversationId: args.conversationId, cwd: args.cwd, plan, title })
         planSubmitted = true
         return true
       },
@@ -462,7 +462,9 @@ export async function runAntigravitySubscriptionChat(
       ...(assistantTools ? { assistant: assistantTools } : {}),
     })
 
-    const enabledBuiltins = builtinToolNamesForMode(args.mode)
+    const enabledBuiltins = builtinToolNamesForMode(args.mode, {
+      maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
+    })
     const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)

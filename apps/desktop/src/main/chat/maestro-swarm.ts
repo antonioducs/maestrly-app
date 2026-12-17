@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { MessagePart } from '../../shared/chat'
+import type { ChatMode, MessagePart } from '../../shared/chat'
 import type { ChatBehavior } from '../../shared/conversation-experience'
 import { transaction } from '../store/db'
 import { getConversation } from '../store/conversations'
@@ -7,11 +7,15 @@ import {
   findMaestroSwarmTaskByConversation,
   getMaestroSwarmTask,
   listMaestroSwarmTasks,
+  listMaestroSwarmTasksByPhase,
   upsertMaestroSwarmTask,
 } from '../store/maestro-swarm'
+import { getPending as getPendingPlan, rehydrateMaestroPendingPlan, type PlanReceived } from '../plan-broker'
+import { latestProposedPlanWithPrevious } from './plans/store'
 import {
   renderMaestroSwarmState,
   type MaestroSwarmChangesReason,
+  type MaestroSwarmImplementMode,
   type MaestroSwarmPhase,
   type MaestroSwarmTask,
   type MaestroSwarmTaskUpdate,
@@ -19,6 +23,15 @@ import {
 
 const AGENT_OWNED_PHASES = new Set<string>(['queued', 'reviewing', 'changes', 'blocked'])
 const VALID_CHANGES_REASONS = new Set<string>(['review', 'conflict'])
+const TERMINAL_PHASES = new Set<MaestroSwarmPhase>(['merged', 'cancelled'])
+const NON_MERGEABLE_PHASES = new Set<MaestroSwarmPhase>([
+  'queued',
+  'planning',
+  'plan_review',
+  'implementing',
+  'merged',
+  'cancelled',
+])
 const WORKER_TURN_RESTARTABLE_PHASES = new Set<MaestroSwarmPhase>(['changes', 'delivered', 'reviewing', 'blocked'])
 
 let swarmListener: ((orchestratorId: string) => void) | null = null
@@ -92,7 +105,7 @@ export function declareSwarmTasks(
 
       const existing = staged.get(key)
 
-      if (existing && existing.phase === 'merged') {
+      if (existing && TERMINAL_PHASES.has(existing.phase)) {
         const nextResourceId = update.agent !== undefined ? update.agent || null : existing.resourceId
         const mutatesNonNote =
           update.phase !== undefined ||
@@ -101,7 +114,7 @@ export function declareSwarmTasks(
           nextResourceId !== existing.resourceId ||
           (update.dependsOn !== undefined && !sameStringArray(update.dependsOn, existing.dependsOn))
         if (mutatesNonNote) {
-          error = `${key} is already merged`
+          error = `${key} is already ${existing.phase}`
           return
         }
         if (update.note !== undefined) {
@@ -136,6 +149,7 @@ export function declareSwarmTasks(
           conversationId: null,
           branch: null,
           baseCommit: null,
+          implementMode: null,
           phase,
           changesReason,
           reviewRound: phase === 'changes' ? 1 : 0,
@@ -211,7 +225,7 @@ export function declareSwarmTasks(
 
 export function ensureSwarmTasks(
   orchestratorId: string,
-  items: { key: string; title: string; resourceId: string }[]
+  items: { key: string; title: string; resourceId: string; implementMode?: MaestroSwarmImplementMode | null }[]
 ): void {
   if (items.length === 0) return
 
@@ -221,6 +235,7 @@ export function ensureSwarmTasks(
     for (const item of items) {
       const existing = getMaestroSwarmTask(orchestratorId, item.key)
       const nextResourceId = item.resourceId || null
+      const nextImplementMode = item.implementMode ?? null
       if (!existing) {
         upsertMaestroSwarmTask({
           orchestratorConversationId: orchestratorId,
@@ -231,6 +246,7 @@ export function ensureSwarmTasks(
           conversationId: null,
           branch: null,
           baseCommit: null,
+          implementMode: nextImplementMode,
           phase: 'queued',
           changesReason: null,
           reviewRound: 0,
@@ -240,10 +256,15 @@ export function ensureSwarmTasks(
           updatedAt: now,
         })
         changed = true
-      } else if (existing.phase !== 'merged' && existing.resourceId !== nextResourceId) {
+      } else if (
+        !TERMINAL_PHASES.has(existing.phase) &&
+        (existing.resourceId !== nextResourceId ||
+          (item.implementMode !== undefined && existing.implementMode !== nextImplementMode))
+      ) {
         upsertMaestroSwarmTask({
           ...existing,
           resourceId: nextResourceId,
+          ...(item.implementMode !== undefined ? { implementMode: nextImplementMode } : {}),
           updatedAt: now,
         })
         changed = true
@@ -261,29 +282,34 @@ export function onSwarmDispatchStarted(input: {
   branch: string | null
   baseCommit?: string | null
   title: string
+  initialMode?: ChatMode
 }): void {
   const existing = getMaestroSwarmTask(input.orchestratorId, input.requestKey)
-  if (!existing || existing.phase === 'merged') return
+  if (!existing || TERMINAL_PHASES.has(existing.phase)) return
 
   upsertMaestroSwarmTask({
     ...existing,
     conversationId: input.conversationId,
     branch: input.branch,
     baseCommit: input.baseCommit ?? null,
-    phase: 'implementing',
+    phase: input.initialMode === 'plan' ? 'planning' : 'implementing',
     changesReason: null,
     updatedAt: Date.now(),
   })
   notify(input.orchestratorId)
 }
 
-export function onSwarmWorkerTurnStarted(input: { fromConversationId: string; toConversationId: string }): void {
+export function onSwarmWorkerTurnStarted(input: {
+  fromConversationId: string
+  toConversationId: string
+  currentMode?: ChatMode
+}): void {
   const existing = findMaestroSwarmTaskByConversation(input.toConversationId, input.fromConversationId)
   if (!existing || !WORKER_TURN_RESTARTABLE_PHASES.has(existing.phase)) return
 
   upsertMaestroSwarmTask({
     ...existing,
-    phase: 'implementing',
+    phase: input.currentMode === 'plan' ? 'planning' : 'implementing',
     changesReason: null,
     updatedAt: Date.now(),
   })
@@ -294,19 +320,60 @@ export function onSwarmWorkerResult(input: {
   orchestratorId: string
   workerConversationId: string
   status: string
+  planSubmitted?: boolean
 }): void {
   const existing = findMaestroSwarmTaskByConversation(input.workerConversationId, input.orchestratorId)
-  if (!existing || existing.phase === 'merged') return
+  if (!existing || TERMINAL_PHASES.has(existing.phase)) return
 
   const isSuccess = input.status === 'success'
+  const nextPhase: MaestroSwarmPhase = !isSuccess ? 'failed' : input.planSubmitted ? 'plan_review' : 'delivered'
   upsertMaestroSwarmTask({
     ...existing,
-    phase: isSuccess ? 'delivered' : 'failed',
+    phase: nextPhase,
     changesReason: null,
     note: isSuccess ? existing.note : input.status,
     updatedAt: Date.now(),
   })
   notify(input.orchestratorId)
+}
+
+export function onSwarmPlanDecision(input: {
+  orchestratorId: string
+  workerConversationId: string
+  action: 'approve' | 'revise' | 'cancel'
+  note?: string
+}): MaestroSwarmTask | null {
+  const existing = findMaestroSwarmTaskByConversation(input.workerConversationId, input.orchestratorId)
+  if (!existing || TERMINAL_PHASES.has(existing.phase)) return null
+
+  const now = Date.now()
+  const next: MaestroSwarmTask =
+    input.action === 'approve'
+      ? {
+          ...existing,
+          phase: 'implementing',
+          changesReason: null,
+          updatedAt: now,
+        }
+      : input.action === 'revise'
+        ? {
+            ...existing,
+            phase: 'planning',
+            changesReason: null,
+            reviewRound: existing.reviewRound + 1,
+            updatedAt: now,
+          }
+        : {
+            ...existing,
+            phase: 'cancelled',
+            changesReason: null,
+            note: input.note?.trim() ? input.note.trim() : existing.note,
+            updatedAt: now,
+          }
+
+  upsertMaestroSwarmTask(next)
+  notify(input.orchestratorId)
+  return next
 }
 
 export async function reconcileSwarmMerges(
@@ -317,7 +384,7 @@ export async function reconcileSwarmMerges(
   }
 ): Promise<void> {
   const candidates = listMaestroSwarmTasks(orchestratorId).filter(
-    (task) => task.branch && task.phase !== 'merged' && task.phase !== 'queued' && task.phase !== 'implementing'
+    (task) => task.branch && !NON_MERGEABLE_PHASES.has(task.phase)
   )
   if (candidates.length === 0) return
 
@@ -340,7 +407,7 @@ export async function reconcileSwarmMerges(
     const now = Date.now()
     for (const { key, tip } of mergedCommits) {
       const current = getMaestroSwarmTask(orchestratorId, key)
-      if (!current || current.phase === 'merged') continue
+      if (!current || TERMINAL_PHASES.has(current.phase)) continue
       upsertMaestroSwarmTask({
         ...current,
         phase: 'merged',
@@ -362,7 +429,7 @@ export function stopSwarm(orchestratorId: string): { workerConversationIds: stri
   transaction(() => {
     const now = Date.now()
     for (const task of listMaestroSwarmTasks(orchestratorId)) {
-      if (task.phase !== 'implementing') continue
+      if (task.phase !== 'implementing' && task.phase !== 'planning') continue
       if (task.conversationId !== null) {
         workerConversationIds.push(task.conversationId)
       }
@@ -379,6 +446,45 @@ export function stopSwarm(orchestratorId: string): { workerConversationIds: stri
 
   if (changed) notify(orchestratorId)
   return { workerConversationIds }
+}
+
+/**
+ * Return the live Maestro-managed pending plan for a worker conversation, rehydrating it from durable `chat_plans`
+ * storage if the app restarted while the task was in `plan_review`. Returns null if the plan belongs to a human turn
+ * or no pending plan exists.
+ */
+export function ensureMaestroPendingPlan(orchestratorId: string, workerConversationId: string): PlanReceived | null {
+  const existing = getPendingPlan(workerConversationId)
+  if (existing) {
+    return existing.managedByMaestro?.orchestratorConversationId === orchestratorId ? existing : null
+  }
+  const task = findMaestroSwarmTaskByConversation(workerConversationId, orchestratorId)
+  if (!task || task.phase !== 'plan_review') return null
+  const conv = getConversation(workerConversationId)
+  if (!conv) return null
+  const persisted = latestProposedPlanWithPrevious(workerConversationId)
+  if (!persisted) return null
+  rehydrateMaestroPendingPlan({
+    agentId: workerConversationId,
+    cwd: conv.cwd ?? '',
+    plan: persisted.content,
+    ...(persisted.title ? { title: persisted.title } : {}),
+    version: persisted.version,
+    previousPlan: persisted.previousContent,
+    managedByMaestro: { orchestratorConversationId: orchestratorId },
+  })
+  const hydrated = getPendingPlan(workerConversationId)
+  return hydrated?.managedByMaestro?.orchestratorConversationId === orchestratorId ? hydrated : null
+}
+
+/** Rehydrate all Maestro worker plans still awaiting orchestrator review across app restarts. */
+export function rehydrateMaestroPendingPlans(): number {
+  let count = 0
+  for (const task of listMaestroSwarmTasksByPhase('plan_review')) {
+    if (!task.conversationId) continue
+    if (ensureMaestroPendingPlan(task.orchestratorConversationId, task.conversationId)) count++
+  }
+  return count
 }
 
 /** Hidden per-turn swarm state table for Maestro orchestrator conversations; null for non-Maestro or empty swarms. */

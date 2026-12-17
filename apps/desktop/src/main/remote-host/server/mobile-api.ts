@@ -208,10 +208,16 @@ function mobileUsageWindow(window: ChatSubscriptionUsageWindow): MobileSubscript
 const visible = (conversation: Conversation): boolean => !conversation.archived
 
 /** A plan as the broker hands it out (`plan:get`, `plan:received`). */
-type HostPlan = { plan?: string; title?: string; version?: number; previousPlan?: string | null }
+type HostPlan = {
+  plan?: string
+  title?: string
+  version?: number
+  previousPlan?: string | null
+  managedByMaestro?: unknown
+}
 
-function mobilePlan(plan: HostPlan | null | undefined): MobilePlan | null {
-  if (!plan?.plan) return null
+export function mobilePlan(plan: HostPlan | null | undefined): MobilePlan | null {
+  if (!plan?.plan || plan.managedByMaestro) return null
   const version = plan.version ?? 1
   return {
     version,

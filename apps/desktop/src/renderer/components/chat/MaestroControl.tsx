@@ -324,6 +324,7 @@ export function ResourceDetail({
           >
             <SelectOption value="agent">{t('maestro.mode.agent')}</SelectOption>
             <SelectOption value="design">{t('maestro.mode.design')}</SelectOption>
+            <SelectOption value="plan">{t('maestro.mode.plan')}</SelectOption>
             <SelectOption value="ask">{t('maestro.mode.ask')}</SelectOption>
           </OptionSelect>
         </label>

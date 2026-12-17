@@ -1059,3 +1059,337 @@ test('queues Maestro returns while busy, pauses, cancels, dismisses merged, surv
     await removeTempDirEventually(root)
   }
 })
+
+const PLAN_ORCH_PROMPT = 'Run planned task p with planFirst.'
+const PLAN_WORKER_MARKER = 'PLAN-WORKER-P'
+const PLAN_V1_MARKER = 'PLAN-V1-BODY'
+const PLAN_V2_MARKER = 'PLAN-V2-BODY'
+const PLAN_IMPL_REPORT = 'PLAN-IMPL-REPORT-P'
+
+test('routes a planFirst Maestro worker through review_plan, revise, approve, implementation, and merge without human plan alerts', async () => {
+  test.setTimeout(240_000)
+  await access(path.join(desktop, 'out/main/index.js'))
+  mkdirSync(shotsDir, { recursive: true })
+
+  const root = mkdtempSync(path.join(os.tmpdir(), 'maestrly-maestro-plan-'))
+  const repository = path.join(root, 'repo')
+  mkdirSync(repository)
+  const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim()
+  git(repository, ['init', '-q', '-b', 'main'])
+  git(repository, ['config', 'user.name', 'E2E'])
+  git(repository, ['config', 'user.email', 'e2e@example.test'])
+  writeFileSync(path.join(repository, 'README.md'), '# maestro plan fixture\n')
+  git(repository, ['add', '-A'])
+  git(repository, ['commit', '-q', '-m', 'fixture'])
+
+  const requests: ModelRequest[] = []
+  let workerId = ''
+  let workerBranch = ''
+  let planToolsTurn1: string[] = []
+  let planToolsTurn2: string[] = []
+  let implToolsTurn: string[] = []
+  let app: ElectronApplication | undefined
+  let page!: Page
+
+  let markV1Delivered!: () => void
+  const v1Delivered = new Promise<void>((resolve) => {
+    markV1Delivered = resolve
+  })
+  let releaseV1Review!: () => void
+  const v1ReviewReleased = new Promise<void>((resolve) => {
+    releaseV1Review = resolve
+  })
+
+  const chunk = (res: ServerResponse, delta: unknown, finish: string | null = null) =>
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'maestro-plan-fixture',
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: 'plan-model',
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`
+    )
+  const end = (res: ServerResponse, text: string) => {
+    chunk(res, { role: 'assistant', content: text })
+    chunk(res, {}, 'stop')
+    res.end('data: [DONE]\n\n')
+  }
+  const call = (res: ServerResponse, id: string, name: string, args: unknown) => {
+    chunk(res, {
+      role: 'assistant',
+      tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+    })
+    chunk(res, {}, 'tool_calls')
+    res.end('data: [DONE]\n\n')
+  }
+  const text = (content: unknown): string =>
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('\n')
+        : ''
+
+  const model: Server = createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ data: [{ id: 'plan-model' }] }))
+      return
+    }
+    if (req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end()
+      return
+    }
+    let body = ''
+    for await (const part of req) body += part
+    const input = JSON.parse(body) as {
+      messages: Array<{ role: string; content: unknown; tool_call_id?: string }>
+      tools?: Array<{ function: { name: string } }>
+    }
+    const lastUser = text([...input.messages].reverse().find((message) => message.role === 'user')?.content)
+    const toolResults = Object.fromEntries(
+      input.messages
+        .filter((message) => message.role === 'tool' && message.tool_call_id)
+        .map((message) => [message.tool_call_id!, text(message.content)])
+    )
+    const tools = (input.tools ?? []).map((tool) => tool.function.name)
+    requests.push({ lastUser, tools, toolResults })
+    if ('plan-dispatch-1' in toolResults) {
+      try {
+        const parsed = JSON.parse(toolResults['plan-dispatch-1']) as {
+          items?: Array<{ requestKey?: string; conversationId?: string; branch?: string }>
+        }
+        const item = parsed.items?.find((entry) => entry.requestKey === 'p')
+        if (item?.conversationId) workerId = item.conversationId
+        if (item?.branch) workerBranch = item.branch
+      } catch {
+        // Ignore malformed fixture payloads.
+      }
+    }
+
+    res.setHeader('content-type', 'text/event-stream')
+    const did = (id: string) => id in toolResults
+
+    // Orchestrator turn 1: declare and dispatch task p with planFirst: true.
+    if (lastUser.includes(PLAN_ORCH_PROMPT)) {
+      if (!did('plan-declare')) {
+        return call(res, 'plan-declare', 'swarm_update', {
+          tasks: [{ key: 'p', title: 'Task P · Planned', agent: 'neon' }],
+        })
+      }
+      if (!did('plan-dispatch-1')) {
+        return call(res, 'plan-dispatch-1', 'start_conversations', {
+          tasks: [
+            {
+              requestKey: 'p',
+              title: 'Task P · Planned',
+              prompt: `${PLAN_WORKER_MARKER}: plan and then create planned.txt on your branch.`,
+              agent: 'neon',
+              planFirst: true,
+            },
+          ],
+        })
+      }
+      return end(res, 'Dispatched planned task p.')
+    }
+
+    // Worker initial planning turn: submit plan v1 via review_plan.
+    if (lastUser.includes(PLAN_WORKER_MARKER)) {
+      planToolsTurn1 = tools
+      if (!did('worker-plan-v1')) {
+        return call(res, 'worker-plan-v1', 'review_plan', {
+          title: 'Planned Feature',
+          plan: `# Plan v1\n- ${PLAN_V1_MARKER}\n1. Create planned.txt`,
+        })
+      }
+      return end(res, 'Submitted v1.')
+    }
+
+    // Orchestrator receives plan v1: pause so E2E asserts plan_review UI, then request revision.
+    if (lastUser.includes(PLAN_V1_MARKER) && !lastUser.includes(PLAN_V2_MARKER)) {
+      markV1Delivered()
+      await v1ReviewReleased
+      if (!did('orch-revise-v1')) {
+        return call(res, 'orch-revise-v1', 'decide_worker_plan', {
+          conversationId: workerId,
+          action: 'revise',
+          feedback: 'Add verification step to the plan.',
+        })
+      }
+      return end(res, 'Requested plan revision for task p.')
+    }
+
+    // Worker revision turn: submit plan v2 via review_plan.
+    if (lastUser.includes('Add verification step to the plan.')) {
+      planToolsTurn2 = tools
+      if (!did('worker-plan-v2')) {
+        return call(res, 'worker-plan-v2', 'review_plan', {
+          title: 'Planned Feature',
+          plan: `# Plan v2\n- ${PLAN_V2_MARKER}\n1. Create planned.txt\n2. Verify file`,
+        })
+      }
+      return end(res, 'Submitted v2.')
+    }
+
+    // Orchestrator receives plan v2: approve it so worker promotes to agent and implements.
+    if (lastUser.includes(PLAN_V2_MARKER) && !lastUser.includes('<approved_plan>')) {
+      if (!did('orch-approve-v2')) {
+        return call(res, 'orch-approve-v2', 'decide_worker_plan', {
+          conversationId: workerId,
+          action: 'approve',
+        })
+      }
+      return end(res, 'Approved plan v2 for task p.')
+    }
+
+    // Worker approved implementation turn (agent mode): commit planned.txt and report back.
+    if (lastUser.includes('<approved_plan>') && lastUser.includes(PLAN_V2_MARKER)) {
+      implToolsTurn = tools
+      if (!did('worker-impl-commit')) {
+        return call(res, 'worker-impl-commit', 'bash', {
+          command: workerCommit('planned.txt', 'planned work', 'feat: planned task p'),
+        })
+      }
+      return end(res, `${PLAN_IMPL_REPORT}: committed planned.txt after approval.`)
+    }
+
+    // Orchestrator receives final implementation report: mark reviewing and merge branch.
+    if (lastUser.includes(PLAN_IMPL_REPORT)) {
+      if (!did('orch-review-p')) {
+        return call(res, 'orch-review-p', 'swarm_update', {
+          tasks: [{ key: 'p', phase: 'reviewing' }],
+        })
+      }
+      if (!did('orch-merge-p')) {
+        return call(res, 'orch-merge-p', 'bash', {
+          command: `git -c user.name=E2E -c user.email=e2e@example.test merge --no-ff ${workerBranch} -m 'merge: task p'`,
+        })
+      }
+      return end(res, 'Merged planned task p.')
+    }
+
+    end(res, 'OK')
+  })
+
+  const api = (name: string, ...args: unknown[]) =>
+    page.evaluate(({ name, args }) => (window as any).api[name](...args), { name, args }) as Promise<any>
+  const idle = (conversationId: string) =>
+    expect.poll(async () => (await api('chatRuntime', conversationId)).streaming, { timeout: 60_000 }).toBe(false)
+  const swarmTasks = (conversationId: string) => api('chatMaestroSwarmGet', conversationId) as Promise<SwarmTask[]>
+
+  try {
+    await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
+    app = await electron.launch({
+      args: [path.join(desktop, 'out/main/index.js')],
+      env: {
+        ...process.env,
+        AGENTS_E2E: '1',
+        AGENTS_CHANNEL: 'dev',
+        AGENTS_INSTANCE: `maestro-plan-${Date.now().toString(36)}`,
+        AGENTS_USERDATA: path.join(root, 'profile'),
+        AGENTS_LOCALE: 'en',
+        ELECTRON_RENDERER_URL: '',
+        OPENAI_API_KEY: '',
+        ANTHROPIC_API_KEY: '',
+      },
+    })
+    page = await app.firstWindow()
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.waitForFunction(() => Boolean((window as any).api))
+    await api('setOnboardingDone', true)
+
+    const provider = await api('chatAddProvider', {
+      name: 'Plan fixture',
+      kind: 'openai',
+      key: 'fixture-key',
+      baseURL: `http://127.0.0.1:${(model.address() as { port: number }).port}/v1`,
+    })
+    expect(provider.ok).toBe(true)
+    await api('chatSetDefault', { providerId: provider.id, modelId: 'plan-model' })
+
+    const workspace = await api('addWorkspace', repository)
+    const maestro = await api('createConversation', {
+      workspaceId: workspace.id,
+      branch: 'feat/planned-swarm',
+      isNewBranch: true,
+      mode: 'worktree',
+      experience: 'maestro',
+      name: 'Maestro Plan Swarm',
+    })
+    await api('chatSetSelection', maestro.id, { providerId: provider.id, modelId: 'plan-model' })
+    await api('chatSetPermMode', maestro.id, 'full')
+    await api('chatMaestroSetConversation', maestro.id, {
+      version: 2,
+      strategy: 'balanced',
+      pool: [
+        {
+          id: 'neon',
+          label: 'Neon',
+          enabled: true,
+          description: 'Neon agent',
+          mode: 'agent',
+          specialties: ['backend'],
+          candidates: [],
+        },
+      ],
+    })
+
+    await page.reload()
+    await page.waitForFunction(() => Boolean((window as any).api))
+    await page.locator('li.conv-item', { hasText: 'Maestro Plan Swarm' }).first().click()
+
+    await page.locator('.chat-input[contenteditable="true"]:visible').fill(PLAN_ORCH_PROMPT)
+    await page.locator('button[title="Send"]:visible').click()
+
+    // Wait until worker submitted plan v1 and orchestrator received it.
+    await v1Delivered
+    await expect
+      .poll(async () => (await swarmTasks(maestro.id)).find((task) => task.key === 'p')?.phase, { timeout: 30_000 })
+      .toBe('plan_review')
+
+    // Sidebar shows swarm 'plan review' badge and NO human pending-plan clipboard icon.
+    const dispatchFolder = page.locator(`[data-testid="sidebar-dispatch-folder"][data-dispatch-root="${maestro.id}"]`)
+    const workerRow = dispatchFolder.locator('li.conv-item', { hasText: 'Task P · Planned' })
+    await expect(workerRow.getByTestId('swarm-phase-badge')).toHaveAttribute('data-swarm-phase', 'plan_review')
+    await expect(workerRow.getByTestId('swarm-phase-badge')).toHaveText('plan review')
+    await expect(workerRow.locator('span[title="Plan awaiting review"]')).toHaveCount(0)
+
+    // Broker holds a Maestro-managed plan and human plan:decide IPC is rejected.
+    const pending = await api('getPendingPlan', workerId)
+    expect(pending).toMatchObject({
+      version: 1,
+      managedByMaestro: { orchestratorConversationId: maestro.id },
+    })
+    const blockedHumanDecision = await api('decidePlan', workerId, { action: 'approve' })
+    expect(blockedHumanDecision).toEqual({ ok: false, error: 'plan-managed-by-maestro' })
+
+    // Release orchestrator to revise -> worker v2 -> orchestrator approve -> worker implement -> merge.
+    releaseV1Review()
+
+    await expect
+      .poll(async () => (await swarmTasks(maestro.id)).find((task) => task.key === 'p')?.phase, { timeout: 90_000 })
+      .toBe('merged')
+
+    await idle(maestro.id)
+    if (workerId) await idle(workerId)
+
+    // Tool boundaries verified across both planning turns and the promoted agent implementation turn.
+    expect(planToolsTurn1).toContain('review_plan')
+    expect(planToolsTurn1).not.toContain('ask_question')
+    expect(planToolsTurn2).toContain('review_plan')
+    expect(planToolsTurn2).not.toContain('ask_question')
+    expect(implToolsTurn).not.toContain('review_plan')
+    expect(implToolsTurn).not.toContain('ask_question')
+
+    // Approved work merged cleanly into the Maestro feature worktree and pending plan is cleared.
+    expect(existsSync(path.join(maestro.cwd, 'planned.txt'))).toBe(true)
+    expect(readFileSync(path.join(maestro.cwd, 'planned.txt'), 'utf8').trim()).toBe('planned work')
+    expect(await api('getPendingPlan', workerId)).toBeNull()
+  } finally {
+    releaseV1Review()
+    await app?.close().catch(() => undefined)
+    model.closeAllConnections?.()
+    await new Promise<void>((resolve) => model.close(() => resolve()))
+    await removeTempDirEventually(root)
+  }
+})

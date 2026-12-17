@@ -1424,6 +1424,7 @@ export type InternalTurnOutcome =
       status: 'success'
       assistantMessageId: string | null
       summaryText?: string
+      submittedPlan?: { version: number; title?: string; content: string }
     }
   | { status: 'error'; error: string; assistantMessageId: string | null }
   | { status: 'cancelled'; assistantMessageId: string | null }

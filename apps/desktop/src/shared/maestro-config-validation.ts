@@ -21,7 +21,7 @@ const diagnostic = (message: string, resourceId?: string): MaestroConfigDiagnost
 })
 
 const STRATEGIES = ['balanced', 'best-quality', 'fast', 'economy'] as const
-const RESOURCE_MODES: readonly MaestroResourceMode[] = ['agent', 'design', 'ask']
+const RESOURCE_MODES: readonly MaestroResourceMode[] = ['agent', 'design', 'plan', 'ask']
 const isMaestroResourceMode = (value: unknown): value is MaestroResourceMode =>
   typeof value === 'string' && (RESOURCE_MODES as readonly string[]).includes(value)
 

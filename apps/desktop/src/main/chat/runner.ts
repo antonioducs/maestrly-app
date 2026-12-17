@@ -128,7 +128,7 @@ export {
 } from './subagent-runner'
 export { isRetryableStreamError } from './retry-policy'
 import { gitEnvInfo } from '../git-service'
-import { stagePlan } from '../plan-broker'
+import { currentMaestroWorkerTurn, stageChatPlan } from './maestro-worker-turn'
 import type { PermissionBroker } from './permission'
 import { isOpenAIHarnessActive, openAIHarnessProviderOptions, openAIPromptCacheKey } from './harness/adapters/responses'
 import { buildHarnessPrompt } from './harness/prompt-builder'
@@ -625,7 +625,9 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   const capabilityMode = capabilityBehaviorFor(mode)
   const conversation = getConversation(conversationId)
   const hasNotesTab = Boolean(conversation)
-  const enabledNames = builtinToolNamesForMode(mode)
+  const enabledNames = builtinToolNamesForMode(mode, {
+    maestroWorker: Boolean(currentMaestroWorkerTurn(conversationId)),
+  })
 
   // Starting other conversations: only in a main turn admitted from text the person typed.
   const conversationDispatch = enableConversationDispatchTools(enabledNames, conversationId, mode)
@@ -744,7 +746,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     askQuestion: (questions) =>
       questionBroker.ask({ conversationId, messageId: assistantId, toolCallId, questions, signal: toolSignal }),
     submitPlan: (plan: string, title?: string) => {
-      stagePlan({ agentId: conversationId, cwd, plan, title })
+      stageChatPlan({ conversationId, cwd, plan, title })
       planSubmitted = true
       return true
     },

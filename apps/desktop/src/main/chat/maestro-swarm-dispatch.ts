@@ -1,3 +1,4 @@
+import type { ChatMode } from '../../shared/chat'
 import type {
   ConversationDispatchSettings,
   ConversationDispatchSettingsRequest,
@@ -12,17 +13,30 @@ export const MAESTRO_WORKER_FOOTER: string = [
   '- Before reporting, run the build, typecheck/lint and the affected tests (or add tests that cover the task) and report each result. Do not report success for a check you did not run.',
   '- For UI work, start the dev server in a drawer terminal (terminal_create/terminal_run), open it in the embedded browser, verify it against the reference you were given, and say what you checked.',
   '- If you are asked to integrate the feature branch after a merge conflict, merge it into your branch, resolve the conflict, re-run the checks above and report again.',
+  '- Interactive user tools (ask_question, review_plan) are disabled. Implement directly; if blocked by missing requirements or a major architectural tradeoff, stop and report the concrete blocker and options to the orchestrator in your final answer.',
   '- Your final answer is the report: what changed, the branch, the last commit SHA, the validation results, and open points.',
 ].join('\n')
 
-export function composeMaestroWorkerPrompt(input: { instructions?: string; task: string }): string {
+export const MAESTRO_PLAN_WORKER_FOOTER: string = [
+  '# Planning contract (from Maestro)',
+  '- You are in read-only Plan mode in your own worktree and branch. Do not modify files or run mutating commands.',
+  '- Investigate the codebase thoroughly, design a concrete implementation plan (files, interfaces, edge cases, verification), and submit it to the Maestro orchestrator by calling `review_plan` with a Markdown plan and short title.',
+  '- Interactive user questions (`ask_question`) are disabled. If indispensable context is missing and prevents planning, stop and explain the concrete blocker to the Maestro orchestrator in your final answer instead of calling `review_plan`.',
+  '- Calling `review_plan` ends this turn and sends your plan to the Maestro orchestrator, who will approve (starting implementation in this conversation), request revisions, or cancel it.',
+].join('\n')
+
+export function composeMaestroWorkerPrompt(input: {
+  instructions?: string
+  task: string
+  mode?: ChatMode
+}): string {
   const sections: string[] = []
   const instructions = input.instructions?.trim()
   if (instructions) {
     sections.push(`# Role\n${instructions}`)
   }
   sections.push(`# Task\n${input.task.trim()}`)
-  sections.push(MAESTRO_WORKER_FOOTER)
+  sections.push(input.mode === 'plan' ? MAESTRO_PLAN_WORKER_FOOTER : MAESTRO_WORKER_FOOTER)
   return sections.join('\n\n')
 }
 

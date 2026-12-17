@@ -1231,6 +1231,7 @@ function initializeSchema(): void {
       conversation_id TEXT,
       branch TEXT,
       base_commit TEXT,
+      implement_mode TEXT,
       phase TEXT NOT NULL,
       changes_reason TEXT,
       review_round INTEGER NOT NULL DEFAULT 0,
@@ -1242,6 +1243,11 @@ function initializeSchema(): void {
     );
     CREATE INDEX IF NOT EXISTS maestro_swarm_tasks_conversation ON maestro_swarm_tasks(conversation_id);
   `)
+  const swarmCols = db.prepare('PRAGMA table_info(maestro_swarm_tasks)').all() as Array<{ name: string }>
+  if (!swarmCols.some((column) => column.name === 'implement_mode')) {
+    // Target implementation mode preserved across restart while a worker's plan awaits orchestrator review.
+    db.exec('ALTER TABLE maestro_swarm_tasks ADD COLUMN implement_mode TEXT;')
+  }
   // Messages between conversations: sent by an agent, reported back to the conversation that gave the work, or a
   // final answer brought back on request. The journal makes a repeated send replay instead of delivering twice, keeps
   // queued deliveries across restarts, and links the two conversations for later turns.

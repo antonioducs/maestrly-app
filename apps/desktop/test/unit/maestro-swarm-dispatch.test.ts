@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  MAESTRO_PLAN_WORKER_FOOTER,
   MAESTRO_WORKER_FOOTER,
   composeMaestroWorkerPrompt,
   resolveMaestroDispatchAgent,
@@ -284,6 +285,48 @@ describe('resolveMaestroDispatchAgent', () => {
       mode: 'design',
     })
   })
+  it('resolves a plan resource with mode plan when plan is supported', async () => {
+    const planner = makeResource({
+      id: 'architect',
+      mode: 'plan',
+      candidates: [{ providerId: 'anthropic', modelId: 'claude-opus', effort: 'high' }],
+    })
+    const resolvedSettings = {
+      providerId: 'anthropic',
+      modelId: 'claude-opus',
+      reasoning: 'high',
+      fastMode: false,
+      mode: 'plan' as const,
+    }
+    const resolve = vi
+      .fn<(requested: ConversationDispatchSettingsRequest) => Promise<ResolvedConversationDispatchSettings>>()
+      .mockResolvedValue({
+        ok: true,
+        settings: resolvedSettings,
+        inherited: [],
+      })
+
+    const result = await resolveMaestroDispatchAgent({
+      pool: [planner],
+      agentId: 'architect',
+      supportedModes: ['agent', 'design', 'plan', 'ask'],
+      resolve,
+    })
+
+    expect(resolve).toHaveBeenCalledWith({
+      providerId: 'anthropic',
+      modelId: 'claude-opus',
+      reasoning: 'high',
+      fastMode: false,
+      mode: 'plan',
+    })
+    expect(result).toEqual({
+      ok: true,
+      resource: planner,
+      settings: resolvedSettings,
+      mode: 'plan',
+    })
+  })
 })
 
 describe('composeMaestroWorkerPrompt', () => {
@@ -322,6 +365,19 @@ describe('composeMaestroWorkerPrompt', () => {
     })
     expect(blankInstructions).not.toContain('# Role')
     expect(blankInstructions).toBe(withoutInstructions)
+  })
+
+  it('uses MAESTRO_PLAN_WORKER_FOOTER when composed for plan mode and forbids interactive tools in implementation mode', () => {
+    const planPrompt = composeMaestroWorkerPrompt({
+      instructions: 'Design carefully.',
+      task: 'Plan the migration.',
+      mode: 'plan',
+    })
+    expect(planPrompt).toBe(`# Role\nDesign carefully.\n\n# Task\nPlan the migration.\n\n${MAESTRO_PLAN_WORKER_FOOTER}`)
+    expect(MAESTRO_PLAN_WORKER_FOOTER).toContain('review_plan')
+    expect(MAESTRO_PLAN_WORKER_FOOTER).toContain('Maestro orchestrator')
+    expect(MAESTRO_WORKER_FOOTER).toContain('ask_question')
+    expect(MAESTRO_WORKER_FOOTER).toContain('review_plan')
   })
 })
 

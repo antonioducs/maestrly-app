@@ -40,3 +40,10 @@ export const PLAN_GUARD_PROMPT =
   'nothing reached the Plan tab. Submit now, with `review_plan`, the plan you just wrote. Do not investigate ' +
   'again and do not repeat the plan as text. If you cannot write a plan because the user has to decide ' +
   'something first, ask with `ask_question` instead.'
+
+/** Plan-mode guard prompt for Maestro worker turns (no Plan tab / no interactive user questions). */
+export const MAESTRO_PLAN_GUARD_PROMPT =
+  'Host guard: this Maestro worker conversation is in Plan mode, and your last turn ended without calling ' +
+  '`review_plan`, so no plan reached the Maestro orchestrator. Submit now, with `review_plan`, the concrete ' +
+  'implementation plan you prepared. Do not investigate again and do not repeat the plan as text. If you are ' +
+  'genuinely blocked by missing information, explain the concrete blocker in your final answer instead.'
