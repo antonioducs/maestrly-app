@@ -83,6 +83,7 @@ function makeTask(patch: Partial<MaestroSwarmTask> = {}): MaestroSwarmTask {
     conversationId: 'conv-worker-1',
     branch: 'maestro/a',
     baseCommit: 'abc123',
+    implementMode: null,
     phase: 'implementing',
     changesReason: null,
     reviewRound: 0,

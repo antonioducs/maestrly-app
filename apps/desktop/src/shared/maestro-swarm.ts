@@ -1,5 +1,7 @@
 export type MaestroSwarmPhase =
   | 'queued'
+  | 'planning'
+  | 'plan_review'
   | 'implementing'
   | 'delivered'
   | 'reviewing'
@@ -7,10 +9,21 @@ export type MaestroSwarmPhase =
   | 'merged'
   | 'blocked'
   | 'failed'
+  | 'cancelled'
+
+export type MaestroSwarmImplementMode = 'agent' | 'design'
 
 export type MaestroSwarmChangesReason = 'review' | 'conflict'
 
-export const MAESTRO_SWARM_HOST_PHASES: readonly MaestroSwarmPhase[] = ['implementing', 'delivered', 'merged', 'failed']
+export const MAESTRO_SWARM_HOST_PHASES: readonly MaestroSwarmPhase[] = [
+  'planning',
+  'plan_review',
+  'implementing',
+  'delivered',
+  'merged',
+  'failed',
+  'cancelled',
+]
 
 export interface MaestroSwarmTask {
   orchestratorConversationId: string
@@ -22,6 +35,8 @@ export interface MaestroSwarmTask {
   branch: string | null
   /** Commit the worker branch started from; a branch still at it has nothing to merge. */
   baseCommit: string | null
+  /** Mode the worker transitions into when its approved plan enters implementation ('agent' or 'design'). */
+  implementMode: MaestroSwarmImplementMode | null
   phase: MaestroSwarmPhase
   changesReason: MaestroSwarmChangesReason | null
   reviewRound: number
@@ -81,7 +96,7 @@ export function renderMaestroSwarmState(tasks: MaestroSwarmTask[]): string {
     '| --- | --- | --- | --- | --- | --- | --- | --- |',
     ...rows,
     '',
-    'Host-owned phases: implementing, delivered, merged, failed. Update the others with swarm_update.',
+    'Host-owned phases: planning, plan_review, implementing, delivered, merged, failed, cancelled. Update the others with swarm_update.',
   ].join('\n')
 }
 

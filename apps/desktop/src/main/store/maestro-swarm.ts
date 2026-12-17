@@ -1,5 +1,10 @@
 import { getDb } from './db'
-import type { MaestroSwarmChangesReason, MaestroSwarmPhase, MaestroSwarmTask } from '../../shared/maestro-swarm'
+import type {
+  MaestroSwarmChangesReason,
+  MaestroSwarmImplementMode,
+  MaestroSwarmPhase,
+  MaestroSwarmTask,
+} from '../../shared/maestro-swarm'
 
 interface MaestroSwarmTaskRow {
   orchestratorConversationId: string
@@ -10,6 +15,7 @@ interface MaestroSwarmTaskRow {
   conversationId: string | null
   branch: string | null
   baseCommit: string | null
+  implementMode: string | null
   phase: MaestroSwarmPhase
   changesReason: MaestroSwarmChangesReason | null
   reviewRound: number
@@ -27,6 +33,7 @@ const COLUMNS = `orchestrator_conversation_id AS orchestratorConversationId,
   conversation_id AS conversationId,
   branch,
   base_commit AS baseCommit,
+  implement_mode AS implementMode,
   phase,
   changes_reason AS changesReason,
   review_round AS reviewRound,
@@ -34,6 +41,10 @@ const COLUMNS = `orchestrator_conversation_id AS orchestratorConversationId,
   merged_commit AS mergedCommit,
   created_at AS createdAt,
   updated_at AS updatedAt`
+
+function parseImplementMode(value: string | null): MaestroSwarmImplementMode | null {
+  return value === 'agent' || value === 'design' ? value : null
+}
 
 function parseDependsOn(raw: string): string[] {
   try {
@@ -55,6 +66,7 @@ function fromRow(row: MaestroSwarmTaskRow | undefined): MaestroSwarmTask | null 
     conversationId: row.conversationId,
     branch: row.branch,
     baseCommit: row.baseCommit,
+    implementMode: parseImplementMode(row.implementMode),
     phase: row.phase,
     changesReason: row.changesReason,
     reviewRound: Number(row.reviewRound),
@@ -74,6 +86,18 @@ export function listMaestroSwarmTasks(orchestratorConversationId: string): Maest
        ORDER BY created_at ASC, rowid ASC`
     )
     .all(orchestratorConversationId) as unknown as MaestroSwarmTaskRow[]
+  return rows.map((row) => fromRow(row)!).filter(Boolean)
+}
+
+export function listMaestroSwarmTasksByPhase(phase: MaestroSwarmPhase): MaestroSwarmTask[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT ${COLUMNS}
+       FROM maestro_swarm_tasks
+       WHERE phase = ?
+       ORDER BY created_at ASC, rowid ASC`
+    )
+    .all(phase) as unknown as MaestroSwarmTaskRow[]
   return rows.map((row) => fromRow(row)!).filter(Boolean)
 }
 
@@ -122,6 +146,7 @@ export function upsertMaestroSwarmTask(task: MaestroSwarmTask): void {
          conversation_id,
          branch,
          base_commit,
+         implement_mode,
          phase,
          changes_reason,
          review_round,
@@ -130,7 +155,7 @@ export function upsertMaestroSwarmTask(task: MaestroSwarmTask): void {
          created_at,
          updated_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(orchestrator_conversation_id, task_key) DO UPDATE SET
          title = excluded.title,
          resource_id = excluded.resource_id,
@@ -138,6 +163,7 @@ export function upsertMaestroSwarmTask(task: MaestroSwarmTask): void {
          conversation_id = excluded.conversation_id,
          branch = excluded.branch,
          base_commit = excluded.base_commit,
+         implement_mode = excluded.implement_mode,
          phase = excluded.phase,
          changes_reason = excluded.changes_reason,
          review_round = excluded.review_round,
@@ -154,6 +180,7 @@ export function upsertMaestroSwarmTask(task: MaestroSwarmTask): void {
       task.conversationId,
       task.branch,
       task.baseCommit,
+      task.implementMode,
       task.phase,
       task.changesReason,
       task.reviewRound,
