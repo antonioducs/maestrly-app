@@ -23,6 +23,7 @@ import { commandShellEnvironment } from '../tools/command-shell'
 import { listEffectiveAgents } from '../virtual-subagents'
 import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import type { CursorAgentBinding } from './session-store'
 
 export interface CursorBindingCompatibilityInput {
@@ -150,15 +151,20 @@ export async function buildCursorHarnessContext(
     generatedInterfaces: generatedInterfacesEnabled(),
   }).stablePrefix
   const memoryGuidance = args.projectId === null ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE
+  const maestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
   const instructions = [
     basePrompt,
     'You are running inside Maestrly through the official Cursor Agent SDK runtime.',
     `Maestrly mode: ${args.mode}.`,
     'Use ONLY the custom tools offered to you; do not attempt tools you were not given.',
-    ...(allowPlanReview
-      ? ['The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.']
+    ...(allowPlanReview && (!maestroWorker || args.mode === 'plan')
+      ? [
+          maestroWorker
+            ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
+            : 'The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.',
+        ]
       : []),
-    'The `ask_question` tool asks the user a question and waits for the answer.',
+    ...(maestroWorker ? [] : ['The `ask_question` tool asks the user a question and waits for the answer.']),
     // The Maestrly base layout already carries the contract and the memory guidance.
     ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
     ...(basePrompt.includes(memoryGuidance) ? [] : [memoryGuidance]),

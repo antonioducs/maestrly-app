@@ -46,6 +46,10 @@ export interface PlanDecisionResult {
   revisionVersion?: number
 }
 
+export interface PlanManagedByMaestro {
+  orchestratorConversationId: string
+}
+
 export interface PlanSubmitInput {
   agentId: string
   cwd: string
@@ -53,6 +57,7 @@ export interface PlanSubmitInput {
   sessionId?: string
   planFilePath?: string
   title?: string
+  managedByMaestro?: PlanManagedByMaestro
 }
 
 /** Renderer payload when a plan arrives for review. */
@@ -64,6 +69,7 @@ export interface PlanReceived {
   title?: string
   version: number
   previousPlan: string | null
+  managedByMaestro?: PlanManagedByMaestro
 }
 
 interface Pending extends PlanSubmitInput {
@@ -160,10 +166,12 @@ function registerPlan(input: PlanSubmitInput): void {
     title: input.title,
     version,
     previousPlan,
+    ...(input.managedByMaestro ? { managedByMaestro: input.managedByMaestro } : {}),
   }
   // Broadcast to mainWindow for App indicators/drawer opening and to the docked/floating plan panel.
   emitPlanEvent(input.agentId, 'plan:received', payload)
-  onPlanReceived?.(input.agentId) // alert respects sound settings and registry deduplication
+  // Maestro-managed worker plans are reviewed by the orchestrator, not by the person.
+  if (!input.managedByMaestro) onPlanReceived?.(input.agentId)
 }
 
 /**
@@ -192,6 +200,7 @@ export function getPending(agentId: string): PlanReceived | null {
     title: p.title,
     version: p.version,
     previousPlan: p.previousPlan,
+    ...(p.managedByMaestro ? { managedByMaestro: p.managedByMaestro } : {}),
   }
 }
 

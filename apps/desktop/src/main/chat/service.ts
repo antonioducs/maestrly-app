@@ -6,7 +6,7 @@ import { resolveConversationExecutionContext } from '../conversation-context'
 import { ensureStandaloneConversationDirectory } from '../standalone-conversation-service'
 import { nameStandaloneConversationFromText } from '../standalone-conversation-title'
 import { autonomousPolicy } from './autonomous'
-import { PLAN_GUARD_PROMPT, shouldGuardPlanSubmission } from './plan-guard'
+import { MAESTRO_PLAN_GUARD_PROMPT, PLAN_GUARD_PROMPT, shouldGuardPlanSubmission } from './plan-guard'
 import { emitChatHost } from './host-events'
 import {
   chatSubscribersOf,
@@ -26,6 +26,7 @@ import {
   recordHumanTurnOrigin,
 } from './conversation-dispatch-authorization'
 import { clearLinkedTurnOrigin, recordLinkedTurnOrigin } from './conversation-link-authorization'
+import { clearMaestroWorkerTurn, currentMaestroWorkerTurn, recordMaestroWorkerTurn } from './maestro-worker-turn'
 import { assistantActionBudget } from '../assistant/action-budget'
 import type { ConversationDispatchSettings } from '../../shared/conversation-dispatch'
 import { admitMaestroReturns } from '../store/maestro-queue'
@@ -3745,7 +3746,9 @@ async function currentChatHistoryStats(
             disabledAppToolGroups: appAccess.disabledGroups,
             maestrlyUltra: effort.ok && effort.maestrlyUltra,
           })
-          const names = new Set(builtinToolNamesForMode(mode))
+          const names = new Set(
+            builtinToolNamesForMode(mode, { maestroWorker: Boolean(currentMaestroWorkerTurn(conversationId)) })
+          )
           if (await generateImageToolEnabled(conversationId, mode)) names.add(GENERATE_IMAGE_TOOL_NAME)
           if (skills.length) names.add('use_skill')
           if (agents.length) names.add('task')
@@ -3883,6 +3886,8 @@ interface StartSendOpts {
   planGuardContinued?: boolean
   /** Model fallback chain frozen when the person's turn started; a continuation runs on its current candidate. */
   modelFallback?: RootModelFallbackState
+  /** Explicit Maestro orchestrator owning this worker turn (set for plan approve/revise turns and continuations). */
+  maestroWorker?: { orchestratorConversationId: string }
 }
 
 /** Announces a model switch to the conversation's window (the same channel as an account switch). */
@@ -5042,6 +5047,7 @@ async function startSendAttempt(
     operation.pendingMessage = undefined
     markReviewReportsDelivered(conversationId, reviewDeliveries)
     // Provenance is decided here, at admission, from how the turn entered — never from transcript roles.
+    let maestroWorkerOrchestratorId: string | null = null
     if (isHumanTurnAdmission(opts)) {
       recordHumanTurnOrigin({
         token: run,
@@ -5050,22 +5056,45 @@ async function startSendAttempt(
         text: typeof text === 'string' ? text : '',
         signal: controller.signal,
       })
-    } else if (opts?.peerMessage || opts?.dispatchSeed) {
-      // Started by another conversation: it may answer and follow up with linked conversations.
-      recordLinkedTurnOrigin({
-        token: run,
-        conversationId,
-        messageId: userMessageId,
-        peerConversationId: admittedMessage.peer?.batch
-          ? null
-          : (opts.peerMessage?.fromConversationId ?? opts.dispatchSeed!.sourceConversationId),
-        ...(admittedMessage.peer?.batch
-          ? { peerConversationIds: admittedMessage.peer.batch.map((item) => item.fromConversationId) }
-          : {}),
-        hop: opts.peerMessage?.hop ?? 1,
-        reportBack: opts.peerMessage?.reportBack ?? opts.dispatchSeed?.reportBack ?? false,
-        signal: controller.signal,
-      })
+    } else {
+      if (opts?.peerMessage || opts?.dispatchSeed) {
+        // Started by another conversation: it may answer and follow up with linked conversations.
+        recordLinkedTurnOrigin({
+          token: run,
+          conversationId,
+          messageId: userMessageId,
+          peerConversationId: admittedMessage.peer?.batch
+            ? null
+            : (opts.peerMessage?.fromConversationId ?? opts.dispatchSeed!.sourceConversationId),
+          ...(admittedMessage.peer?.batch
+            ? { peerConversationIds: admittedMessage.peer.batch.map((item) => item.fromConversationId) }
+            : {}),
+          hop: opts.peerMessage?.hop ?? 1,
+          reportBack: opts.peerMessage?.reportBack ?? opts.dispatchSeed?.reportBack ?? false,
+          signal: controller.signal,
+        })
+      }
+      if (opts?.maestroWorker?.orchestratorConversationId) {
+        maestroWorkerOrchestratorId = opts.maestroWorker.orchestratorConversationId
+      } else if (
+        opts?.dispatchSeed &&
+        getConversation(opts.dispatchSeed.sourceConversationId)?.experience === 'maestro'
+      ) {
+        maestroWorkerOrchestratorId = opts.dispatchSeed.sourceConversationId
+      } else if (
+        opts?.peerMessage &&
+        getConversation(opts.peerMessage.fromConversationId)?.experience === 'maestro'
+      ) {
+        maestroWorkerOrchestratorId = opts.peerMessage.fromConversationId
+      }
+      if (maestroWorkerOrchestratorId) {
+        recordMaestroWorkerTurn({
+          token: run,
+          conversationId,
+          orchestratorConversationId: maestroWorkerOrchestratorId,
+          signal: controller.signal,
+        })
+      }
     }
     // Run by the app in the person's conversation (plan implementation, continuations, messages from other
     // conversations): may start conversations only if the owner turned the confirmation off.
@@ -5844,7 +5873,9 @@ async function startSendAttempt(
             planReviewAvailable: !isBotMode() && !opts?.botAdmission && !autonomousPolicy(conversationId),
           })
         ) {
-          planGuardContinuation = { prompt: PLAN_GUARD_PROMPT }
+          planGuardContinuation = {
+            prompt: maestroWorkerOrchestratorId ? MAESTRO_PLAN_GUARD_PROMPT : PLAN_GUARD_PROMPT,
+          }
           return
         }
         // A plugin Stop hook may keep the agent going: its reason becomes an internal prompt, at most
@@ -5983,6 +6014,7 @@ async function startSendAttempt(
         if (active.get(conversationId) === run) active.delete(conversationId)
         clearHumanTurnOrigin(conversationId, run)
         clearLinkedTurnOrigin(conversationId, run)
+        clearMaestroWorkerTurn(conversationId, run)
         assistantActionBudget.clear(`message:${userMessageId}`)
         turnSnapshot?.end(run.messageId || null)
         releaseCwdActivityOnce()
@@ -5998,6 +6030,9 @@ async function startSendAttempt(
           ...(opts?.botAdmission ? { botAdmission: opts.botAdmission } : {}),
           ...(opts?.remoteAdmission ? { remoteAdmission: true } : {}),
           ...(opts?.runnerSignal ? { runnerSignal: opts.runnerSignal } : {}),
+          ...(maestroWorkerOrchestratorId
+            ? { maestroWorker: { orchestratorConversationId: maestroWorkerOrchestratorId } }
+            : {}),
         }
         releaseStrictSelection?.()
         // Model fallback: a continuation carries the frozen chain on; otherwise this attempt settles its circuits.
@@ -6061,18 +6096,14 @@ async function startSendAttempt(
             ...keptModelFallback,
             ...guard.opts,
             internal: true,
+            onOutcome: (continuationOutcome) => {
+              run.settleOutcome(continuationOutcome)
+            },
             onComplete: (result) => {
               try {
                 opts?.onComplete?.(result)
               } catch {
                 // The external callback does not govern the guard lifecycle.
-              }
-              if (result.outcome === 'success') {
-                run.settleOutcome({ status: 'success', assistantMessageId: null })
-              } else if (result.outcome === 'cancelled') {
-                run.settleOutcome({ status: 'cancelled', assistantMessageId: null })
-              } else {
-                run.settleOutcome({ status: 'error', error: `${guard.failure}-failed`, assistantMessageId: null })
               }
             },
           })
