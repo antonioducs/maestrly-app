@@ -129,7 +129,14 @@ export interface CodexSubscriptionServiceTier {
   description: string
 }
 
-export interface CodexSubscriptionModel {
+/** Null means this catalog version did not publish a valid boolean. */
+interface CodexModelCapabilities {
+  supportsExperimentalContext: boolean | null
+  supportsParallelToolCalls: boolean | null
+  supportsReasoningEffortUpdates: boolean | null
+}
+
+export interface CodexSubscriptionModel extends CodexModelCapabilities {
   id: string
   model: string
   displayName: string
@@ -150,10 +157,7 @@ export interface CodexSubscriptionModel {
   maxContextWindow: number | null
   /** Published percentage for converting the nominal setting to the effective window. */
   effectiveContextWindowPercent: number | null
-  /** Tri-state runtime capability: null means this catalog version did not publish the field. */
-  supportsExperimentalContext: boolean | null
   preferWebsockets: boolean | null
-  supportsParallelToolCalls: boolean | null
   toolMode: string | null
   multiAgentVersion: number | null
   useResponsesLite: boolean | null
@@ -229,7 +233,7 @@ interface RawModelPage {
   nextCursor: unknown
 }
 
-interface CachedModelContextWindow {
+interface CachedModelMetadata extends CodexModelCapabilities {
   contextWindow: number | null
   nominalContextWindow: number | null
   maxContextWindow: number | null
@@ -395,6 +399,17 @@ function publishedString(...values: unknown[]): string | null {
   return null
 }
 
+function parseModelCapabilities(value: Record<string, unknown>): CodexModelCapabilities {
+  return {
+    supportsExperimentalContext: publishedBoolean(value.supportsExperimentalContext, value.supports_experimental_context),
+    supportsParallelToolCalls: publishedBoolean(value.supportsParallelToolCalls, value.supports_parallel_tool_calls),
+    supportsReasoningEffortUpdates: publishedBoolean(
+      value.supportsReasoningEffortUpdates,
+      value.supports_reasoning_effort_updates
+    ),
+  }
+}
+
 function parseModel(value: unknown): CodexSubscriptionModel {
   if (!isRecord(value)) throw new CodexAppServerProtocolError('model/list returned a non-object model entry')
   const id = stringOr(value.id, stringOr(value.model))
@@ -431,12 +446,8 @@ function parseModel(value: unknown): CodexSubscriptionModel {
     nominalContextWindow,
     maxContextWindow,
     effectiveContextWindowPercent,
-    supportsExperimentalContext: publishedBoolean(
-      value.supportsExperimentalContext,
-      value.supports_experimental_context
-    ),
+    ...parseModelCapabilities(value),
     preferWebsockets: publishedBoolean(value.preferWebsockets, value.prefer_websockets),
-    supportsParallelToolCalls: publishedBoolean(value.supportsParallelToolCalls, value.supports_parallel_tool_calls),
     toolMode: publishedString(value.toolMode, value.tool_mode),
     multiAgentVersion: positiveInteger(value.multiAgentVersion) ?? positiveInteger(value.multi_agent_version),
     useResponsesLite: publishedBoolean(value.useResponsesLite, value.use_responses_lite),
@@ -1231,7 +1242,7 @@ export class CodexSubscriptionManager {
       if (!Array.isArray(page.data)) throw new CodexAppServerProtocolError('model/list returned invalid data')
       models.push(...page.data.map(parseModel))
 
-      if (page.nextCursor === null || page.nextCursor === undefined) return this.enrichModelContextWindows(models)
+      if (page.nextCursor === null || page.nextCursor === undefined) return this.enrichModelMetadata(models)
       if (typeof page.nextCursor !== 'string' || !page.nextCursor) {
         throw new CodexAppServerProtocolError('model/list returned an invalid nextCursor')
       }
@@ -1276,14 +1287,13 @@ export class CodexSubscriptionManager {
   }
 
   /**
-   * `model/list` may still omit limits. The runtime stores the remote catalog in app-owned CODEX_HOME with
-   * `context_window`, `max_context_window`, and `effective_context_window_percent`; read all three by slug,
-   * failing open. Public observations replace only the corresponding nominal setting.
+   * Fill missing model/list capabilities and window limits from the app-owned catalog by exact slug.
+   * Public window observations replace only the corresponding nominal setting.
    */
-  private async enrichModelContextWindows(
+  private async enrichModelMetadata(
     models: readonly CodexSubscriptionModel[]
   ): Promise<readonly CodexSubscriptionModel[]> {
-    const cached = new Map<string, CachedModelContextWindow>()
+    const cached = new Map<string, CachedModelMetadata>()
     try {
       const file = path.join(this.codexHome, 'models_cache.json')
       const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
@@ -1293,8 +1303,8 @@ export class CodexSubscriptionManager {
         const nominalContextWindow = positiveInteger(entry.context_window)
         const maxContextWindow = positiveInteger(entry.max_context_window)
         const effectiveContextWindowPercent = normalizeCodexContextWindowPercent(entry.effective_context_window_percent)
-        if (!nominalContextWindow && !maxContextWindow && effectiveContextWindowPercent === null) continue
         cached.set(entry.slug, {
+          ...parseModelCapabilities(entry),
           contextWindow: estimateCodexEffectiveContextWindow(nominalContextWindow, effectiveContextWindowPercent),
           nominalContextWindow,
           maxContextWindow,
@@ -1306,27 +1316,31 @@ export class CodexSubscriptionManager {
     }
 
     return models.map((model) => {
-      const cachedWindow = cached.get(model.id) ?? cached.get(model.model)
-      const nominalContextWindow = cachedWindow?.nominalContextWindow ?? model.nominalContextWindow
+      const metadata = cached.get(model.id) ?? cached.get(model.model)
+      const nominalContextWindow = metadata?.nominalContextWindow ?? model.nominalContextWindow
       const observation =
         this.findObservedModelContextWindow([model.id, model.model], nominalContextWindow) ??
         this.findObservedModelContextWindow([model.id, model.model], null)
       return {
         ...model,
+        supportsExperimentalContext: model.supportsExperimentalContext ?? metadata?.supportsExperimentalContext ?? null,
+        supportsParallelToolCalls: model.supportsParallelToolCalls ?? metadata?.supportsParallelToolCalls ?? null,
+        supportsReasoningEffortUpdates:
+          model.supportsReasoningEffortUpdates ?? metadata?.supportsReasoningEffortUpdates ?? null,
         nominalContextWindow,
         maxContextWindow: maximumPositiveInteger(
-          cachedWindow?.maxContextWindow,
+          metadata?.maxContextWindow,
           model.maxContextWindow,
           observation?.maxContextWindow,
           codexLongContextWindowOverride(model.id),
           codexLongContextWindowOverride(model.model)
         ),
         effectiveContextWindowPercent:
-          cachedWindow?.effectiveContextWindowPercent ??
+          metadata?.effectiveContextWindowPercent ??
           model.effectiveContextWindowPercent ??
           observation?.effectiveContextWindowPercent ??
           null,
-        contextWindow: observation?.contextWindow ?? cachedWindow?.contextWindow ?? model.contextWindow,
+        contextWindow: observation?.contextWindow ?? metadata?.contextWindow ?? model.contextWindow,
       }
     })
   }

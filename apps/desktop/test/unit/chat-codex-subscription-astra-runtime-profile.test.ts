@@ -57,6 +57,7 @@ const astra = (patch: Partial<CodexSubscriptionModel> = {}): CodexSubscriptionMo
   maxContextWindow: 800_000,
   effectiveContextWindowPercent: 80,
   supportsExperimentalContext: null,
+  supportsReasoningEffortUpdates: null,
   preferWebsockets: true,
   supportsParallelToolCalls: true,
   toolMode: 'code_mode_only',

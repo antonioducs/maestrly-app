@@ -706,6 +706,7 @@ function astraRuntimeModel(): NonNullable<RunCodexSubscriptionChatArgs['runtimeM
     maxContextWindow: 1_000,
     effectiveContextWindowPercent: 100,
     supportsExperimentalContext: null,
+    supportsReasoningEffortUpdates: null,
     preferWebsockets: true,
     supportsParallelToolCalls: true,
     toolMode: 'code_mode_only',
@@ -10266,7 +10267,7 @@ describe('Codex subscription runner', () => {
     expect((client.startThreadCalls[2] as Record<string, any>).personality).toBe('pragmatic')
   })
 
-  async function startControlledTurn(client: FakeCodexClient) {
+  async function startControlledTurn(client: FakeCodexClient, model = astraRuntimeModel()) {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_astra_controls', 'start long task', 1)
@@ -10281,8 +10282,9 @@ describe('Codex subscription runner', () => {
     })
     const controls: CodexActiveTurnControlPort[] = []
     const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
-    args.selection = { providerId: 'builtin_codex_subscription', modelId: 'gpt-6-astra' }
-    args.runtimeModel = astraRuntimeModel()
+    args.selection = { providerId: 'builtin_codex_subscription', modelId: model.id }
+    args.runtimeModel = model
+    args.eligibleChatGptSession = true
     args.onTurnControl = (control) => {
       if (control) controls.push(control)
     }
@@ -10312,6 +10314,69 @@ describe('Codex subscription runner', () => {
     expect(client.steerTurnCalls).toEqual([])
     expect(client.updateTurnSettingsCalls).toEqual([])
     await finish()
+  })
+
+  const throughMax = ['low', 'medium', 'high', 'xhigh', 'max']
+  const throughUltra = [...throughMax, 'ultra']
+  it.each([
+    // Visible catalog entries, with no async capability in the app-server handshake.
+    ['gpt-6.3-astra', true, false, [...throughUltra, 'persistent']],
+    ['gpt-6.2-astra', true, false, throughUltra],
+    ['gpt-6.2-sol', true, false, throughUltra],
+    ['gpt-6.1-terra', true, false, throughUltra],
+    ['gpt-6.1-sol', true, false, throughUltra],
+    ['gpt-6-astra', true, true, throughUltra],
+    ['gpt-6-sol', true, true, throughUltra],
+    ['gpt-6-luna', true, true, throughMax],
+    ['gpt-5.6-luna', false, false, throughMax],
+  ] as const)('resolves turn controls for %s', async (id, live, experimental, efforts) => {
+    const client = new FakeCodexClient()
+    client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    const { control, finish } = await startControlledTurn(client, {
+      ...astraRuntimeModel(),
+      id,
+      model: id,
+      supportsReasoningEffortUpdates: live,
+      supportsExperimentalContext: experimental,
+      supportsParallelToolCalls: null,
+      supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort, description: '' })),
+    })
+    try {
+      expect(control).toMatchObject({
+        midTurnSteering: true,
+        liveReasoningUpdate: live,
+        liveReasoningEfforts: efforts,
+        liveReasoningReset: false,
+      })
+      const originalAstra = id === 'gpt-6-astra'
+      expect(chatDiagMock).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'codex-subscription-harness-profile',
+        model: id,
+        asyncQuestions: false,
+        nativeCompaction: false,
+        experimentalContext: false,
+        effectiveCapabilities: {
+          steering: true,
+          configurationUpdates: live,
+          parallelTools: true,
+          asyncTools: false,
+          compaction: false,
+          experimentalContext: false,
+          responsesTools: originalAstra,
+          persistedReasoning: originalAstra,
+          encryptedReasoning: originalAstra,
+          reasoningContext: originalAstra,
+        },
+      }))
+      const { config } = client.startThreadCalls[0] as { config: Record<string, unknown> }
+      expect(config['features.step_model_switching']).toBe(live ? true : undefined)
+      if (!live) {
+        await expect(control.updateReasoning('high')).resolves.toBe('target-unavailable')
+        expect(client.updateTurnSettingsCalls).toEqual([])
+      }
+    } finally {
+      await finish()
+    }
   })
 
   it('ignores a settings reply that arrives after the target turn finishes', async () => {

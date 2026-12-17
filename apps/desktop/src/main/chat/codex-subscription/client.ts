@@ -201,7 +201,6 @@ export class CodexAppServerClient {
   private pendingProbe?: Promise<void>
   private probeAttempts = 0
   private readonly turnControlCache: CodexTurnControlCacheEntry
-  private exhaustedControls?: CodexTurnControlCapabilities
   private _initializeResult: CodexInitializeResponse | null = null
   private serverRequestHandler: CodexServerRequestHandler | undefined
   private _state: CodexAppServerState = 'starting'
@@ -319,6 +318,7 @@ export class CodexAppServerClient {
     if (
       !this.turnControlProbe ||
       this.state !== 'ready' ||
+      this.probeAttempts >= MAX_TURN_CONTROL_PROBES ||
       (previous?.turnSteer !== undefined && previous.turnSettingsUpdate !== undefined)
     ) {
       return Promise.resolve()
@@ -345,18 +345,14 @@ export class CodexAppServerClient {
         const controls = this.turnControlCapabilities
         const unavailable = (['turnSteer', 'turnSettingsUpdate'] as const).filter((key) => controls?.[key] === undefined)
         if (!unavailable.length) return
-        // Exhaustion applies to this connection only. Leave the shared cache inconclusive.
-        this.exhaustedControls = {
-          turnSteer: controls?.turnSteer ?? false,
-          turnSettingsUpdate: controls?.turnSettingsUpdate ?? false,
-        }
+        // Stop attempts on this connection. Unknown stays disabled by the adapter without inventing a rejection.
         chatDiag({ kind: 'codex-subscription-turn-controls-probe-limit', runtimeVersion: version, unavailable })
       })
     return this.pendingProbe
   }
 
   get turnControlCapabilities(): CodexTurnControlCapabilities | undefined {
-    return this.exhaustedControls ?? this.turnControlCache.settled
+    return this.turnControlCache.settled
   }
 
   get initializeResult(): CodexInitializeResponse {
@@ -947,36 +943,43 @@ export async function probeCodexTurnControls(
     config: CODEX_NATIVE_INTEGRATIONS_OFF,
     ...(dynamicTools ? { dynamicTools } : {}),
   }
-  let threadId: string | undefined
-  let turnSteer: ControlEvidence | undefined
-  let turnSettingsUpdate: ControlEvidence | undefined
-  try {
-    const checkSettings = known.turnSettingsUpdate === undefined
-    let started: CodexThreadStartResponse
-    try {
-      started = await client.startThread(
-        checkSettings ? { ...params, config: { ...params.config, ...CODEX_LIVE_SETTINGS_CONFIG } } : params,
-        options
-      )
-    } catch (error) {
-      // Retry without optional overrides, preserving the dynamic tool registration under validation.
-      if (
-        !checkSettings ||
-        !(error instanceof CodexAppServerRpcError) ||
-        !/\b(?:step_model_switching|config_tools)\b/i.test(error.message)
-      ) {
-        throw error
-      }
-      turnSettingsUpdate = probeFailure(error)
-      started = await client.startThread(params, options)
-    }
+  const startProbeThread = async (withSettings: boolean): Promise<string> => {
+    const started = await client.startThread(
+      withSettings ? { ...params, config: { ...params.config, ...CODEX_LIVE_SETTINGS_CONFIG } } : params,
+      options
+    )
     if (typeof started?.thread?.id !== 'string' || !started.thread.id.trim()) {
       throw new CodexAppServerProtocolError('thread/start did not return a thread id')
     }
-    threadId = started.thread.id
+    return started.thread.id
+  }
+  let threadId: string | undefined
+  let overrideStartErrorCode: ControlEvidence['code']
+  let threadStartErrorCode: ControlEvidence['code']
+  let turnSteer: ControlEvidence | undefined
+  let turnSettingsUpdate: ControlEvidence | undefined
+  try {
+    let checkSettings = known.turnSettingsUpdate === undefined
+    try {
+      threadId = await startProbeThread(checkSettings)
+    } catch (error) {
+      if (!checkSettings) throw error
+      checkSettings = false
+      const failure = probeFailure(error)
+      overrideStartErrorCode = failure.code
+      if (
+        error instanceof CodexAppServerRpcError &&
+        failure.outcome === 'rejected' &&
+        /\b(?:step_model_switching|config_tools)\b/i.test(error.message)
+      ) {
+        turnSettingsUpdate = { outcome: 'rejected', code: error.code }
+      }
+      // An optional feature must never block the steer probe or bypass dynamic tool validation.
+      threadId = await startProbeThread(false)
+    }
     const [steer, settings] = await Promise.all([
       known.turnSteer === undefined ? probeSteer(client, threadId, options) : undefined,
-      checkSettings && !turnSettingsUpdate ? probeSettings(client, threadId, options) : undefined,
+      checkSettings ? probeSettings(client, threadId, options) : undefined,
     ])
     turnSteer = steer
     turnSettingsUpdate ??= settings
@@ -985,9 +988,7 @@ export async function probeCodexTurnControls(
       turnSettingsUpdate: turnSettingsUpdate ? capability(turnSettingsUpdate.outcome) : known.turnSettingsUpdate,
     }
   } catch (error) {
-    const failure = probeFailure(error, threadId)
-    if (known.turnSteer === undefined) turnSteer = failure
-    if (known.turnSettingsUpdate === undefined) turnSettingsUpdate ??= failure
+    threadStartErrorCode = probeFailure(error).code
     throw error
   } finally {
     if (threadId) {
@@ -1001,8 +1002,11 @@ export async function probeCodexTurnControls(
     chatDiag({
       kind: 'codex-subscription-turn-controls-probe',
       runtimeVersion: version,
-      turnSteer,
-      turnSettingsUpdate,
+      overrideStartErrorCode,
+      threadStartErrorCode,
+      turnSteer: turnSteer ?? (known.turnSteer === undefined ? { outcome: 'notProbed' } : undefined),
+      turnSettingsUpdate:
+        turnSettingsUpdate ?? (known.turnSettingsUpdate === undefined ? { outcome: 'notProbed' } : undefined),
       durationMs: Math.round(performance.now() - startedAt),
     })
   }

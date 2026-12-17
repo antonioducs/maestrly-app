@@ -315,7 +315,9 @@ describe('CodexSubscriptionManager', () => {
 
   it('recovers from a transport failure at thread start and an overloaded steering handler', async () => {
     const client = await manager!.getClient()
-    vi.spyOn(client, 'startThread').mockRejectedValueOnce(new Error('Connection unavailable'))
+    vi.spyOn(client, 'startThread')
+      .mockRejectedValueOnce(new Error('Connection unavailable'))
+      .mockRejectedValueOnce(new Error('Connection unavailable'))
     vi.spyOn(client, 'steerTurn').mockRejectedValueOnce(new CodexAppServerRpcError('Overloaded', -32001, 'turn/steer', 1))
     await client.ensureTurnControls()
     expect(client.turnControlCapabilities).toBeUndefined()
@@ -387,12 +389,74 @@ describe('CodexSubscriptionManager', () => {
     expect(client.turnControlCapabilities?.turnSteer).toBeUndefined()
   })
 
+  it('probes steer on a plain thread after an unfamiliar override error, leaving settings unknown', async () => {
+    vi.mocked(chatDiag).mockClear()
+    await writeFile(fixturePath, fixtureSource.replace("case 'thread/start':", `
+    case 'thread/start':
+      if (message.params.config?.['features.step_model_switching'] || 'features.config_tools' in message.params.config) {
+        send({ id: message.id, error: { code: -32600, message: 'Invalid type for this configuration' } })
+        break
+      }
+    `))
+    const client = await manager!.getClient()
+    const starts = vi.spyOn(client, 'startThread')
+    const steer = vi.spyOn(client, 'steerTurn')
+    const settings = vi.spyOn(client, 'updateTurnSettings')
+    await Promise.all([client.ensureTurnControls(), client.ensureTurnControls()])
+    expect(starts).toHaveBeenCalledTimes(2)
+    expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: undefined })
+    expect(chatDiag).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'codex-subscription-turn-controls-probe',
+      overrideStartErrorCode: -32600,
+      turnSteer: expect.objectContaining({ outcome: 'supported' }),
+      turnSettingsUpdate: { outcome: 'notProbed' },
+    }))
+    for (let i = 0; i < 4; i++) await client.ensureTurnControls()
+    expect(starts).toHaveBeenCalledTimes(6)
+    expect(steer).toHaveBeenCalledOnce()
+    expect(settings).not.toHaveBeenCalled()
+    expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: undefined })
+  })
+
+  it('keeps a failed plain start separate from a named settings rejection', async () => {
+    vi.mocked(chatDiag).mockClear()
+    const client = await manager!.getClient()
+    const starts = vi.spyOn(client, 'startThread')
+      .mockRejectedValueOnce(new CodexAppServerRpcError('unknown field config_tools', -32600, 'thread/start', 1))
+      .mockRejectedValueOnce(new CodexAppServerRpcError('unknown field dynamicTools', -32600, 'thread/start', 2))
+    await client.ensureTurnControls()
+    expect(starts).toHaveBeenCalledTimes(2)
+    expect(client.turnControlCapabilities?.turnSteer).toBeUndefined()
+    expect(chatDiag).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'codex-subscription-turn-controls-probe',
+      turnSteer: { outcome: 'notProbed' },
+      turnSettingsUpdate: { outcome: 'rejected', code: -32600 },
+    }))
+  })
+
+  it('retries a transport failure without treating its text as a settings rejection', async () => {
+    const client = await manager!.getClient()
+    const starts = vi.spyOn(client, 'startThread').mockRejectedValueOnce(new Error('unknown field config_tools'))
+    await client.ensureTurnControls()
+    expect(starts).toHaveBeenCalledTimes(2)
+    expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: undefined })
+    await client.ensureTurnControls()
+    expect(client.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: true })
+  })
+
   it('also caps interrupted thread starts without recording a runtime rejection', async () => {
+    vi.mocked(chatDiag).mockClear()
     const client = await manager!.getClient()
     const starts = vi.spyOn(client, 'startThread').mockRejectedValue(new Error('Interrupted'))
     for (let i = 0; i < 5; i++) await client.ensureTurnControls()
-    expect(starts).toHaveBeenCalledTimes(3)
-    expect(client.turnControlCapabilities).toEqual({ turnSteer: false, turnSettingsUpdate: false })
+    expect(starts).toHaveBeenCalledTimes(6)
+    expect(client.turnControlCapabilities).toBeUndefined()
+    expect(chatDiag).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'codex-subscription-turn-controls-probe',
+      threadStartErrorCode: 'transport',
+      turnSteer: { outcome: 'notProbed' },
+      turnSettingsUpdate: { outcome: 'notProbed' },
+    }))
     await manager!.request('test/crash').catch(() => undefined)
     await client.waitForExit()
     const next = await manager!.getClient()
@@ -419,7 +483,7 @@ describe('CodexSubscriptionManager', () => {
     for (let i = 0; i < 6; i++) await Promise.all([first.ensureTurnControls(), first.ensureTurnControls()])
     expect(settings).toHaveBeenCalledTimes(3)
     expect(steer).toHaveBeenCalledTimes(1)
-    expect(first.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: false })
+    expect(first.turnControlCapabilities).toEqual({ turnSteer: true, turnSettingsUpdate: undefined })
     expect(chatDiag).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'codex-subscription-turn-controls-probe-limit',
       unavailable: ['turnSettingsUpdate'],
@@ -732,6 +796,33 @@ describe('CodexSubscriptionManager', () => {
       defaultVerbosity: 'medium',
       minimumClientVersion: '0.153.4',
     })
+  })
+
+  it('fills missing model capabilities by exact slug without replacing model/list denials', async () => {
+    const codexHome = path.join(userDataPath, 'codex-subscription')
+    await mkdir(codexHome, { recursive: true })
+    await writeFile(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+      models: [
+        { slug: 'model-priority', supports_reasoning_effort_updates: true },
+        {
+          slug: 'model-legacy-fast',
+          supports_reasoning_effort_updates: false,
+          supports_experimental_context: true,
+          supports_parallel_tool_calls: false,
+        },
+        { slug: 'model-standard', supports_reasoning_effort_updates: 'false' },
+      ],
+    }))
+    await writeFile(fixturePath, fixtureSource.replace('supportsPersonality: true',
+      'supportsPersonality: true, supportsReasoningEffortUpdates: false'))
+    const [priority, legacy, standard] = await manager!.listModels()
+    expect(priority.supportsReasoningEffortUpdates).toBe(false)
+    expect(legacy).toMatchObject({
+      supportsReasoningEffortUpdates: false,
+      supportsExperimentalContext: true,
+      supportsParallelToolCalls: false,
+    })
+    expect(standard.supportsReasoningEffortUpdates).toBeNull()
   })
 
   it('paginates and caches normalized models with supported Fast tiers', async () => {

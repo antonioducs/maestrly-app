@@ -2437,10 +2437,13 @@ export async function runCodexSubscriptionChat(
       modelId: currentModelId,
       flags: harnessFlagsAtAdmission,
       runtimeCapabilities: {
-        ...(model?.supportsExperimentalContext !== null && model?.supportsExperimentalContext !== undefined
+        ...(model?.supportsReasoningEffortUpdates != null
+          ? { configurationUpdates: model.supportsReasoningEffortUpdates }
+          : {}),
+        ...(model?.supportsExperimentalContext != null
           ? { experimentalContext: model.supportsExperimentalContext }
           : {}),
-        ...(model?.supportsParallelToolCalls !== null && model?.supportsParallelToolCalls !== undefined
+        ...(model?.supportsParallelToolCalls != null
           ? { parallelTools: model.supportsParallelToolCalls }
           : {}),
       },
