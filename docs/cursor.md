@@ -30,6 +30,13 @@ by Cursor. Token usage reported by the SDK is shown when available; remaining
 subscription quota is not inferred. If access fails, check the provider status
 and sign in again.
 
+Maestrly supplies local callbacks through `local.customTools`, exposed by the
+SDK as the `custom-user-tools` MCP server. The SDK fixes the set for each
+send. In chat and subagents, `get_tool_schemas` lists optional app tools and
+returns their schemas by name. `call_tool` runs a tool only after that lookup
+in the current turn, even when resuming a conversation. The original callback
+validates the input and applies hooks and permissions under the tool's own name.
+
 Cursor's SDK has its own license and service terms; see
 [Third-party notices](../THIRD_PARTY_NOTICES.md).
 

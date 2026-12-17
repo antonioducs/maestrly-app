@@ -1684,7 +1684,7 @@ describe('prompt cache in API-key turns', () => {
 
 type ModelMessageLike = { role: string; content: unknown }
 
-describe('automatic stops of a BYOK turn', () => {
+describe('BYOK tool steps and automatic stops', () => {
   const usage = {
     inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
     outputTokens: { total: 5, text: 5, reasoning: 0 },
@@ -1772,6 +1772,64 @@ describe('automatic stops of a BYOK turn', () => {
     })
     return { events, message: listChatMessages('c').find((m) => m.id === 'a1') }
   }
+
+  it('activates only requested app tools on the next step and resets them on the next turn', async () => {
+    const run = vi.fn(async () => 'ran')
+    const appTool = tool({
+      description: 'Run a command.\nFurther details.',
+      metadata: { deferLoading: true },
+      inputSchema: jsonSchema({ type: 'object', properties: { command: { type: 'string' } } }),
+      execute: run,
+    })
+    mocks.buildAppTools.mockResolvedValue({
+      tools: { terminal_run: appTool, terminal_send: appTool },
+      close: async () => {},
+    })
+    const stop: LanguageModelV4StreamPart[] = [
+      { type: 'stream-start', warnings: [] },
+      { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+    ]
+    const model = new MockLanguageModelV4({
+      doStream: [
+        toolStep('get_tool_schemas', '{"names":["terminal_run","browser_click"]}'),
+        [
+          ...toolStep('get_tool_schemas', '{"names":["terminal_run"]}').slice(0, 2),
+          ...toolStep('terminal_run', '{"command":"too early"}').slice(1),
+        ],
+        toolStep('terminal_run', '{"command":"ok"}'),
+        stop,
+        toolStep('terminal_run', '{"command":"stale"}'),
+        stop,
+      ].map((parts) => ({ stream: convertArrayToReadableStream(parts) })),
+    })
+    await runWith(model)
+    await runWith(model)
+    const initial = ['probe', 'get_tool_schemas']
+    const loaded = [...initial, 'terminal_run']
+    expect(model.doStreamCalls.map((call) => call.tools?.map((entry) => entry.name))).toEqual([
+      initial,
+      initial,
+      loaded,
+      loaded,
+      initial,
+      initial,
+    ])
+    expect(model.doStreamCalls[0].tools).toContainEqual(
+      expect.objectContaining({
+        name: 'get_tool_schemas',
+        description: expect.stringContaining('terminal_run: Run a command.'),
+      })
+    )
+    expect(JSON.stringify(model.doStreamCalls[0].tools)).not.toContain('browser_click')
+    expect(model.doStreamCalls[2].tools).toContainEqual(
+      expect.objectContaining({
+        name: 'terminal_run',
+        inputSchema: expect.objectContaining({ properties: { command: { type: 'string' } } }),
+      })
+    )
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls[0]).toContainEqual({ command: 'ok' })
+  })
 
   it('stops a tool loop at the step boundary with a coded error and no continuation', async () => {
     const model = new MockLanguageModelV4({

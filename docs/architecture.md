@@ -141,10 +141,23 @@ a tool exists, then reads its schema when it needs it (`chat/mcp-discovery.ts`,
   The Antigravity catalog always lists deferred tools by name and summary and
   serves their schemas through `get_tool_schemas`.
 
-Most Maestrly tools (terminal, browser, notes, Debugger, Artifacts) are deferred
-the same way on the runtimes with tool search and on Antigravity. The other
-runtimes still send them in full, which is about 14k tokens with every group on;
-turning a group off in Settings removes its tools. The tools the prompt asks
+Most Maestrly tools (terminal, browser, notes, Debugger, Artifacts) also load
+on demand. Runtimes with native search defer their schemas as above. For API
+keys without search and AI SDK subagents, `get_tool_schemas` lists names and
+short summaries. It accepts up to 25 exact names per call. AI SDK 7 snapshots
+`activeTools` in `prepareStep` for both declarations and execution. Requested
+tools join the end of the list on the next step, so a parallel call cannot
+run a tool it just requested. Cursor fixes its SDK callbacks for a whole run.
+Like Antigravity it uses `get_tool_schemas` and `call_tool`. Cursor requires
+a lookup in the current run before forwarding arguments to the original callback.
+
+BYOK and Cursor start each turn with the same compact prefix for a given
+configuration. This favors prompt caching and avoids accumulating unused
+schemas across turns. The host rebuilds the index from the tools allowed by
+the current mode, group settings and worker restrictions. Loading a schema
+never grants permission to execute a tool.
+
+The tools the prompt asks
 the model to use unprompted (`memory_search`, `memory_read`, `memory_upsert`,
 `history_search`, `history_read`, `plan_read`, `preview_interface`), `mcp_search`,
 `mcp_call` and the built-in tools stay loaded everywhere: a lookup step would

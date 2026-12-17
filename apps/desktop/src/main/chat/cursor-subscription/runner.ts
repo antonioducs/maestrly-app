@@ -820,7 +820,12 @@ async function runCursorSubscriptionChatInScope(
           if (sdkMessage.type === 'tool_call' || sdkMessage.type === 'thinking') backgroundPrefix.closeAll()
           let durableClose = false
           for (const event of mapped) {
-            const normalized = normalizeCursorToolEvent(event, bridge.nameFromSdk, state.taskTerminalStates)
+            const normalized = normalizeCursorToolEvent(
+              event,
+              bridge.nameFromSdk,
+              state.taskTerminalStates,
+              bridge.deferred
+            )
             const terminalTool =
               normalized.kind === 'tool-state' &&
               (normalized.state.status === 'completed' ||

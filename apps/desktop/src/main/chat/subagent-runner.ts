@@ -35,6 +35,7 @@ import {
 } from './openai/native-tools'
 import { composeOpenAIChildPrompt, openAINativeToolsPromptOverlay } from './harness/strategies/prompt-layout'
 import type { OpenAILedgerReplayResult, OpenAIResponsesLedger, OpenAIStreamEventLike } from './openai/types'
+import { createStepTools } from './app-tool-loading'
 import { optimizeOpenAITools } from './openai/tools'
 import {
   reconcileOpenAIToolExecutions,
@@ -574,9 +575,11 @@ export async function runSubagent(args: {
         },
       }
     }
+    // Subagents use the compact MCP surface and do not enable native tool search.
+    const stepTools = createStepTools(tools, false)
     // The run's own loop guard wraps the final ToolSet; a parent guard inside passes the calls through.
     const subLoopGuard = createToolLoopGuard({ agent: args.agentName, conv: args.conversationId })
-    tools = guardToolSet(tools, subLoopGuard)
+    tools = guardToolSet(stepTools.tools, subLoopGuard)
     const subRepetition = createRepetitionWatch()
     let invalidToolStop = false
     const subToolStop = (completed: ReadonlyArray<{ toolCalls: ReadonlyArray<{ invalid?: boolean }> }>) => {
@@ -704,6 +707,7 @@ export async function runSubagent(args: {
           system: subSystem,
           messages: requestMessages,
           tools,
+          prepareStep: stepTools.prepareStep,
           repairToolCall: createToolCallRepair({
             onEvent: (event) =>
               chatDiag({ kind: 'tool-call-repaired', ...event, model: usedModel.modelId, agent: args.agentName }),
@@ -751,7 +755,7 @@ export async function runSubagent(args: {
             }
             case 'tool-call':
               produced = true
-              if (isNonReplayableSubagentMutation(subLifecycle != null, part.toolName, args.tools))
+              if (isNonReplayableSubagentMutation(subLifecycle != null, part.toolName, tools))
                 nonReplayableMutation = true
               args.progress?.(`Subagent ${args.agentName} called ${part.toolName}${shortJson(part.input)}`)
               break
@@ -889,7 +893,7 @@ export async function runSubagent(args: {
         if (canReplayOpenAILedger(replay)) {
           messages = [...history, { role: 'user', content: taskInput }, ...replay.messages]
         } else {
-          nonReplayableMutation = hasSubagentMutationInLedger(subLifecycle.working, args.tools)
+          nonReplayableMutation = hasSubagentMutationInLedger(subLifecycle.working, tools)
           if (!nonReplayableMutation) {
             messages = [
               ...history,
