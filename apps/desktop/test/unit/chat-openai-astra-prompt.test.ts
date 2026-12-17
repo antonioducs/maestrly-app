@@ -34,7 +34,7 @@ describe('OpenAI Astra prompt profile', () => {
     expect(astraHarness.identity.promptIdentity).toBe('maestrly-openai-gpt-6-astra@v1')
     expect(first.stablePrefix).toBe(second.stablePrefix)
     expect(first.volatileSuffix).not.toBe(second.volatileSuffix)
-    expect(first.instructions).toContain('Maestrly\'s task tool is the only delegation surface')
+    expect(first.instructions).toContain('use only Maestrly subagents')
     expect(first.instructions).toContain('Verify in proportion to risk')
     expect(first.instructions).toContain('PROJECT-RULES')
     expect(first.instructions).toMatchSnapshot()

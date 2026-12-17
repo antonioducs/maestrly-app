@@ -25,6 +25,17 @@ export const CODEX_NATIVE_INTEGRATIONS_OFF = {
   'features.tool_suggest': false,
 } as const
 
+export const CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS = 5_000
+
+/**
+ * Thread overrides keep unknown features out of CLI startup. Use the same settings for the
+ * compatibility probe and live turns. Only Maestrly may offer effort changes to the user.
+ */
+export const CODEX_LIVE_SETTINGS_CONFIG = {
+  'features.step_model_switching': true,
+  'features.config_tools': false,
+} as const
+
 /** This provider is exclusively first-party ChatGPT; host-injected credentials/endpoints are not accepted. */
 export const CODEX_SUBSCRIPTION_UNSET_ENV = [
   'OPENAI_API_KEY',
@@ -43,3 +54,11 @@ export const CODEX_SUBSCRIPTION_UNSET_ENV = [
 
 /** First-party provider: no inherited key, base URL, or development config may redirect the runtime. */
 export const CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES = ['CODEX_', 'OPENAI_', 'AZURE_OPENAI_'] as const
+
+export function redactCodexSecrets(message: string): string {
+  return message
+    .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED]')
+    .replace(/([?&](?:access_token|refresh_token|id_token|token|code)=)[^&\s]+/gi, '$1[REDACTED]')
+}

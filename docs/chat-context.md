@@ -720,12 +720,11 @@ For Codex (including Astra) and Claude subscriptions, it updates as the runtime
 reports new samples, grouping updates within one second. It does not count every
 generated character, and the value can decrease after compaction.
 
-Google AI updates after each model call its ACP server reports (server 1.3.0 and
-later), but the number the server sends can fold two model calls together, about
-twice the real occupancy. The meter therefore shows Maestrly's estimate of the
-session instead, with a `~` prefix: its instructions, tool list, and history, plus
-an allowance for the runtime's own prompt. Automatic compaction does not rely on
-the server's number either.
+Google AI updates after each model call its ACP server reports, using the
+server's measured occupancy for both the context meter and automatic compaction
+while the same session and model remain active. Before the first report arrives
+or when no measurement is available, Maestrly falls back to its own session
+estimate, with a `~` prefix.
 
 Cursor reports only the tokens billed for each turn, summed over all of its model
 calls, so its meter shows **context unknown**. Google AI shows the same when the
@@ -952,8 +951,10 @@ history, Debugger and Artifacts separately. Expand **Maestrly tools** in
 the conversation's **+** menu to change its groups. Changing one group pins only
 that group's choice; the others continue to inherit the global settings.
 
-A disabled group removes its tools from the next turn's catalog, including
-delegated workers. Conversation history also covers `plan_read`. The existing mode limits and permission rules still apply.
+A disabled group removes its tools from the next turn's active catalog, including
+delegated workers. Codex can still display a declaration from the thread, but Maestrly
+refuses calls to disabled tools. Conversation history also covers `plan_read`.
+The existing mode limits and permission rules still apply.
 Bots keep their Maestrly tools enabled and ignore these group choices.
 
 The Memory group controls memory tools, including personal memory tools. Memory
@@ -961,16 +962,37 @@ recall and automatic extraction have their own settings under **Models & agents*
 turn off personal memory there to also disable context injection and background
 writes.
 
-Tools of external MCP servers are not sent with every request, on any model. The
-agent knows they exist and loads a tool's description when it needs that tool, so
-a server with hundreds of tools does not fill the context. On the Claude, Codex
-and GitHub Copilot subscriptions the runtime does this; on every other model
-`mcp_search` lists the tool names, finds tools by keyword and returns their
-schemas, and `mcp_call` runs them. Maestrly's terminal, browser, notes, Debugger
-and Artifacts tools are loaded the same way on those subscriptions, on the OpenAI
-Responses models that support it and on Google Antigravity; other models still
-receive them with every request, so turn off the groups you do not use. The tools
-to save, search and read memory and conversation history stay loaded.
+The agent discovers tools from external MCP servers and most Maestrly tools
+(terminal, browser, notes, Debugger and Artifacts) on demand. Claude, Codex,
+GitHub Copilot and supported OpenAI Responses models use native tool search.
+Other runtimes use `mcp_search` and `mcp_call` for external servers.
+
+For Maestrly tools, API-key models without native search use `get_tool_schemas`
+to load the tools they need from the next step through the end of the turn.
+Cursor and Google Antigravity use `get_tool_schemas` and `call_tool`. Cursor
+also starts each turn with a fresh selection. When enabled, memory search,
+read and upsert, history search and read, plan reading and interface preview
+stay available without a lookup.
+
+### Codex subscription continuity
+
+Changing between Ask, Plan, Agent and Design or changing permission levels keeps
+the same Codex thread and its native history. This also applies to standalone chats.
+Maestro keeps its own project experience. With permissions and settings unchanged,
+a behavior change keeps the native shell and search configuration. Ask and Plan
+select no execution environment, even when the shell appears in the tool list.
+
+When permissions or settings change native shell or web search availability,
+Maestrly unloads the in-memory session and resumes the same saved thread.
+Background terminals can close during that transition. On compatible Responses
+Lite models in Code Mode, Codex updates individual entries inside `functions.exec`
+instead of appending the entire namespace. Older runtimes can rebuild the tool
+prefix on each request. Cache hits depend on the service.
+
+The first turn after upgrading an older binding starts a new thread using the usual
+context transfer. A different account, incompatible harness, changed project
+instructions, plugin tool hooks, or changes to the registered external tool set can
+also require a fresh thread.
 
 ## Skill catalog
 

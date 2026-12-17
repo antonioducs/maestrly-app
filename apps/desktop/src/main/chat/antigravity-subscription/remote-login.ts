@@ -10,7 +10,8 @@ import { fleetLoginUrlAllowed, fleetLoginCallbackFromAuthUrl } from '@maestrly/b
  */
 export async function captureAntigravityBrowser(
   onUrl: (url: string) => void,
-  baseEnv: NodeJS.ProcessEnv = process.env
+  baseEnv: NodeJS.ProcessEnv,
+  onUnsupported: () => void
 ): Promise<{
   env: NodeJS.ProcessEnv
   close(): Promise<void>
@@ -47,9 +48,10 @@ export async function captureAntigravityBrowser(
       .then(async () => {
         if (closed || delivered) return
         const url = await readFile(output, 'utf8').catch(() => '')
-        if (!url || !fleetLoginUrlAllowed('antigravity', url) || !fleetLoginCallbackFromAuthUrl(url)) return
+        if (closed || !url) return
         delivered = true
-        onUrl(url)
+        if (fleetLoginUrlAllowed('antigravity', url) && fleetLoginCallbackFromAuthUrl(url)) onUrl(url)
+        else onUnsupported()
       })
       .catch(() => undefined)
   }, 100)

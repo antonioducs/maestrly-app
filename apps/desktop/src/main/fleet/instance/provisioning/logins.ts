@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   FLEET_PROVISIONING_LIMITS,
+  fleetAntigravityManualUrlAllowed,
   fleetLoginUrlAllowed,
   fleetLoginCallbackFromAuthUrl,
   type FleetLoginKind,
@@ -51,7 +52,11 @@ export interface RemoteLoginDeps {
     getStatus(): Promise<Pick<GrokSubscriptionStatus, 'account'>>
   }
   antigravity: (accountId: string | null) => {
-    login(signal: AbortSignal, onBrowserUrl: (url: string) => void): Promise<{ ok: boolean; error?: string }>
+    login(
+      signal: AbortSignal,
+      onBrowserUrl: (url: string) => void,
+      onManual: (url: string, submitCode: (code: string) => boolean) => void
+    ): Promise<{ ok: boolean; error?: string }>
   }
   ensureAntigravity: (signal: AbortSignal) => Promise<unknown>
   forward: typeof forwardLoginCallback
@@ -64,7 +69,7 @@ interface Entry {
   ready: Promise<void>
   releaseReady: () => void
   cancelProvider: () => void | Promise<void>
-  submitCode?: (code: string) => void
+  submitCode?: (code: string) => boolean | void
   timer?: ReturnType<typeof setTimeout>
   terminal?: Promise<void>
 }
@@ -150,15 +155,31 @@ export class RemoteLogins {
     const done = (async () => {
       await this.deps.ensureAntigravity(controller.signal)
       controller.signal.throwIfAborted()
-      return this.deps.antigravity(entry.attempt.accountId).login(controller.signal, (url) => {
-        if (entry.attempt.state !== 'pending') return
-        try {
-          entry.attempt.browser = this.browser('antigravity', url)
-          this.deps.onChanged()
-        } catch {
-          controller.abort()
+      return this.deps.antigravity(entry.attempt.accountId).login(
+        controller.signal,
+        (url) => {
+          if (entry.attempt.state !== 'pending' || entry.attempt.browser || entry.attempt.manual) return
+          try {
+            entry.attempt.browser = this.browser('antigravity', url)
+            this.deps.onChanged()
+          } catch {
+            controller.abort()
+            void this.finish(entry, 'failed', 'The provider returned an unexpected sign-in address.')
+          }
+        },
+        (url, submitCode) => {
+          if (entry.attempt.state !== 'pending' || entry.attempt.browser || entry.attempt.manual) return
+          try {
+            if (!fleetAntigravityManualUrlAllowed(url)) throw new Error('Unexpected Google sign-in address.')
+            entry.attempt.manual = { url }
+            entry.submitCode = submitCode
+            this.deps.onChanged()
+          } catch {
+            controller.abort()
+            void this.finish(entry, 'failed', 'The provider returned an unexpected sign-in address.')
+          }
         }
-      })
+      )
     })()
     entry.cancelProvider = async () => {
       controller.abort()
@@ -279,6 +300,7 @@ export class RemoteLogins {
     entry.settling = true
     entry.attempt.state = state
     entry.attempt.error = error?.slice(0, 300) ?? null
+    entry.submitCode = undefined
     clearTimeout(entry.timer)
     entry.terminal = (async () => {
       await entry.ready
@@ -296,6 +318,7 @@ export class RemoteLogins {
           }
         }
       }
+      entry.cancelProvider = () => {}
       entry.settling = false
       this.deps.onChanged()
       if (!this.disposed) {
@@ -313,13 +336,26 @@ export class RemoteLogins {
   }
   async submitCode(loginId: string, code: string): Promise<FleetLoginAttempt> {
     const entry = this.entry(loginId)
-    if (entry.attempt.state !== 'pending' || entry.attempt.kind !== 'claude' || !entry.submitCode)
+    if (
+      entry.attempt.state !== 'pending' ||
+      (entry.attempt.kind !== 'claude' && entry.attempt.kind !== 'antigravity') ||
+      !entry.submitCode
+    )
       throw new InstanceHttpError(409, 'CONFLICT', 'This sign-in does not accept a code.')
+    let accepted: boolean | void
     try {
-      entry.submitCode(code)
+      accepted = entry.submitCode(code)
     } catch {
       throw new InstanceHttpError(502, 'INSTANCE_UNAVAILABLE', 'The provider could not accept the sign-in code.')
     }
+    if (accepted === false) {
+      throw new InstanceHttpError(
+        400,
+        'INVALID_REQUEST',
+        'Invalid sign-in code. Paste the code or callback URL and try again.'
+      )
+    }
+    if (entry.attempt.kind === 'antigravity') entry.submitCode = undefined
     return this.get(loginId)
   }
   async cancel(loginId: string): Promise<void> {

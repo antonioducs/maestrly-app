@@ -1,10 +1,16 @@
 import { isBotMode } from '../../../fleet/instance/config'
 import { BOT_APP_TOOLS_GUIDANCE } from '../../../fleet/instance/identity'
 import { capabilityBehaviorFor } from '../../../../shared/chat-mode'
-import { renderDesignModePrompt } from '../../design-mode-prompt'
-import { MEMORY_TOOL_GUIDANCE } from '../../memory-tool-guidance'
-import { HOST_ASK_DISPATCH_GUIDANCE, hostGenUiSection } from '../host-contracts'
+import {
+  HOST_ASK_DISPATCH_GUIDANCE,
+  HOST_RESTRICTED_CAPABILITIES,
+  HOST_WORKING_AGREEMENT,
+  hostDesignPrompt,
+  hostGenUiSection,
+  hostProjectMemoryGuidance,
+} from '../host-contracts'
 import type { AppToolGroup } from '../../../../shared/app-tool-groups'
+import type { ResolvedHarness } from '../types'
 import { appToolPromptGroups, listJoin } from '../app-tool-prompt'
 
 /**
@@ -27,6 +33,8 @@ export interface OpenAIPromptLayoutInput {
   projectContext?: string | null
   skillsContext?: string | null
   agentsContext?: string | null
+  /** Isolated children inherit filtered tools and cannot dispatch, plan or change modes. */
+  child?: { prompt: string; memory: string }
   envContext?: string | null
   ultraContext?: string | null
   nativeTools?: { localShell: boolean; applyPatch: boolean }
@@ -53,22 +61,23 @@ const section = (title: string, body: string | null | undefined): string => {
 const joinSections = (parts: Array<string | null | undefined>): string => parts.map(clean).filter(Boolean).join('\n\n')
 
 const modeOverlay = (mode: OpenAIPromptMode): string => {
-  const restrictedCapabilities = `Besides read/search tools, you may receive external MCP tools explicitly declared read-only and permitted Maestrly app tools for notes, memory search/list/read, web navigation/read, and terminal output. Those catalogs remain permission-gated. Do not edit project files or run commands: code/file writes, shell execution, page interaction through click/type/drag/key/mouse/evaluate, debug, implementation delegation, and Git/PR changes are unavailable.`
   if (mode === 'ask') {
     return `# Maestrly mode
 
-ASK MODE has restricted tools. Use the available read and safe-recording tools to ground answers in real project context. ${restrictedCapabilities} ${HOST_ASK_DISPATCH_GUIDANCE} If the task requires changes or commands in this conversation, tell the user to switch to Agent mode.`
+ASK MODE has restricted tools. Use the available read and safe-recording tools to ground answers in real project context. ${HOST_RESTRICTED_CAPABILITIES} ${HOST_ASK_DISPATCH_GUIDANCE} If the task requires changes or commands in this conversation, tell the user to switch to Agent mode.`
   }
 
   if (mode === 'plan') {
+    if (isBotMode())
+      return `# Maestrly mode\n\nPLAN MODE has restricted tools. ${HOST_RESTRICTED_CAPABILITIES} Present the plan in chat.`
     return `# Maestrly mode
 
-PLAN MODE has restricted tools. Investigate with the available read and safe-recording tools. ${restrictedCapabilities} Then submit the final plan with review_plan using a Markdown plan and short title. Calling review_plan ends the turn: do not call more tools afterward. Leave at most a one- or two-line text summary and do not replace review_plan with a text-only plan.`
+PLAN MODE has restricted tools. Investigate with the available read and safe-recording tools. ${HOST_RESTRICTED_CAPABILITIES} Then submit the final plan with review_plan using a Markdown plan and short title. Calling review_plan ends the turn: do not call more tools afterward. Leave at most a one- or two-line text summary and do not replace review_plan with a text-only plan.`
   }
 
   return `# Maestrly mode
 
-${mode === 'design' ? 'DESIGN MODE uses Agent-equivalent capabilities. It' : 'AGENT MODE'} provides tools to read, search, edit and write files, run commands, and track non-trivial work with todo_write. Prefer small, verifiable actions. Read the relevant code before editing it. Permission-sensitive tools are gated by the harness; explain the reason concisely when approval is requested.`
+${mode === 'design' ? 'DESIGN MODE uses Agent-equivalent capabilities. It' : 'AGENT MODE'} allows file changes and commands. Track multi-step work with todo_write. Prefer small, verifiable steps. Briefly explain any approval requested by the selected permission policy.`
 }
 
 const appToolsOverlay = (
@@ -104,9 +113,9 @@ ${
 
 ${
   groups
-    ? `Drawer tools are available as ${groups}. Use them directly.${
+    ? `Drawer tools are available as ${groups}. Some may require tool search or a wrapper call.${
         preferred
-          ? ` Prefer ${preferred} over equivalent native tools when the user should see, follow, or edit a long-running result or durable project decision in the drawer. A quick internal one-off can stay on native tools.`
+          ? ` Prefer ${preferred} over equivalent native tools for visible work and decisions in the drawer. Quick private checks may stay on native tools.`
           : ''
       }`
     : 'Drawer tools are available only as exposed in your tool set.'
@@ -134,21 +143,24 @@ export const openAINativeToolsPromptOverlay = (
 ): string => {
   if (capabilityBehaviorFor(mode) !== 'agent' || !nativeTools) return ''
   const mappings = [
-    nativeTools.localShell
-      ? '- Use `local_shell` for argv-based local commands. The legacy `bash` tool is not exposed; do not call it.'
-      : '',
-    nativeTools.applyPatch
-      ? '- Use `apply_patch` for structured create/update/delete diffs. The legacy `edit` and `write` tools are not exposed; do not call them.'
-      : '',
+    nativeTools.localShell ? '- Use `local_shell` for argv-based local commands.' : '',
+    nativeTools.applyPatch ? '- Use `apply_patch` for structured create/update/delete diffs.' : '',
   ].filter(Boolean)
   if (mappings.length === 0) return ''
   return `# Active OpenAI workspace tools
 
-The active Responses toolset replaces some generic Maestrly tool names. The mapping below supersedes any earlier guidance that names those legacy tools:
+These names supersede generic tool guidance:
 
 ${mappings.join('\n')}
 
 These provider-native tools use the same Maestrly approval and workspace boundaries.`
+}
+
+function layoutMemory(input: OpenAIPromptLayoutInput): string {
+  return (
+    input.child?.memory ??
+    hostProjectMemoryGuidance(input.mode, input.appToolsEnabled && !input.disabledAppToolGroups?.includes('memory'))
+  )
 }
 
 /**
@@ -163,21 +175,25 @@ export function composeOpenAICodexPortPrompt(input: OpenAIPromptLayoutInput): Co
     '# Maestrly harness\n\nThe active workspace is ' +
       cwd +
       ". Reply in the user's language. Use only tools actually exposed by this harness, and never invent a Codex-only tool or protocol.",
-    modeOverlay(input.mode),
+    HOST_WORKING_AGREEMENT,
+    input.child ? CONCISE_MODE_INSTRUCTIONS[input.mode] : modeOverlay(input.mode),
     openAINativeToolsPromptOverlay(input.nativeTools, input.mode),
-    appToolsOverlay(input.appToolsEnabled, input.hasNotesTab, input.mode, input.disabledAppToolGroups),
-    MEMORY_TOOL_GUIDANCE,
+    input.child
+      ? 'Never reach the app through curl/HTTP or inspect legacy local credentials.'
+      : appToolsOverlay(input.appToolsEnabled, input.hasNotesTab, input.mode, input.disabledAppToolGroups),
+    layoutMemory(input),
     '# Rendering\n\nThe chat supports GitHub-flavored Markdown, tables, and Mermaid diagrams. Use a Mermaid code block for diagrams instead of ASCII art.',
-    hostGenUiSection(input.generatedInterfaces),
+    hostGenUiSection(input.generatedInterfaces, input.appToolsEnabled),
   ])
 
   const stablePrefix = joinSections([
     input.base,
     maestrlyOverlay,
-    renderDesignModePrompt(input.mode),
+    hostDesignPrompt(input.mode, input.appToolsEnabled, input.disabledAppToolGroups),
     section('Project instructions', input.projectContext),
     skillsOverlay(input.skillsContext),
     section('Subagents', input.agentsContext),
+    section('Delegated task', input.child?.prompt),
     section('Ultra mode', input.ultraContext),
   ])
   const env = clean(input.envContext)
@@ -185,13 +201,13 @@ export function composeOpenAICodexPortPrompt(input: OpenAIPromptLayoutInput): Co
   return { instructions: joinSections([stablePrefix, volatileSuffix]), stablePrefix, volatileSuffix }
 }
 
-const ASTRA_MODE_INSTRUCTIONS: Record<OpenAIPromptMode, string> = {
+const CONCISE_MODE_INSTRUCTIONS: Record<OpenAIPromptMode, string> = {
   agent:
     'Agent mode: carry authorized work through implementation and verification. Write only within the active permission and sandbox policy.',
   design:
     'Design mode: build a navigable visual prototype with Agent-equivalent capabilities under the active permission and sandbox policy.',
   plan: 'Plan mode: investigate and prepare a reviewable implementation plan. Do not implement the planned code before the host starts a later approved turn.',
-  ask: 'Ask mode: answer, explain, review, or diagnose. Read-only investigation is allowed; do not mutate the project unless the user explicitly changes the task.',
+  ask: 'Ask mode: answer, explain, review, or diagnose. Stay read-only. Do not edit files or run commands.',
 }
 
 const optionalSection = (title: string, value: string | null | undefined): string => {
@@ -201,11 +217,13 @@ const optionalSection = (title: string, value: string | null | undefined): strin
 
 const astraToolPolicy = (input: OpenAIPromptLayoutInput): string => {
   const tools: string[] = []
-  if (input.nativeTools?.localShell) tools.push('Use local_shell for shell commands.')
-  if (input.nativeTools?.applyPatch) tools.push('Use apply_patch for manual file edits.')
+  if (capabilityBehaviorFor(input.mode) === 'agent' && input.nativeTools?.localShell)
+    tools.push('Use local_shell for shell commands.')
+  if (capabilityBehaviorFor(input.mode) === 'agent' && input.nativeTools?.applyPatch)
+    tools.push('Use apply_patch for manual file edits.')
   if (input.appToolsEnabled) tools.push('Connected app tools may be used when their data is in scope.')
-  if (!isBotMode() && input.hasNotesTab)
-    tools.push('Project notes are available through the Memory Center contract below.')
+  if (input.appToolsEnabled && !isBotMode() && input.hasNotesTab && !input.disabledAppToolGroups?.includes('notes'))
+    tools.push('Project notes are available.')
   return tools.length ? `\n\n# Host tools\n\n${tools.join(' ')}` : ''
 }
 
@@ -214,17 +232,20 @@ const astraToolPolicy = (input: OpenAIPromptLayoutInput): string => {
  * a volatile environment suffix.
  */
 export function composeOpenAIConcisePrompt(input: OpenAIPromptLayoutInput): CompiledPromptLayout {
-  const designPrompt = renderDesignModePrompt(input.mode)
+  const designPrompt = hostDesignPrompt(input.mode, input.appToolsEnabled, input.disabledAppToolGroups)
   const stablePrefix = [
     input.base,
-    `\n\n# Active mode\n\n${ASTRA_MODE_INSTRUCTIONS[input.mode]}`,
+    `\n\n${HOST_WORKING_AGREEMENT}`,
+    `\n\n# Active mode\n\n${CONCISE_MODE_INSTRUCTIONS[input.mode]}`,
+    input.mode === 'plan' && !isBotMode() ? ' Submit with review_plan and stop.' : '',
     designPrompt ? `\n\n${designPrompt}` : '',
     astraToolPolicy(input),
-    hostGenUiSection(input.generatedInterfaces),
+    hostGenUiSection(input.generatedInterfaces, input.appToolsEnabled),
     optionalSection('Project and workspace instructions', input.projectContext),
-    optionalSection('Memory Center', MEMORY_TOOL_GUIDANCE),
+    optionalSection('Memory Center', layoutMemory(input)),
     optionalSection('Available skills', input.skillsContext),
     optionalSection('Available subagents', input.agentsContext),
+    optionalSection('Delegated task', input.child?.prompt),
     optionalSection('Extended reasoning policy', input.ultraContext),
   ].join('')
   const volatileSuffix = optionalSection(
@@ -232,4 +253,19 @@ export function composeOpenAIConcisePrompt(input: OpenAIPromptLayoutInput): Comp
     [`Working directory: ${input.cwd}`, input.envContext?.trim()].filter(Boolean).join('\n')
   )
   return { instructions: stablePrefix + volatileSuffix, stablePrefix, volatileSuffix }
+}
+
+/** Keep the profile's layout and cache boundary without inheriting the main agent's tools. */
+export function composeOpenAIChildPrompt(
+  harness: ResolvedHarness,
+  input: Pick<OpenAIPromptLayoutInput, 'cwd' | 'projectContext' | 'envContext' | 'nativeTools'> & {
+    mode: 'agent' | 'ask'
+    child: { prompt: string; memory: string }
+    generatedInterfaces: false
+  }
+): CompiledPromptLayout | null {
+  const { layout, base } = harness.prompts
+  if (layout === 'maestrly-base' || !base) return null
+  const compose = layout === 'openai-astra' ? composeOpenAIConcisePrompt : composeOpenAICodexPortPrompt
+  return compose({ ...input, base, appToolsEnabled: false, hasNotesTab: false })
 }

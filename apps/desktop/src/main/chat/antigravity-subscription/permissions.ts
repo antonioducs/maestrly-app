@@ -6,13 +6,13 @@ export const ANTIGRAVITY_HOST_MCP_SERVER_NAME = 'maestrly'
 const DEFAULT_API_PREFIX = 'default_api:'
 const CALL_MCP_TOOL_NAME = 'call_mcp_tool'
 const HOST_MCP_TOOL_PREFIX = `mcp_${ANTIGRAVITY_HOST_MCP_SERVER_NAME}_`
-const HOST_MCP_TITLE_PATTERN = new RegExp(`^Run\\s+(?:default_api:)?${HOST_MCP_TOOL_PREFIX}[A-Za-z0-9_.-]+`)
+const HOST_MCP_TITLE_PATTERN = new RegExp(`^Run\\s+(?:default_api:)?${HOST_MCP_TOOL_PREFIX}([A-Za-z0-9_.-]+)`)
 
 function stripDefaultApiPrefix(name: string): string {
   return name.startsWith(DEFAULT_API_PREFIX) ? name.slice(DEFAULT_API_PREFIX.length) : name
 }
 
-function readCallMcpServerName(input: unknown): string | null {
+function readCallMcpInput(input: unknown): Record<string, unknown> | null {
   let value = input
   if (typeof value === 'string') {
     try {
@@ -22,9 +22,7 @@ function readCallMcpServerName(input: unknown): string | null {
     }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const record = value as Record<string, unknown>
-  const server = record.ServerName ?? record.serverName ?? record.server_name
-  return typeof server === 'string' ? server : null
+  return value as Record<string, unknown>
 }
 
 /**
@@ -54,11 +52,25 @@ export function isMaestrlyHostMcpTool(
     if (name.startsWith(HOST_MCP_TOOL_PREFIX)) return true
     if (name === CALL_MCP_TOOL_NAME) {
       const input = toolCall.rawInput !== undefined ? toolCall.rawInput : toolCall.args
-      return readCallMcpServerName(input) === ANTIGRAVITY_HOST_MCP_SERVER_NAME
+      const call = readCallMcpInput(input)
+      return (call?.ServerName ?? call?.serverName ?? call?.server_name) === ANTIGRAVITY_HOST_MCP_SERVER_NAME
     }
     return false
   }
   return typeof toolCall.title === 'string' && HOST_MCP_TITLE_PATTERN.test(toolCall.title)
+}
+
+/** Resolve a recognized host call from the eager, lazy, or older metadata form. */
+function hostToolName(call: AcpPermissionRequest['toolCall']): string | undefined {
+  const name = typeof call.name === 'string' ? stripDefaultApiPrefix(call.name.trim()) : ''
+  if (name.startsWith(HOST_MCP_TOOL_PREFIX)) return name.slice(HOST_MCP_TOOL_PREFIX.length)
+  if (name === CALL_MCP_TOOL_NAME) {
+    const input = readCallMcpInput(call.rawInput ?? call.args)
+    const target = input?.ToolName ?? input?.toolName ?? input?.tool_name
+    return typeof target === 'string' ? target : undefined
+  }
+  if (typeof call._meta?.mcp?.tool === 'string') return call._meta.mcp.tool
+  return typeof call.title === 'string' ? HOST_MCP_TITLE_PATTERN.exec(call.title)?.[1] : undefined
 }
 
 const CANCELLED: AcpPermissionOutcome = { outcome: { outcome: 'cancelled' } }
@@ -76,11 +88,17 @@ function select(options: readonly AcpPermissionOption[], kinds: readonly AcpPerm
  * permission decision happens inside each Maestrly tool through the permission broker. Native Antigravity tools
  * (resource reads, file viewers, shells, manage_task) are always rejected, and `allow_always` is never granted.
  */
-export function decideAntigravityPermission(request: unknown): AcpPermissionOutcome {
+export function decideAntigravityPermission(
+  request: unknown,
+  enabled?: (name: string) => boolean
+): AcpPermissionOutcome {
   const value = request as Partial<AcpPermissionRequest> | null | undefined
   const options = Array.isArray(value?.options) ? value.options : []
   if (!value?.toolCall || options.length === 0) return CANCELLED
-  if (isMaestrlyHostMcpTool(value.toolCall)) return select(options, ['allow_once'])
+  if (isMaestrlyHostMcpTool(value.toolCall)) {
+    const name = hostToolName(value.toolCall)
+    if (!enabled || (name && enabled(name))) return select(options, ['allow_once'])
+  }
   return select(options, ['reject_once', 'reject_always'])
 }
 

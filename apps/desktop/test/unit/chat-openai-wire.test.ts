@@ -2,6 +2,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { jsonSchema, Output, stepCountIs, streamText, tool } from 'ai'
 import { net } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createStepTools } from '../../src/main/chat/app-tool-loading'
 import { addProvider } from '../../src/main/chat/catalog'
 import { setApiKey } from '../../src/main/chat/credentials'
 import { resolveLanguageModel } from '../../src/main/chat/provider'
@@ -12,7 +13,7 @@ import {
   openAIPromptCacheKey,
 } from '../../src/main/chat/harness/adapters/responses'
 import { resolveChatHarness as resolveExecution } from '../../src/main/chat/harness/execution'
-import type { ChatProviderKind } from '../../src/shared/chat'
+import { buildProviderOptions, type ChatProviderKind } from '../../src/shared/chat'
 
 const resolveChatHarness = (kind: ChatProviderKind, modelId: string, baseURL?: string) => {
   const execution = resolveExecution(kind, modelId, baseURL)
@@ -307,6 +308,88 @@ afterEach(() => {
 })
 
 describe('OpenAI Responses harness wire contract', () => {
+  const official = 'https://api.openai.com/v1'
+  it.each([
+    ['gpt-6-astra', 'high', official],
+    ['gpt-6.3-astra', 'high', official],
+    ['gpt-6.1-terra', 'none', official],
+    ['gpt-6-luna', 'high', official],
+    ['gpt-6-astra', 'high', 'https://gateway.example/v1'],
+  ])('sends %s effort %s with portable context and endpoint-specific tools at %s', async (modelId, effort, baseURL) => {
+    const requests: Array<Record<string, unknown>> = []
+    const provider = createOpenAI({
+      apiKey: 'test-key',
+      baseURL,
+      fetch: async (input, init) => {
+        expect(String(input)).toBe(`${baseURL}/responses`)
+        requests.push(JSON.parse(String(init?.body)))
+        return secondResponse()
+      },
+    })
+    const execution = resolveExecution('openai-responses', modelId, baseURL)
+    const resolution = { profile: execution.transport, capabilities: execution.capabilities }
+    const { promptCacheTtl } = execution.harness.runtime
+    const optimized = await optimizeOpenAITools(
+      {
+        notes_list: tool({
+          description: 'List notes.',
+          metadata: { deferLoading: true },
+          inputSchema: jsonSchema({ type: 'object', properties: {}, additionalProperties: false }),
+        }),
+      },
+      { enableToolSearch: resolution.capabilities.toolSearch, deferredToolNames: ['notes_list'] }
+    )
+    const options = buildProviderOptions('openai-responses', effort, {
+      reasoning: true,
+      reasoningEfforts: ['none', 'high'],
+    })
+    const result = streamText({
+      model: provider.responses(modelId),
+      messages: [{ role: 'user', content: 'List notes.' }],
+      ...createStepTools(optimized.tools, optimized.toolSearchEnabled),
+      providerOptions: {
+        openai: {
+          ...options?.openai,
+          ...openAIHarnessProviderOptions(resolution, {
+            promptCacheKey: 'maestrly:wire',
+            ...(promptCacheTtl ? { promptCacheTtl } : {}),
+            reasoningEnabled: resolution.capabilities.encryptedReasoning,
+            compactionThreshold: 180_000,
+          }),
+        },
+      },
+    })
+    await result.consumeStream()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({
+      model: modelId,
+      store: false,
+      reasoning: { effort },
+      include: ['reasoning.encrypted_content'],
+      parallel_tool_calls: true,
+      truncation: 'disabled',
+      tools:
+        baseURL === official
+          ? [
+              { type: 'namespace', tools: [{ type: 'function', name: 'notes_list', defer_loading: true }] },
+              { type: 'tool_search' },
+            ]
+          : [
+              {
+                type: 'function',
+                name: 'get_tool_schemas',
+                description: expect.stringContaining('notes_list: List notes.'),
+              },
+            ],
+    })
+    if (modelId === 'gpt-6-astra' && baseURL === official) {
+      expect(requests[0]).toMatchObject({ reasoning: { context: 'all_turns' }, prompt_cache_options: { ttl: '30m' } })
+    } else {
+      expect(requests[0]).not.toHaveProperty('reasoning.context')
+    }
+    expect(requests[0]).not.toHaveProperty('context_management')
+  })
+
   it('preserves native IDs across stateless turns', async () => {
     const requests: Array<Record<string, unknown>> = []
     const responses = [firstResponse(), secondResponse()]

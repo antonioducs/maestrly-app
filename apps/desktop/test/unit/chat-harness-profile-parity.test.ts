@@ -19,7 +19,7 @@ import { withEnvironmentOnLastUserMessage } from '../../src/main/chat/harness/st
 import type { ChatProviderKind } from '../../src/shared/chat'
 import type { ChatBehavior } from '../../src/shared/conversation-experience'
 
-/** Every assertion here compares the declarative catalog against the pre-refactor baseline fixtures. */
+/** Every assertion here compares the declarative catalog against the recorded baseline fixtures. */
 const OFFICIAL = 'https://api.openai.com/v1'
 const GATEWAY = 'https://gateway.example.com/v1'
 const MODES: ChatBehavior[] = ['agent', 'ask', 'plan', 'design', 'maestro']
@@ -58,6 +58,7 @@ describe('harness parity: transport resolution', () => {
       { name: 'copilot/sol', kind: 'github-copilot-subscription', modelId: 'openai/gpt-5.6-sol' },
       { name: 'copilot/astra', kind: 'github-copilot-subscription', modelId: 'openai/gpt-6-astra' },
       { name: 'grok/generic', kind: 'grok-subscription', modelId: 'grok-5' },
+      { name: 'responses/astra-6.3/official', kind: 'openai-responses', modelId: 'gpt-6.3-astra', baseURL: OFFICIAL },
     ]
     const recorded = cases.map((entry) => {
       const execution = resolveChatHarness(entry.kind, entry.modelId, entry.baseURL)
@@ -103,11 +104,12 @@ describe('harness parity: transport resolution', () => {
     })
     const denied = resolveChatHarness('codex-subscription', 'gpt-6-astra', undefined, {
       adapterCapabilities: adapter,
-      runtimeCapabilities: { experimentalContext: false },
+      runtimeCapabilities: { parallelTools: false },
     })
     expect(absent.capabilities.serializableReasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
     expect(empty.capabilities.serializableReasoningEfforts).toEqual([])
-    expect(denied.harness.capabilities.experimentalContext).toBe(false)
+    expect(absent.harness.capabilities.parallelTools).toBe(true)
+    expect(denied.harness.capabilities.parallelTools).toBe(false)
   })
 
   it('never lets a permissive profile override an adapter that cannot execute a capability', () => {
@@ -186,6 +188,24 @@ describe('harness parity: behavioral profiles', () => {
     expect(harnessUltraGuidance(fable, 'agent')).toBeNull()
   })
 
+  // UTF-8 byte limits include the final newline stripped by the registry. Use the original
+  // predecessor sizes so later edits to those profiles cannot silently increase the budgets.
+  it.each([
+    ['claude-opus-5-5', 1615],
+    ['claude-sonnet-5-5', 1998],
+    ['claude-fable-5-2', 891],
+    ['gpt-6.3-astra', 1567],
+    ['gemini-4-carbon', 1998],
+  ] as const)('keeps a complete style and work section within budget for %s', (modelId, limit) => {
+    const harness = harnessFor(modelId, 'cursor-subscription')
+    const style = harness.prompts.styleAndWork
+    expect(harness.profileId).toBe(modelId)
+    expect(style).toBe(fixture('behavior-prompt').current[modelId])
+    expect(style).toMatch(/^# Style\n[\s\S]+\n\n# Working on the project\n.+/)
+    expect(Buffer.byteLength(`${style}\n`)).toBeLessThanOrEqual(limit)
+    for (const mode of MODES) expect(harnessUltraGuidance(harness, mode)).toBeNull()
+  })
+
   it('keeps the Opus environment on the last user message', () => {
     const opus = harnessFor('claude-opus-5')
     expect(opus.prompts.environment).toEqual({ placement: 'last-user-message', transient: true })
@@ -225,6 +245,8 @@ describe('harness parity: Codex runtime policy', () => {
       eligibleChatGptSession: true,
       ephemeral: false,
       requestUserInputAsyncAvailable: true,
+      turnSteerAvailable: true,
+      turnSettingsUpdateAvailable: true,
     }
     const inputs: Array<{ name: string; modelId: string; flags?: Record<string, boolean>; facts?: Partial<typeof base>; effort?: string }> = [
       { name: 'astra/full', modelId: 'gpt-6-astra' },
@@ -257,6 +279,8 @@ describe('harness parity: Codex runtime policy', () => {
         entry.name
       ).toBe(expected.developer)
       expect(execution.modelHarnessProfileId, entry.name).toBe(expected.profile.modelHarnessProfileId)
+      expect(execution.harness.modelCapabilities, entry.name).toEqual(expected.profile.modelCapabilities)
+      expect(execution.harness.adapterCapabilities, entry.name).toEqual(expected.profile.adapterCapabilities)
       expect(execution.harness.capabilities, entry.name).toEqual(
         Object.fromEntries(Object.entries(expected.profile.capabilities).filter(([key]) => key !== 'validReasoningEfforts'))
       )

@@ -1,6 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import readline from 'node:readline'
+import { chatDiag } from '../diag-log'
+import {
+  CODEX_LIVE_SETTINGS_CONFIG,
+  CODEX_NATIVE_INTEGRATIONS_OFF,
+  CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS,
+  redactCodexSecrets,
+} from './app-server-contract'
 import { CodexProcessTree } from './process-tree'
+import { codexTextInput } from './protocol'
 import type {
   CodexAccountLoginStartParams,
   CodexAccountLoginStartResponse,
@@ -44,6 +52,8 @@ export interface CodexAppServerConnectOptions {
   /** Prefixes removed from the inherited environment. Explicit `env` is applied afterward and always wins. */
   unsetEnvPrefixes?: readonly string[]
   signal?: AbortSignal
+  /** Probe the long-lived server in an app-owned directory, independently of login and model listing. */
+  turnControlProbe?: TurnControlProbeOptions
   defaultRequestTimeoutMs?: number
   stderrBufferLimit?: number
   serverRequestHandler?: CodexServerRequestHandler
@@ -187,6 +197,10 @@ export class CodexAppServerClient {
   private stderrTail = ''
   private didExit = false
   private terminalError: Error | null = null
+  private readonly turnControlProbe?: TurnControlProbeOptions
+  private pendingProbe?: Promise<void>
+  private probeAttempts = 0
+  private readonly turnControlCache: CodexTurnControlCacheEntry
   private _initializeResult: CodexInitializeResponse | null = null
   private serverRequestHandler: CodexServerRequestHandler | undefined
   private _state: CodexAppServerState = 'starting'
@@ -194,6 +208,8 @@ export class CodexAppServerClient {
   private retainedCount = 0
 
   private constructor(options: CodexAppServerConnectOptions) {
+    this.turnControlProbe = options.turnControlProbe
+    this.turnControlCache = options.turnControlProbe?.cache ?? {}
     this.defaultRequestTimeoutMs = options.defaultRequestTimeoutMs ?? 30_000
     this.stderrBufferLimit = options.stderrBufferLimit ?? 16_384
     this.serverRequestHandler = options.serverRequestHandler
@@ -293,6 +309,50 @@ export class CodexAppServerClient {
 
   get state(): CodexAppServerState {
     return this._state
+  }
+
+  /** One attempt per admission, shared across callers. Retry only while evidence is incomplete. */
+  ensureTurnControls(): Promise<void> {
+    if (this.pendingProbe) return this.pendingProbe
+    const previous = this.turnControlCapabilities
+    if (
+      !this.turnControlProbe ||
+      this.state !== 'ready' ||
+      this.probeAttempts >= MAX_TURN_CONTROL_PROBES ||
+      (previous?.turnSteer !== undefined && previous.turnSettingsUpdate !== undefined)
+    ) {
+      return Promise.resolve()
+    }
+
+    const { version } = this.turnControlProbe
+    const signal = AbortSignal.timeout(CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS)
+    this.probeAttempts++
+    this.pendingProbe = probeCodexTurnControls(this, this.turnControlProbe, { signal })
+      .then((result) => {
+        // A reconnect may overlap shutdown of the previous connection. Only add decisive evidence.
+        const { settled } = this.turnControlCache
+        this.turnControlCache.settled = {
+          turnSteer: settled?.turnSteer ?? result.turnSteer,
+          turnSettingsUpdate: settled?.turnSettingsUpdate ?? result.turnSettingsUpdate,
+        }
+      })
+      .catch(() => {
+        // A failed thread/start is not evidence about either RPC. The probe already logged the failure.
+      })
+      .finally(() => {
+        this.pendingProbe = undefined
+        if (this.probeAttempts < MAX_TURN_CONTROL_PROBES) return
+        const controls = this.turnControlCapabilities
+        const unavailable = (['turnSteer', 'turnSettingsUpdate'] as const).filter((key) => controls?.[key] === undefined)
+        if (!unavailable.length) return
+        // Stop attempts on this connection. Unknown stays disabled by the adapter without inventing a rejection.
+        chatDiag({ kind: 'codex-subscription-turn-controls-probe-limit', runtimeVersion: version, unavailable })
+      })
+    return this.pendingProbe
+  }
+
+  get turnControlCapabilities(): CodexTurnControlCapabilities | undefined {
+    return this.turnControlCache.settled
   }
 
   get initializeResult(): CodexInitializeResponse {
@@ -764,5 +824,190 @@ export class CodexAppServerClient {
     const result = await Promise.race([exited, timedOut])
     if (timer) clearTimeout(timer)
     return result
+  }
+}
+
+const MAX_TURN_CONTROL_PROBES = 3
+
+export interface CodexTurnControlCacheEntry {
+  settled?: CodexTurnControlCapabilities
+}
+
+interface TurnControlProbeOptions {
+  cwd: string
+  version?: string | null
+  cache?: CodexTurnControlCacheEntry
+}
+
+/** Undefined means indeterminate, and is never evidence of support or rejection. */
+export interface CodexTurnControlCapabilities {
+  readonly turnSteer?: boolean
+  readonly turnSettingsUpdate?: boolean
+}
+
+interface ControlEvidence {
+  outcome: 'supported' | 'rejected' | 'indeterminate'
+  code?: number | string
+  message?: string
+}
+
+// Codex uses -32600 for both Serde failures and ordinary idle-turn errors.
+function probeRejected(error: CodexAppServerRpcError): boolean {
+  if (error.code === -32601) return true
+  const schemaError = /\b(?:unknown (?:field|variant)|missing field|invalid type)\b/i
+  // Only the named gates count. "This feature requires an active turn" reached the handler.
+  const missingGate =
+    /\b(?:requires?|missing|unsupported|unknown|disabled|gated by)\s+(?:the )?(?:(?:capability|feature)[: ]+)?[`'"]?(?:experimentalApi|step_model_switching)\b/i
+  const disabledGate =
+    /\b(?:experimentalApi|step_model_switching)\b[`'"]?(?: (?:capability|feature))?(?: is)? (?:required|disabled|missing|not enabled|not supported|must be enabled)\b/i
+  return schemaError.test(error.message) || missingGate.test(error.message) || disabledGate.test(error.message)
+}
+
+function probeFailure(error: unknown, threadId?: string): ControlEvidence {
+  if (!(error instanceof CodexAppServerRpcError)) {
+    // Process and transport errors can contain paths, stderr or credentials.
+    const timeout =
+      error instanceof CodexAppServerTimeoutError ||
+      (error instanceof CodexAppServerAbortError && error.cause instanceof Error && error.cause.name === 'TimeoutError')
+    return {
+      outcome: 'indeterminate',
+      code: timeout ? 'timeout' : 'transport',
+      message: timeout ? 'Timed out' : 'Probe interrupted',
+    }
+  }
+  const message = threadId ? error.message.replaceAll(threadId, '[thread]') : error.message
+  const rejected = probeRejected(error)
+  // A non-schema idle rejection from turn/steer is evidence that the handler ran.
+  const draining =
+    typeof error.data === 'object' &&
+    error.data !== null &&
+    'reason' in error.data &&
+    error.data.reason === 'serverShuttingDown'
+  const handled = error.method === 'turn/steer' && error.code === -32600 && !draining
+  return {
+    outcome: rejected ? 'rejected' : handled ? 'supported' : 'indeterminate',
+    code: error.code,
+    message: redactCodexSecrets(message).replace(/\s+/g, ' ').slice(0, 160),
+  }
+}
+
+function capability(outcome: ControlEvidence['outcome']): boolean | undefined {
+  return outcome === 'indeterminate' ? undefined : outcome === 'supported'
+}
+
+async function probeSteer(
+  client: CodexAppServerClient,
+  threadId: string,
+  options: CodexRequestOptions
+): Promise<ControlEvidence> {
+  try {
+    await client.steerTurn(
+      { threadId, expectedTurnId: 'probe', clientUserMessageId: 'probe', input: [codexTextInput('probe')] },
+      options
+    )
+    return { outcome: 'indeterminate' }
+  } catch (error) {
+    return probeFailure(error, threadId)
+  }
+}
+
+async function probeSettings(
+  client: CodexAppServerClient,
+  threadId: string,
+  options: CodexRequestOptions
+): Promise<ControlEvidence> {
+  try {
+    const result = await client.updateTurnSettings({ threadId, turnId: 'probe', effort: 'high' }, options)
+    if (result?.status === 'targetUnavailable') return { outcome: 'supported' }
+    const message = result?.status === 'applied' ? 'Applied on an idle thread' : 'Invalid settings response'
+    return { outcome: 'indeterminate', message }
+  } catch (error) {
+    return probeFailure(error, threadId)
+  }
+}
+
+/** Only probe a fresh ephemeral thread. Log once, without the thread id or request body. */
+export async function probeCodexTurnControls(
+  client: CodexAppServerClient,
+  { cwd, version }: TurnControlProbeOptions,
+  options: CodexRequestOptions,
+  dynamicTools?: readonly unknown[]
+): Promise<CodexTurnControlCapabilities> {
+  const startedAt = performance.now()
+  const known = client.turnControlCapabilities ?? {}
+  const params = {
+    cwd,
+    ephemeral: true,
+    environments: [],
+    sandbox: 'read-only' as const,
+    config: CODEX_NATIVE_INTEGRATIONS_OFF,
+    ...(dynamicTools ? { dynamicTools } : {}),
+  }
+  const startProbeThread = async (withSettings: boolean): Promise<string> => {
+    const started = await client.startThread(
+      withSettings ? { ...params, config: { ...params.config, ...CODEX_LIVE_SETTINGS_CONFIG } } : params,
+      options
+    )
+    if (typeof started?.thread?.id !== 'string' || !started.thread.id.trim()) {
+      throw new CodexAppServerProtocolError('thread/start did not return a thread id')
+    }
+    return started.thread.id
+  }
+  let threadId: string | undefined
+  let overrideStartErrorCode: ControlEvidence['code']
+  let threadStartErrorCode: ControlEvidence['code']
+  let turnSteer: ControlEvidence | undefined
+  let turnSettingsUpdate: ControlEvidence | undefined
+  try {
+    let checkSettings = known.turnSettingsUpdate === undefined
+    try {
+      threadId = await startProbeThread(checkSettings)
+    } catch (error) {
+      if (!checkSettings) throw error
+      checkSettings = false
+      const failure = probeFailure(error)
+      overrideStartErrorCode = failure.code
+      if (
+        error instanceof CodexAppServerRpcError &&
+        failure.outcome === 'rejected' &&
+        /\b(?:step_model_switching|config_tools)\b/i.test(error.message)
+      ) {
+        turnSettingsUpdate = { outcome: 'rejected', code: error.code }
+      }
+      // An optional feature must never block the steer probe or bypass dynamic tool validation.
+      threadId = await startProbeThread(false)
+    }
+    const [steer, settings] = await Promise.all([
+      known.turnSteer === undefined ? probeSteer(client, threadId, options) : undefined,
+      checkSettings ? probeSettings(client, threadId, options) : undefined,
+    ])
+    turnSteer = steer
+    turnSettingsUpdate ??= settings
+    return {
+      turnSteer: turnSteer ? capability(turnSteer.outcome) : known.turnSteer,
+      turnSettingsUpdate: turnSettingsUpdate ? capability(turnSettingsUpdate.outcome) : known.turnSettingsUpdate,
+    }
+  } catch (error) {
+    threadStartErrorCode = probeFailure(error).code
+    throw error
+  } finally {
+    if (threadId) {
+      // Even after a timeout, release the ephemeral subscription without extending the turn's wait.
+      if (options.signal?.aborted) {
+        void client.request('thread/unsubscribe', { threadId }, { timeoutMs: 1_000 }).catch(() => undefined)
+      } else {
+        await client.request('thread/unsubscribe', { threadId }, options).catch(() => undefined)
+      }
+    }
+    chatDiag({
+      kind: 'codex-subscription-turn-controls-probe',
+      runtimeVersion: version,
+      overrideStartErrorCode,
+      threadStartErrorCode,
+      turnSteer: turnSteer ?? (known.turnSteer === undefined ? { outcome: 'notProbed' } : undefined),
+      turnSettingsUpdate:
+        turnSettingsUpdate ?? (known.turnSettingsUpdate === undefined ? { outcome: 'notProbed' } : undefined),
+      durationMs: Math.round(performance.now() - startedAt),
+    })
   }
 }

@@ -1916,6 +1916,15 @@ describe('desktop bridge contracts', () => {
   })
 })
 
+it('only accepts bounded printable sign-in answers before trimming', () => {
+  for (const code of ['4/fixture', 'https://antigravity.google/oauth-callback?code=4%2Ffixture', 'code#state']) {
+    expect(provisioning.fleetLoginCodeRequestSchema.parse({ code })).toEqual({ code })
+  }
+  for (const code of [' ', 'x'.repeat(2049), 'x\ny', 'x\r', 'x\0']) {
+    expect(provisioning.fleetLoginCodeRequestSchema.safeParse({ code }).success).toBe(false)
+  }
+})
+
 it('supports Google browser sign-in without accepting Google credential imports', () => {
   expect(provisioning.fleetLoginStartRequestSchema.safeParse({ kind: 'antigravity', method: 'browser' }).success).toBe(
     true
@@ -1927,8 +1936,27 @@ it('supports Google browser sign-in without accepting Google credential imports'
     provisioning.fleetAccountImportRequestSchema.safeParse({ items: [{ type: 'antigravity', token: 'synthetic' }] })
       .success
   ).toBe(false)
-  expect(provisioning.fleetLoginUrlAllowed('antigravity', 'https://accounts.google.com/o/oauth2/auth')).toBe(true)
+  const oauth = 'https://accounts.google.com/o/oauth2/auth'
+  const redirect = oauth + '?redirect_uri='
+  const manual = redirect + encodeURIComponent('https://antigravity.google/oauth-callback')
+  const loopback = redirect + encodeURIComponent('http://localhost:32123/auth/callback')
+  expect(provisioning.fleetLoginUrlAllowed('antigravity', manual)).toBe(true)
+  expect(provisioning.fleetAntigravityManualUrlAllowed(manual)).toBe(true)
+  expect(provisioning.fleetLoginCallbackFromAuthUrl(manual)).toBeNull()
+  expect(provisioning.fleetLoginUrlAllowed('antigravity', loopback)).toBe(true)
+  expect(provisioning.fleetAntigravityManualUrlAllowed(loopback)).toBe(false)
   for (const url of [
+    oauth,
+    manual + '&redirect_uri=https://example.test',
+    manual.replace('/o/oauth2/auth', '/redirect'),
+    manual.replace('accounts.google.com', 'user@accounts.google.com'),
+    manual.replace('accounts.google.com', 'accounts.google.com.example.test'),
+    redirect + 'https://antigravity.google/oauth-callback/other',
+    redirect + 'https://antigravity.google.example.test/oauth-callback',
+    redirect + 'http://localhost:32123/onboarding',
+    redirect + 'http://example.test@127.0.0.1:32123/',
+    redirect + 'http://localhost:32123/?next=evil',
+    'http://127.0.0.1:32123/onboarding?login&acpOnboarding',
     'https://accounts.google.com.evil.test/',
     'https://evil.accounts.google.com/',
     'https://accounts.google.com:444/',

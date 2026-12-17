@@ -57,6 +57,7 @@ const astra = (patch: Partial<CodexSubscriptionModel> = {}): CodexSubscriptionMo
   maxContextWindow: 800_000,
   effectiveContextWindowPercent: 80,
   supportsExperimentalContext: null,
+  supportsReasoningEffortUpdates: null,
   preferWebsockets: true,
   supportsParallelToolCalls: true,
   toolMode: 'code_mode_only',
@@ -82,19 +83,21 @@ const build = (patch: Partial<Parameters<typeof buildAstraCodexThreadProfile>[0]
   })
 
 describe('Astra Codex runtime profile', () => {
-  it('uses native ultra, native compaction and manifest fallback for an absent 0.153.4 context field', () => {
+  it('keeps native Ultra and delegates compaction to Maestrly', () => {
     const profile = build()
     expect(profile).toMatchObject({
       modelHarnessProfileId: 'openai-gpt-6-astra-v1',
-      nativeCompactionFirst: true,
-      experimentalContextEnabled: true,
+      nativeCompactionFirst: false,
+      experimentalContextEnabled: false,
+      declaresExperimentalContext: false,
       personality: undefined,
       reasoningEffort: 'ultra',
       asyncQuestionGuidance: false,
     })
   })
 
-  it('lets future explicit false, account eligibility and isolation disable experimental context', () => {
+  it('never enables experimental context even if a runtime offers it', () => {
+    expect(build({ model: astra({ supportsExperimentalContext: true }) }).experimentalContextEnabled).toBe(false)
     expect(build({ model: astra({ supportsExperimentalContext: false }) }).experimentalContextEnabled).toBe(false)
     expect(build({ eligibleChatGptSession: false }).experimentalContextEnabled).toBe(false)
     expect(build({ ephemeral: true }).experimentalContextEnabled).toBe(false)

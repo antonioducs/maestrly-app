@@ -10,7 +10,7 @@
  */
 
 import { z } from 'zod'
-import type { ModelMessage } from 'ai'
+import type { ModelMessage, ToolCallPart } from 'ai'
 import {
   chatTodosFromInput,
   toolOutputImages,
@@ -222,6 +222,8 @@ const zPart = z.discriminatedUnion('type', [
     input: z.unknown(),
     state: zToolState,
     contextStub: z.string().optional(),
+    // An invalid optional signature must not discard the rest of a legacy transcript.
+    geminiThoughtSignature: z.string().min(1).optional().catch(undefined),
   }),
   z.object({
     type: z.literal('file'),
@@ -394,9 +396,11 @@ export function openAINativeCompactionMarkerPart(id: string): Extract<MessagePar
 }
 
 /** Context remaining active after the LAST milestone, including mid-message milestones. */
-export function activeChatContext(messages: ChatMessage[]): {
+export function activeChatContext<T extends ChatMessage>(
+  messages: T[]
+): {
   summary: string
-  messages: ChatMessage[]
+  messages: T[]
 } {
   let messageIndex = -1
   let partIndex = -1
@@ -527,10 +531,7 @@ export function toolResultOutput(
   }
 }
 
-type AssistantContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'reasoning'; text: string }
-  | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }
+type AssistantContentPart = { type: 'text'; text: string } | { type: 'reasoning'; text: string } | ToolCallPart
 type ToolResultContentPart = {
   type: 'tool-result'
   toolCallId: string
@@ -579,10 +580,12 @@ export interface PersistedReplayStats {
   degradedFingerprintMismatch: number
 }
 
+type ReplayIdentity = Pick<InterleavedReplayPolicy, 'providerId' | 'modelId' | 'providerFingerprint'>
+
 /** Classifies persisted origin; `null` with inactive policy (nothing rehydrated). */
 export function classifyPersistedReasoningOrigin(
   message: Pick<StoredChatMessage, 'model' | 'providerFingerprint'>,
-  policy: Pick<InterleavedReplayPolicy, 'providerId' | 'modelId' | 'providerFingerprint'>
+  policy: ReplayIdentity
 ): PersistedReplayOrigin {
   if (message.model?.providerId !== policy.providerId) return 'provider-mismatch'
   if (message.model?.modelId !== policy.modelId) return 'model-mismatch'
@@ -599,7 +602,7 @@ export function classifyPersistedReasoningOrigin(
  */
 export function canReplayPersistedReasoning(
   message: Pick<StoredChatMessage, 'model' | 'providerFingerprint'>,
-  policy: Pick<InterleavedReplayPolicy, 'providerId' | 'modelId' | 'providerFingerprint'>
+  policy: ReplayIdentity
 ): boolean {
   return classifyPersistedReasoningOrigin(message, policy) === 'match'
 }
@@ -615,6 +618,8 @@ export function toModelMessages(
      */
     longCacheTtl?: boolean
     reasoningReplay?: InterleavedReplayPolicy
+    /** Opaque Gemini tool signatures are independent of textual interleaved reasoning. */
+    geminiReplay?: ReplayIdentity
     /** Aggregated persisted-replay provenance counters (no content) — active policy only. */
     replayStats?: PersistedReplayStats
     /** Selected runtime/model reads PDF documents (`supportsNativePdf`); otherwise PDFs go as extracted text. */
@@ -711,6 +716,7 @@ export function toModelMessages(
     // all history, same convention as the intra-step wrapper).
     const origin = opts.reasoningReplay != null ? classifyPersistedReasoningOrigin(msg, opts.reasoningReplay) : null
     const canReplay = origin === 'match'
+    const replaySignatures = opts.geminiReplay && canReplayPersistedReasoning(msg, opts.geminiReplay)
     if (opts.replayStats && origin && msg.parts.some((p) => p.type === 'reasoning')) {
       // Tool-only gets structural "" — neither degradation nor replay; not counted.
       if (origin === 'match') opts.replayStats.replayedSteps += 1
@@ -769,11 +775,13 @@ export function toModelMessages(
         if (results.length > 0) flush()
         content.push({ type: 'reasoning', text: p.text })
       } else if (p.type === 'tool') {
+        const thoughtSignature = replaySignatures && p.geminiThoughtSignature
         content.push({
           type: 'tool-call',
           toolCallId: p.toolCallId,
           toolName: p.toolName,
           input: p.input ?? {},
+          ...(thoughtSignature ? { providerOptions: { google: { thoughtSignature } } } : {}),
         })
         results.push({
           type: 'tool-result',

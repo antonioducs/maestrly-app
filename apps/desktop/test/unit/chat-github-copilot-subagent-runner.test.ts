@@ -140,6 +140,7 @@ describe('GitHub Copilot ephemeral subagent runner', () => {
       content: expect.stringContaining('Review carefully.'),
     })
     expect(manager.createCalls[0]?.systemMessage?.content).toContain('# Durable project memory')
+    expect(manager.createCalls[0]?.systemMessage?.content).not.toContain('memory_upsert')
     expect(manager.createCalls[0]?.systemMessage?.content).toContain(
       subagentEnvironment({ cwd: '/repo', standalone: false, commandShell: true })
     )

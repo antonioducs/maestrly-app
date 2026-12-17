@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setImmediate as waitImmediate } from 'node:timers/promises'
 import { tool, type ToolSet } from 'ai'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { z } from 'zod'
 
 import {
@@ -39,8 +39,11 @@ import {
   TASK_TOOL_DESCRIPTION_MAX_BYTES,
   toolSetRuntimes,
   currentUserInputs,
+  type CodexActiveTurnControlPort,
   type RunCodexSubscriptionChatArgs,
 } from '../../src/main/chat/codex-subscription/runner'
+import * as harnessCatalog from '../../src/main/chat/harness/catalog'
+import { legacyAstraRegistry } from '../helpers/legacy-astra'
 import { pdfFallbackText } from '../../src/main/chat/pdf-attachments'
 import { storedPdfPart } from '../helpers/pdf-parts'
 import { saveGeneratedImage } from '../../src/main/chat/generated-images'
@@ -77,23 +80,36 @@ import {
   ROUTINE_PROPOSE_TOOL_NAME,
 } from '../../src/main/chat/tool-policy'
 
-/**
- * Exactly the readers an Ask turn exposes, plus the conversation tools Ask offers in every turn. A turn the person did
- * not type receives them without a runtime, so they refuse; they are offered anyway to keep the thread's tool set.
- */
-// A typed turn outside the assistant conversation: dispatch, link, and routine proposal tools, never the assistant's own.
 const ASK_TOOL_NAMES = [
   'glob',
   'grep',
   'read',
   'web_search',
   'webfetch',
+  'read_media',
   ...CONVERSATION_DISPATCH_TOOL_NAMES,
   ...CONVERSATION_LINK_TOOL_NAMES,
   ROUTINE_PROPOSE_TOOL_NAME,
 ].sort()
+
+function enabledTools(turn: unknown) {
+  const context = (turn as { additionalContext: Record<string, { value: string }> }).additionalContext
+  return context.maestrly_tools.value.split(': ')[1].split(/[.\n]/)[0].split(', ').sort()
+}
+
+function rootSpecs(start: unknown) {
+  type Spec = { name: string; inputSchema?: unknown; deferLoading?: boolean }
+  return (start as { dynamicTools: (Spec & { tools?: Spec[] })[] }).dynamicTools.flatMap((tool) => tool.tools ?? [tool])
+}
 const toolNames = (start: unknown) =>
-  (start as { dynamicTools: Array<{ name: string }> }).dynamicTools.map((tool) => tool.name).sort()
+  rootSpecs(start)
+    .map((tool) => tool.name)
+    .sort()
+function turnGuidance(turn: unknown): string {
+  return Object.values((turn as { additionalContext: Record<string, { value: string }> }).additionalContext)
+    .map((entry) => entry.value)
+    .join('')
+}
 import { insertConversation, patchConvUiPrefs, setAppSetting, setAppFlag } from '../../src/main/store'
 import { createDefaultMaestroConfig } from '../../src/shared/maestro'
 import { commandShellEnvironment } from '../../src/main/chat/tools/command-shell'
@@ -476,6 +492,7 @@ class FakeCodexClient {
   readonly resumeThreadCalls: unknown[] = []
   readonly deleteThreadCalls: unknown[] = []
   readonly startTurnCalls: unknown[] = []
+  latestTurnId = ''
   readonly interruptTurnCalls: unknown[] = []
   readonly steerTurnCalls: unknown[] = []
   readonly updateTurnSettingsCalls: unknown[] = []
@@ -562,6 +579,7 @@ class FakeCodexClient {
     setImmediate(() => {
       for (const notification of script.notifications) this.emit(notification)
     })
+    this.latestTurnId = script.turnId
     return { turn: { id: script.turnId } }
   }
 
@@ -570,14 +588,18 @@ class FakeCodexClient {
     await this.interruptTurnHook?.(params)
   }
 
-  async steerTurn(params: unknown): Promise<{ accepted: true }> {
+  async steerTurn(params: { expectedTurnId: string }): Promise<{ turnId: string }> {
     this.steerTurnCalls.push(params)
-    return { accepted: true }
+    return { turnId: params.expectedTurnId }
   }
 
-  async updateTurnSettings(params: unknown): Promise<{ applied: true }> {
+  ensureTurnControls?: () => Promise<void>
+  turnControlCapabilities?: { turnSteer: boolean; turnSettingsUpdate: boolean }
+  settingsResponse: unknown = { status: 'applied' }
+
+  async updateTurnSettings(params: unknown): Promise<unknown> {
     this.updateTurnSettingsCalls.push(params)
-    return { applied: true }
+    return this.settingsResponse
   }
 
   onNotification(listener: NotificationListener): () => void {
@@ -616,6 +638,17 @@ function persistUser(conversationId: string, id: string, text: string, createdAt
   }
   upsertChatMessage(message)
   return message
+}
+
+function ultraGuidance(turn: unknown): string {
+  expect(turn).toMatchObject({
+    collaborationMode: { settings: { developer_instructions: null } },
+    additionalContext: { maestrly_ultra: { kind: 'application', value: expect.any(String) } },
+  })
+  const { value } = (turn as { additionalContext: { maestrly_ultra: { value: string } } }).additionalContext.maestrly_ultra
+  // Codex 0.155.1 and 0.163.0 silently truncate each entry after 4,000 UTF-8 bytes.
+  expect(Buffer.byteLength(value)).toBeLessThanOrEqual(4_000)
+  return value
 }
 
 function runArgs(
@@ -673,6 +706,7 @@ function astraRuntimeModel(): NonNullable<RunCodexSubscriptionChatArgs['runtimeM
     maxContextWindow: 1_000,
     effectiveContextWindowPercent: 100,
     supportsExperimentalContext: null,
+    supportsReasoningEffortUpdates: null,
     preferWebsockets: true,
     supportsParallelToolCalls: true,
     toolMode: 'code_mode_only',
@@ -1002,10 +1036,7 @@ describe('Codex subscription runner', () => {
     const args = runArgs('personal-plan', null, '/synthetic/personal-plan', client)
     args.mode = 'plan'
     await runCodexSubscriptionChat(args)
-    const request = client.startThreadCalls[0] as {
-      dynamicTools: Array<{ name: string; tools?: Array<{ name: string }> }>
-    }
-    const names = request.dynamicTools.flatMap((spec) => spec.tools?.map((entry) => entry.name) ?? [spec.name])
+    const names = enabledTools(client.startTurnCalls[0])
     expect(names.filter((name) => name.startsWith('memory_')).sort()).toEqual([
       'memory_list',
       'memory_read',
@@ -1054,29 +1085,30 @@ describe('Codex subscription runner', () => {
           environments: unknown[]
           dynamicTools: Array<{ name: string; tools?: Array<{ name: string }> }>
         }
-        const memoryNames = request.dynamicTools
-          .flatMap((spec) => spec.tools?.map((tool) => tool.name) ?? [spec.name])
-          .filter((name) => name.startsWith('memory_'))
+        const memoryNames = enabledTools(client.startTurnCalls[0]).filter((name) => name.startsWith('memory_'))
         expect(memoryNames.sort()).toEqual(['memory_list', 'memory_read', 'memory_search'])
-        expect(request.developerInstructions).toContain('# Personal chat memory')
+        const guidance = turnGuidance(client.startTurnCalls[0])
+        expect(guidance).toContain('# Personal chat memory')
+        expect(guidance).toContain('memory_read')
+        expect(guidance).not.toContain('memory_upsert')
         expect(request.developerInstructions.endsWith(memoryCore)).toBe(true)
         const base = memoryCore
           ? request.developerInstructions.slice(0, -memoryCore.length)
           : request.developerInstructions
         expect(createHash('sha256').update(base.replaceAll(cwd, '<cwd>')).digest('hex')).toBe(
-          '37115024b896e45e4ffc158baf48f27b774c29386bc62bafb24a5de7a9156e98'
+          'c950f3f14d849b1ab0874b52a19839cd4e7dad4b1e383b5cd06fc4d5196e64f8'
         )
         expect(request.baseInstructions).toBeUndefined()
         expect(request.personality).toBe('friendly')
         expect(request.developerInstructions).toContain('general assistant')
         expect(request.developerInstructions).toContain('# Conversation style')
         expect(request.developerInstructions).toContain('# Style for requested work')
-        expect(request.developerInstructions).toContain('when start_conversations is exposed')
+        expect(guidance).toContain('when start_conversations is exposed')
         expect(request.developerInstructions).not.toContain('PRIVATE FILE MUST NOT BECOME INSTRUCTIONS')
         expect(request.developerInstructions).not.toContain('# Durable project memory')
-        expect(request.developerInstructions).toContain('app tools are disabled')
+        expect(guidance).toContain('app tools are disabled')
         expect(request.config.project_doc_max_bytes).toBe(0)
-        expect(request.config['features.shell_tool']).toBe(false)
+        expect(client.startTurnCalls[0]).toMatchObject({ environments: [] })
         expect(request.config['skills.include_instructions']).toBe(false)
         expect(request.environments).toEqual([])
       } finally {
@@ -1876,7 +1908,7 @@ describe('Codex subscription runner', () => {
       expect(threadStart.config['features.shell_tool']).toBe(false)
       // Native search would skip the hooks: the gated host web_search, which they see, takes its place.
       expect(threadStart.config.web_search).toBe('disabled')
-      expect(threadStart.dynamicTools.map((entry) => entry.name)).toEqual(
+      expect(enabledTools(client.startTurnCalls[0])).toEqual(
         expect.arrayContaining(['bash', 'read', 'write', 'edit', 'grep', 'glob', 'web_search'])
       )
     } finally {
@@ -2032,7 +2064,6 @@ describe('Codex subscription runner', () => {
         'features.default_mode_request_user_input': true,
         model_auto_compact_token_limit: Number.MAX_SAFE_INTEGER,
         model_auto_compact_token_limit_scope: 'body_after_prefix',
-        'features.shell_tool': false,
         'features.multi_agent': false,
         'features.multi_agent_v2': false,
         'features.apps': false,
@@ -2049,7 +2080,7 @@ describe('Codex subscription runner', () => {
       ephemeral: false,
     })
     // Native search is disabled here, so the permission-gated host `web_search` replaces it.
-    expect(toolNames(client.startThreadCalls[0])).toEqual(ASK_TOOL_NAMES)
+    expect(enabledTools(client.startTurnCalls[0])).toEqual(ASK_TOOL_NAMES)
     expect(
       (
         client.startThreadCalls[0] as {
@@ -2110,18 +2141,21 @@ describe('Codex subscription runner', () => {
         responseDurationMs: expect.any(Number),
       })
     )
+    const declarations = rootSpecs(client.startThreadCalls[0])
+    const deferred = declarations.filter((spec) => spec.deferLoading).length
+    expect(deferred).toBeGreaterThan(0)
     expect(chatDiagMock).toHaveBeenCalledWith({
       kind: 'codex-subscription-tools-profile',
       mode: 'ask',
       model: 'gpt-5.6-sol',
-      tools: expect.objectContaining({ total: ASK_TOOL_NAMES.length, eager: ASK_TOOL_NAMES.length, deferred: 0 }),
+      tools: expect.objectContaining({ total: declarations.length, eager: declarations.length - deferred, deferred }),
     })
     expect(chatDiagMock).toHaveBeenCalledWith({
       kind: 'codex-subscription-initial-context',
       mode: 'ask',
       model: 'gpt-5.6-sol',
       contextInput: 40,
-      tools: expect.objectContaining({ total: ASK_TOOL_NAMES.length, eager: ASK_TOOL_NAMES.length, deferred: 0 }),
+      tools: expect.objectContaining({ total: declarations.length, eager: declarations.length - deferred, deferred }),
     })
     expect(getCodexThreadBinding(conversation.id)).toEqual({
       conversationId: conversation.id,
@@ -2249,7 +2283,7 @@ describe('Codex subscription runner', () => {
     }
   )
 
-  it('compacts portably at the threshold, replaces the root and continues in the same bubble with cumulative usage', async () => {
+  it.each(['gpt-5.6-sol', 'gpt-6-astra'])('compacts %s portably and continues with cumulative usage', async (modelId) => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_portable', 'Run a long task', 1)
@@ -2321,6 +2355,8 @@ describe('Codex subscription runner', () => {
       }
     })
     const args = runArgs(conversation.id, workspace.id, conversation.cwd, client, (event) => emitted.push(event))
+    args.selection = { ...args.selection, modelId }
+    if (modelId === 'gpt-6-astra') args.runtimeModel = astraRuntimeModel()
     args.contextWindow = 1_000
     args.compactHistory = compactHistory
     args.onThreadReady = vi.fn(() => true)
@@ -2328,6 +2364,7 @@ describe('Codex subscription runner', () => {
     await expect(runCodexSubscriptionChat(args)).resolves.toEqual({ planSubmitted: false, threadId: 'thread_2' })
 
     expect(compactHistory).toHaveBeenCalledOnce()
+    expect(client.requestCalls.some((call) => call.method === 'thread/compact/start')).toBe(false)
     expect(client.interruptTurnCalls).toEqual([{ threadId: 'thread_1', turnId: 'turn_portable_1' }])
     expect(client.startThreadCalls).toHaveLength(2)
     expect(client.deleteThreadCalls).toEqual([{ threadId: 'thread_1' }])
@@ -2472,12 +2509,13 @@ describe('Codex subscription runner', () => {
         mode: 'default',
         settings: {
           reasoning_effort: 'max',
-          developer_instructions: expect.stringMatching(
-            /Maestrly Ultra mode is active[\s\S]*actively look for independent slices[\s\S]*multiple independent `task` calls in the same response[\s\S]*run in parallel[\s\S]*Delegation is encouraged, not mandatory/
-          ),
+          developer_instructions: null,
         },
       },
     })
+    expect(ultraGuidance(client.startTurnCalls[0])).toMatch(
+      /Maestrly Ultra mode is active[\s\S]*actively look for independent slices[\s\S]*multiple independent `task` calls in the same response[\s\S]*run in parallel[\s\S]*Delegation is encouraged, not mandatory/
+    )
 
     const invalid = runArgs(conversation.id, workspace.id, conversation.cwd, new FakeCodexClient())
     invalid.reasoningEffort = MAESTRLY_ULTRA_EFFORT
@@ -2509,7 +2547,7 @@ describe('Codex subscription runner', () => {
         dynamicTools: Array<{ name: string }>
       }
       expect(start.config.web_search).toBe('disabled')
-      expect(start.dynamicTools.map((spec) => spec.name)).not.toContain('web_search')
+      expect(enabledTools(client.startTurnCalls[0])).not.toContain('web_search')
     }
   })
 
@@ -2530,15 +2568,13 @@ describe('Codex subscription runner', () => {
 
     await runCodexSubscriptionChat(args)
 
-    expect(client.startThreadCalls[0]).toMatchObject({
-      developerInstructions: expect.stringContaining('Maestrly subagents are available'),
-    })
+    expect(turnGuidance(client.startTurnCalls[0])).toContain('Maestrly subagents are available')
     const start = client.startThreadCalls[0] as {
       config: Record<string, unknown>
       dynamicTools: Array<{ name: string; description: string; deferLoading?: boolean; inputSchema: unknown }>
     }
     // Codex serializes dynamic tools; delegation must come from the parallel-safe host MCP server instead.
-    expect(start.dynamicTools.map((spec) => spec.name)).not.toContain('task')
+    expect(toolNames(start)).not.toContain('task')
     expect(start.config[`mcp_servers.${CODEX_HOST_MCP_SERVER_NAME}`]).toMatchObject({
       url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{32}$/),
       bearer_token_env_var: CODEX_HOST_MCP_TOKEN_ENV,
@@ -2552,14 +2588,14 @@ describe('Codex subscription runner', () => {
     expect(Buffer.byteLength(task?.description ?? '', 'utf8')).toBeLessThanOrEqual(TASK_TOOL_DESCRIPTION_MAX_BYTES)
     expect(task?.description).not.toContain('Available agents')
     expect(
-      (task?.inputSchema as { properties?: { agent?: { enum?: string[] } } })?.properties?.agent?.enum?.length
-    ).toBeGreaterThan(0)
-    const readers = start.dynamicTools.filter((spec) => ['read', 'grep', 'glob', 'webfetch'].includes(spec.name))
+      (task?.inputSchema as { properties?: { agent?: { enum?: string[] } } })?.properties?.agent?.enum
+    ).toBeUndefined()
+    const readers = rootSpecs(start).filter((spec) => ['read', 'grep', 'glob', 'webfetch'].includes(spec.name))
     expect(readers.map((spec) => spec.name).sort()).toEqual(['glob', 'grep', 'read', 'webfetch'])
     expect(readers.every((spec) => spec.deferLoading !== true)).toBe(true)
     // Agent with full permission keeps Codex native search, so the same-named host tool is not bridged.
     expect(start.config).not.toHaveProperty('web_search')
-    expect(start.dynamicTools.map((spec) => spec.name)).not.toContain('web_search')
+    expect(enabledTools(client.startTurnCalls[0])).not.toContain('web_search')
     expect(client.startTurnCalls[0]).toMatchObject({
       effort: 'xhigh',
       collaborationMode: {
@@ -2591,96 +2627,165 @@ describe('Codex subscription runner', () => {
 
     await runCodexSubscriptionChat(args)
 
-    expect((await hostMcpTools(client.startThreadCalls[0])).map((spec) => spec.name)).toEqual(['read_media', 'task'])
-    const turn = client.startTurnCalls[0] as {
-      collaborationMode: { settings: { developer_instructions: string } }
-    }
-    const instructions = turn.collaborationMode.settings.developer_instructions
+    expect(enabledTools(client.startTurnCalls[0])).toEqual(expect.arrayContaining(['read_media', 'task']))
+    const instructions = ultraGuidance(client.startTurnCalls[0])
+    expect(client.startTurnCalls[0]).toMatchObject({
+      collaborationMode: { mode: mode === 'plan' ? 'plan' : 'default' },
+    })
     expect(instructions).toContain(investigationKind)
     expect(instructions).toContain('multiple independent `task` calls in the same response')
     expect(instructions).toContain('run in parallel')
   })
 
-  it('Ask exposes only readers, disables native tools and rejects approvals without consulting the broker', async () => {
+  it('omits Ultra delegation guidance when the task tool is disabled', async () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
-    persistUser(conversation.id, 'user_ask_only', 'Explain this concept', 1)
+    patchConvUiPrefs(conversation.id, { chat: { subagentsEnabled: false } })
+    persistUser(conversation.id, 'user_solo', 'Investigate in depth', 1)
     const client = new FakeCodexClient()
-    client.queueTurn({ turnId: 'turn_ask_only', notifications: [] })
-    const assertDecision = vi.fn()
-    const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
-    args.broker = {
-      assert: vi.fn(),
-      assertDecision,
-    } as unknown as RunCodexSubscriptionChatArgs['broker']
-    const running = runCodexSubscriptionChat(args)
-
-    await vi.waitFor(() => expect(client.startTurnCalls).toHaveLength(1))
-    expect(client.startThreadCalls[0]).toMatchObject({
-      sandbox: 'read-only',
-      approvalPolicy: 'untrusted',
-      environments: [],
-      config: {
-        'features.shell_tool': false,
-        'features.multi_agent': false,
-        'features.multi_agent_v2': false,
-        'features.apps': false,
-        'features.plugins': false,
-        'features.tool_suggest': false,
-        'features.image_generation': false,
-        'features.skill_search': false,
-        'features.skill_mcp_dependency_install': false,
-        'skills.include_instructions': false,
-        web_search: 'disabled',
-      },
-      developerInstructions: expect.stringContaining('read-only Maestrly readers'),
+    client.queueTurn({ turnId: 'solo', notifications: [completedNotification('thread_1', 'solo')] })
+    await runCodexSubscriptionChat({
+      ...runArgs(conversation.id, workspace.id, conversation.cwd, client),
+      mode: 'ask',
+      maestrlyUltra: true,
     })
-    expect(toolNames(client.startThreadCalls[0])).toEqual(ASK_TOOL_NAMES)
-    expect(client.startTurnCalls[0]).toMatchObject({
-      sandboxPolicy: { type: 'readOnly', networkAccess: false },
-      approvalPolicy: 'untrusted',
-    })
-
-    await expect(
-      client.serverRequest({
-        id: 'ask-command',
-        method: 'item/commandExecution/requestApproval',
-        params: {
-          threadId: 'thread_1',
-          turnId: 'turn_ask_only',
-          itemId: 'command_item',
-          command: 'pwd',
-        },
-      })
-    ).resolves.toEqual({ decision: 'decline' })
-    await expect(
-      client.serverRequest({
-        id: 'ask-file',
-        method: 'item/fileChange/requestApproval',
-        params: {
-          threadId: 'thread_1',
-          turnId: 'turn_ask_only',
-          itemId: 'file_item',
-        },
-      })
-    ).resolves.toEqual({ decision: 'decline' })
-    await expect(
-      client.serverRequest({
-        id: 'ask-permissions',
-        method: 'item/permissions/requestApproval',
-        params: {
-          threadId: 'thread_1',
-          turnId: 'turn_ask_only',
-          itemId: 'permissions_item',
-          permissions: { network: { enabled: true } },
-        },
-      })
-    ).resolves.toEqual({ permissions: {}, scope: 'turn' })
-    expect(assertDecision).not.toHaveBeenCalled()
-
-    client.emit(completedNotification('thread_1', 'turn_ask_only'))
-    await running
+    const instructions = ultraGuidance(client.startTurnCalls[0])
+    expect(instructions).toContain('Ultra')
+    expect(instructions).not.toContain('`task`')
   })
+
+  it.each(['ask', 'plan'] as const)(
+    '%s denies host mutations and native escalation before the broker',
+    async (mode) => {
+      const workspace = makeWorkspace()
+      const conversation = makeConversation(workspace.id, {})
+      persistUser(conversation.id, 'user_ask_only', 'Explain this concept', 1)
+      const client = new FakeCodexClient()
+      client.queueTurn({ turnId: 'turn_ask_only', notifications: [] })
+      setAppFlag('chat.appTools', true)
+      const assertDecision = vi.fn()
+      const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
+      args.mode = mode
+      args.broker = {
+        assert: vi.fn(),
+        assertDecision,
+      } as unknown as RunCodexSubscriptionChatArgs['broker']
+      const running = runCodexSubscriptionChat(args)
+
+      await vi.waitFor(() => expect(client.startTurnCalls).toHaveLength(1))
+      expect(client.startThreadCalls[0]).toMatchObject({
+        sandbox: 'read-only',
+        approvalPolicy: 'untrusted',
+        environments: [],
+        config: {
+          'features.multi_agent': false,
+          'features.multi_agent_v2': false,
+          'features.apps': false,
+          'features.plugins': false,
+          'features.tool_suggest': false,
+          'features.image_generation': false,
+          'features.skill_search': false,
+          'features.skill_mcp_dependency_install': false,
+          'skills.include_instructions': false,
+          web_search: 'disabled',
+        },
+      })
+      expect((client.startThreadCalls[0] as { developerInstructions: string }).developerInstructions).not.toMatch(
+        /`memory_(read|search|upsert)`/
+      )
+      expect(turnGuidance(client.startTurnCalls[0])).toMatch(/read-only|do not edit/i)
+      expect(enabledTools(client.startTurnCalls[0]).filter((name) => mode !== 'plan' || name !== 'use_skill')).toEqual(
+        mode === 'ask'
+          ? ASK_TOOL_NAMES
+          : ['glob', 'grep', 'read', 'read_media', 'review_plan', 'web_search', 'webfetch']
+      )
+      expect(client.startTurnCalls[0]).toMatchObject({
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+        approvalPolicy: 'untrusted',
+        environments: [],
+      })
+      await expect(
+        client.serverRequest({
+          id: 'late-call',
+          method: 'item/tool/call',
+          params: {
+            threadId: 'thread_1',
+            turnId: 'previous-turn',
+            tool: 'read',
+            arguments: { filePath: 'ignored' },
+          },
+        })
+      ).rejects.toThrow('Stale Codex tool call')
+      const denied = [
+        'bash',
+        'terminal_run',
+        'memory_upsert',
+        'browser_click',
+        'notes_write_page',
+        'artifact_create',
+        ...(mode === 'ask'
+          ? ['review_plan', 'use_skill']
+          : ['start_conversations', 'send_to_conversation', 'routine_propose']),
+      ]
+      expect(toolNames(client.startThreadCalls[0])).toEqual(expect.arrayContaining(denied))
+      for (const name of [...denied, 'write', 'edit', 'mcp_call', 'unknown', '__proto__']) {
+        await expect(
+          client.serverRequest({
+            id: name,
+            method: 'item/tool/call',
+            params: { threadId: 'thread_1', turnId: 'turn_ask_only', tool: name, arguments: {} },
+          })
+        ).rejects.toThrow('not available in this turn')
+      }
+      for (const name of ['generate_image', 'task', 'browser_screenshot']) {
+        await expect(callHostMcpTool(client.startThreadCalls[0], name, {}, name)).resolves.toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringContaining('not available in this turn') }],
+        })
+      }
+      expect(args.broker.assert).not.toHaveBeenCalled()
+
+      await expect(
+        client.serverRequest({
+          id: 'ask-command',
+          method: 'item/commandExecution/requestApproval',
+          params: {
+            threadId: 'thread_1',
+            turnId: 'turn_ask_only',
+            itemId: 'command_item',
+            command: 'pwd',
+          },
+        })
+      ).resolves.toEqual({ decision: 'decline' })
+      await expect(
+        client.serverRequest({
+          id: 'ask-file',
+          method: 'item/fileChange/requestApproval',
+          params: {
+            threadId: 'thread_1',
+            turnId: 'turn_ask_only',
+            itemId: 'file_item',
+          },
+        })
+      ).resolves.toEqual({ decision: 'decline' })
+      await expect(
+        client.serverRequest({
+          id: 'ask-permissions',
+          method: 'item/permissions/requestApproval',
+          params: {
+            threadId: 'thread_1',
+            turnId: 'turn_ask_only',
+            itemId: 'permissions_item',
+            permissions: { network: { enabled: true } },
+          },
+        })
+      ).resolves.toEqual({ permissions: {}, scope: 'turn' })
+      expect(assertDecision).not.toHaveBeenCalled()
+
+      client.emit(completedNotification('thread_1', 'turn_ask_only'))
+      await running
+    }
+  )
 
   it.each([
     ['auto', { type: 'workspaceWrite', writableRoots: null }],
@@ -2713,8 +2818,8 @@ describe('Codex subscription runner', () => {
         approvalPolicy: 'untrusted',
         config: { 'features.shell_tool': false },
       })
-      expect(threadStart.dynamicTools.map((tool) => tool.name)).toContain('bash')
-      expect(threadStart.developerInstructions).toContain(commandShellEnvironment())
+      expect(enabledTools(client.startTurnCalls[0])).toContain('bash')
+      expect(turnGuidance(client.startTurnCalls[0])).toContain(commandShellEnvironment())
       expect(threadStart.environments).toBeUndefined()
 
       const sandboxPolicy =
@@ -2760,7 +2865,7 @@ describe('Codex subscription runner', () => {
       approvalPolicy: 'never',
     })
     expect(threadStart.config).not.toHaveProperty('features.shell_tool')
-    expect(threadStart.dynamicTools.map((tool) => tool.name)).not.toContain('bash')
+    expect(enabledTools(client.startTurnCalls[0])).not.toContain('bash')
     expect(threadStart.developerInstructions).not.toContain(commandShellEnvironment())
     expect(threadStart.environments).toBeUndefined()
     expect(client.startTurnCalls[0]).toMatchObject({
@@ -2777,78 +2882,142 @@ describe('Codex subscription runner', () => {
     expect(approvalConfig('ask', 'auto')).toEqual({ sandbox: 'read-only', approvalPolicy: 'untrusted' })
   })
 
-  it('recreates Design instruction boundaries and removes them after returning to Agent', async () => {
+  it.each(['ask', 'auto', 'full'] as const)(
+    'keeps native declarations fixed across modes with %s permission',
+    async (permMode) => {
+      const workspace = makeWorkspace()
+      const conversation = makeConversation(workspace.id, {})
+      const client = new FakeCodexClient()
+      client.requestHook = async (method) => {
+        if (method === 'experimentalFeature/list')
+          return { data: [{ name: 'incremental_exec_tools', stage: 'underDevelopment' }] }
+        throw new Error('Unexpected RPC ' + method)
+      }
+      const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
+      const modes = ['ask', 'agent', 'plan', 'ask', 'design', 'maestro'] as const
+      for (const [index, mode] of modes.entries()) {
+        persistUser(conversation.id, 'user_' + index, 'turn ' + index, index * 2 + 1)
+        client.queueTurn({
+          turnId: 'turn_' + index,
+          notifications: [completedNotification('thread_1', 'turn_' + index)],
+        })
+        await runCodexSubscriptionChat({ ...args, mode, permMode })
+        const { config } = (index ? client.resumeThreadCalls[index - 1] : client.startThreadCalls[0]) as {
+          config: Record<string, unknown>
+        }
+        expect(config['features.shell_tool'] === false).toBe(permMode !== 'full')
+        expect(config.web_search === 'disabled').toBe(permMode === 'ask')
+        expect(config['features.incremental_exec_tools']).toBe(true)
+        const turn = client.startTurnCalls[index]
+        const local = mode !== 'ask' && mode !== 'plan'
+        expect(turn).toMatchObject({
+          threadId: 'thread_1',
+          environments: local ? [{ environmentId: 'local', cwd: conversation.cwd }] : [],
+        })
+        expect(enabledTools(turn).includes('web_search')).toBe(permMode === 'ask')
+        expect(enabledTools(turn).includes('bash')).toBe(local && permMode !== 'full')
+      }
+      expect(client.startThreadCalls).toHaveLength(1)
+      expect(client.requestCalls.map(({ method }) => method)).toEqual(['experimentalFeature/list'])
+    }
+  )
+
+  it('keeps a single thread across modes, permission changes and app toggles', async () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     const client = new FakeCodexClient()
-    const modes = ['agent', 'design', 'agent'] as const
-
-    for (const [index, mode] of modes.entries()) {
-      const turn = index + 1
-      persistUser(conversation.id, `user_design_transition_${turn}`, `turn ${turn}`, turn * 2 - 1)
-      client.queueTurn({
-        turnId: `turn_design_transition_${turn}`,
-        notifications: [completedNotification(`thread_${turn}`, `turn_design_transition_${turn}`)],
-      })
-      const turnArgs = runArgs(conversation.id, workspace.id, conversation.cwd, client)
-      turnArgs.mode = mode
-      turnArgs.permMode = 'auto'
-      turnArgs.maestrlyUltra = mode === 'design'
-      await runCodexSubscriptionChat(turnArgs)
-    }
-
-    expect(client.startThreadCalls).toHaveLength(3)
-    expect(client.resumeThreadCalls).toHaveLength(0)
-    expect(client.deleteThreadCalls).toEqual([{ threadId: 'thread_1' }, { threadId: 'thread_2' }])
-    const started = client.startThreadCalls[0] as {
-      config: Record<string, unknown>
-      developerInstructions: string
-      dynamicTools: Array<{ name: string }>
-      environments?: unknown
-    }
-    const designStart = client.startThreadCalls[1] as {
-      config: Record<string, unknown>
-      developerInstructions: string
-      dynamicTools: Array<{ name: string }>
-      environments?: unknown
-    }
-    const agentRestart = client.startThreadCalls[2] as {
-      config: Record<string, unknown>
-      developerInstructions: string
-      dynamicTools: Array<{ name: string }>
-      environments?: unknown
-    }
-
-    expect(started.developerInstructions).not.toContain('# Maestrly Design mode')
-    expect(started.dynamicTools.map((tool) => tool.name)).toContain('bash')
-    expect((await hostMcpTools(started)).map((tool) => tool.name)).toEqual(['generate_image', 'read_media', 'task'])
-    expect(started.environments).toBeUndefined()
-    expect(designStart.config).toEqual(started.config)
-    expect(designStart.environments).toBeUndefined()
-    expect(designStart.developerInstructions.match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
-    expect(designStart.dynamicTools.map((tool) => tool.name)).toEqual(started.dynamicTools.map((tool) => tool.name))
-    expect(agentRestart.config).toEqual(started.config)
-    expect(agentRestart.environments).toBeUndefined()
-    expect(agentRestart.developerInstructions).not.toContain('# Maestrly Design mode')
-    expect(agentRestart.dynamicTools.map((tool) => tool.name)).toEqual(started.dynamicTools.map((tool) => tool.name))
-
-    expect(client.startTurnCalls[1]).toMatchObject({
-      approvalPolicy: 'untrusted',
-      sandboxPolicy: {
-        type: 'workspaceWrite',
-        writableRoots: [conversation.cwd],
-        networkAccess: false,
-      },
-      collaborationMode: {
-        mode: 'default',
-        settings: {
-          developer_instructions: expect.stringContaining('## Design + Ultra guidance'),
+    client.requestHook = async (method) => (method === 'thread/unsubscribe' ? { status: 'unsubscribed' } : {})
+    const turns = [
+      ['ask', 'ask'],
+      ['ask', 'ask'],
+      ['agent', 'full'],
+      ['plan', 'full'],
+      ['agent', 'ask'],
+      ['agent', 'auto'],
+      ['design', 'auto'],
+      ['agent', 'full'],
+      ['ask', 'auto'],
+    ] as const
+    for (const [index, [mode, permMode]] of turns.entries()) {
+      persistUser(conversation.id, `user_${index}`, `turn ${index}`, index * 2 + 1)
+      patchConvUiPrefs(conversation.id, { chat: { tools: { app: index % 2 === 0 } } })
+      client.queueTurn({ turnId: `turn_${index}`, notifications: [completedNotification('thread_1', `turn_${index}`)] })
+      const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
+      args.mode = mode
+      args.permMode = permMode
+      args.maestrlyUltra = mode === 'design'
+      client.startTurnHook = async (params) => {
+        expect(params).toMatchObject({ threadId: 'thread_1', input: [{ type: 'text', text: `turn ${index}` }] })
+      }
+      await runCodexSubscriptionChat(args)
+      expect(client.startThreadCalls).toHaveLength(1)
+      expect(getCodexThreadBinding(conversation.id)?.threadId).toBe('thread_1')
+      const approval = approvalConfig(mode, permMode)
+      const turn = client.startTurnCalls[index]
+      expect(turn).toMatchObject({
+        approvalPolicy: approval.approvalPolicy,
+        sandboxPolicy: {
+          type:
+            approval.sandbox === 'workspace-write'
+              ? 'workspaceWrite'
+              : approval.sandbox === 'read-only'
+                ? 'readOnly'
+                : 'dangerFullAccess',
         },
-      },
-    })
-    expect(client.startTurnCalls[2]).toMatchObject({
-      collaborationMode: { mode: 'default', settings: { developer_instructions: null } },
-    })
+        environments: mode === 'plan' || mode === 'ask' ? [] : [{ environmentId: 'local', cwd: conversation.cwd }],
+      })
+      expect(turnGuidance(turn)).toMatch(new RegExp(mode + ' mode', 'i'))
+      expect(turnGuidance(turn)).toContain('supersedes previous')
+      expect(enabledTools(turn).includes('terminal_run')).toBe(index % 2 === 0 && ['agent', 'design'].includes(mode))
+      const options = (index ? client.resumeThreadCalls[index - 1] : client.startThreadCalls[0]) as {
+        config: Record<string, unknown>
+      }
+      const controlled = ['agent', 'design'].includes(mode) && permMode !== 'full'
+      expect(options.config['features.shell_tool'] === false).toBe(permMode !== 'full')
+      expect(options.config).not.toHaveProperty(['features.incremental_exec_tools'])
+      expect(options.config.web_search === 'disabled').toBe(permMode === 'ask')
+      expect(enabledTools(turn).includes('bash')).toBe(controlled)
+      if (mode === 'design') {
+        expect(turnGuidance(turn).match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
+        expect(ultraGuidance(turn)).toContain('## Design + Ultra guidance')
+      } else {
+        expect(turnGuidance(turn)).not.toContain('# Maestrly Design mode')
+        expect(turn).not.toHaveProperty('additionalContext.maestrly_ultra')
+      }
+    }
+    expect(client.resumeThreadCalls).toHaveLength(turns.length - 1)
+    // Ask to Full, Plan to controlled Agent, Ask permission to Auto, Auto to Full, Full to Ask.
+    expect(client.requestCalls.filter((call) => call.method === 'thread/unsubscribe')).toHaveLength(5)
+    for (const call of client.resumeThreadCalls) {
+      expect(call).not.toHaveProperty('dynamicTools')
+      expect(call).toMatchObject({
+        threadId: 'thread_1',
+        developerInstructions: (client.startThreadCalls[0] as { developerInstructions: string }).developerInstructions,
+      })
+    }
+    expect(client.deleteThreadCalls).toEqual([])
+    expect(chatDiagMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'codex-subscription-thread-boundary' })
+    )
+  })
+
+  it('fails closed on a failed native tool configuration transition', async () => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, {})
+    const client = new FakeCodexClient()
+    persistUser(conversation.id, 'user_full', 'Start', 1)
+    const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
+    client.queueTurn({ turnId: 'turn_full', notifications: [completedNotification('thread_1', 'turn_full')] })
+    await runCodexSubscriptionChat({ ...args, mode: 'agent', permMode: 'full' })
+    persistUser(conversation.id, 'user_ask', 'Explain', 3)
+    client.requestHook = async (method) => {
+      if (method === 'thread/unsubscribe') throw new Error('unavailable')
+      return {}
+    }
+    await expect(runCodexSubscriptionChat({ ...args, mode: 'agent', permMode: 'ask' })).rejects.toThrow('unavailable')
+    expect(client.resumeThreadCalls).toHaveLength(0)
+    expect(client.startTurnCalls).toHaveLength(1)
+    expect(client.deleteThreadCalls).toHaveLength(0)
   })
 
   it('layers the Design harness once over the native Astra profile with Agent tools', async () => {
@@ -2875,10 +3044,12 @@ describe('Codex subscription runner', () => {
       developerInstructions: string
       dynamicTools: Array<{ name: string }>
     }
-    expect(started.developerInstructions.match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
-    expect(started.developerInstructions).toContain('Design mode has Agent-equivalent capabilities')
-    expect(started.dynamicTools.map((tool) => tool.name)).toContain('bash')
-    expect((await hostMcpTools(started)).map((tool) => tool.name)).toEqual(['generate_image', 'read_media', 'task'])
+    expect(turnGuidance(client.startTurnCalls[0]).match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
+    expect(turnGuidance(client.startTurnCalls[0])).toContain('Design mode has Agent-equivalent capabilities')
+    expect(enabledTools(client.startTurnCalls[0])).toContain('bash')
+    expect((await hostMcpTools(started)).map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(['generate_image', 'read_media', 'task'])
+    )
   })
 
   it('discards the created thread when teardown wins the race before the first turn', async () => {
@@ -3337,11 +3508,13 @@ describe('Codex subscription runner', () => {
       dynamicTools: Array<{ name: string; tools?: Array<{ name: string }> }>
       config: Record<string, unknown>
     }
-    expect(started.developerInstructions).toContain('# Maestro swarm contract')
-    expect(started.developerInstructions).toContain('# Maestro Agent Pool')
-    expect(started.developerInstructions).toContain('Strategy: balanced')
-    expect(started.developerInstructions).toContain('This turn is Agent mode:')
-    expect(started.developerInstructions).not.toContain('parent is structurally read-only')
+    expect(turnGuidance(client.startTurnCalls[0])).toContain('# Maestro swarm contract')
+    expect(turnGuidance(client.startTurnCalls[0])).toContain('# Maestro Agent Pool')
+    expect(turnGuidance(client.startTurnCalls[0])).toContain('Strategy: balanced')
+    expect(turnGuidance(client.startTurnCalls[0])).toContain(
+      'This turn is Maestro mode with Agent-equivalent capabilities'
+    )
+    expect(turnGuidance(client.startTurnCalls[0])).not.toContain('parent is structurally read-only')
     expect(client.startTurnCalls[0]).toMatchObject({ sandboxPolicy: { type: 'dangerFullAccess' } })
     expect(started.config['mcp_servers.maestrly']).toBeDefined()
 
@@ -3418,18 +3591,16 @@ describe('Codex subscription runner', () => {
       environments?: unknown
     }
     expect(threadStart.environments).toEqual([])
-    expect(threadStart.config).toMatchObject({ 'features.shell_tool': false })
-    expect(threadStart.dynamicTools.map((tool) => tool.name)).toEqual([
+    expect(client.startTurnCalls[0]).toMatchObject({ environments: [] })
+    expect(enabledTools(client.startTurnCalls[0])).toEqual([
       'glob',
       'grep',
       'read',
+      'read_media',
       'review_plan',
       'web_search',
       'webfetch',
     ])
-    expect(
-      (threadStart.dynamicTools as Array<{ deferLoading?: boolean }>).every((spec) => spec.deferLoading !== true)
-    ).toBe(true)
     expect(client.startTurnCalls[0]).toMatchObject({
       collaborationMode: {
         mode: 'plan',
@@ -3458,7 +3629,7 @@ describe('Codex subscription runner', () => {
       args.mode = 'agent'
       await runCodexSubscriptionChat(args)
       const start = client.startThreadCalls[0] as { dynamicTools: Array<{ name: string }> }
-      expect(start.dynamicTools.map((tool) => tool.name)).not.toContain('review_plan')
+      expect(toolNames(start)).not.toContain('review_plan')
       expect(client.interruptTurnCalls).toHaveLength(0)
     } finally {
       vi.unstubAllEnvs()
@@ -3537,18 +3708,14 @@ describe('Codex subscription runner', () => {
         developerInstructions: string
         dynamicTools: Array<{ name: string; inputSchema: unknown }>
       }
-      const useSkill = start.dynamicTools.find((tool) => tool.name === 'use_skill')
-      const skillNames = (useSkill?.inputSchema as { properties?: { name?: { enum?: string[] } } })?.properties?.name
-        ?.enum
-      expect(skillNames).toContain('safe-deploy')
-      // .agents also uses Maestrly use_skill: native Codex discovery stays disabled
-      // (skills.include_instructions=false in all modes) so global/per-conversation state always applies.
-      expect(skillNames).toContain('native-review')
-      expect(skillNames).toContain('codex-audit')
-      expect(start.dynamicTools.map((tool) => tool.name)).toContain('review_plan')
-      expect(start.developerInstructions).toContain('safe-deploy: publish with checks')
-      expect(start.developerInstructions).toContain('native-review: native review')
-      expect(start.developerInstructions).toContain('codex-audit: governed Codex audit')
+      const useSkill = rootSpecs(start).find((tool) => tool.name === 'use_skill')
+      expect(useSkill?.inputSchema).toMatchObject({ properties: { name: { type: 'string' } } })
+      expect(useSkill?.inputSchema).not.toHaveProperty('properties.name.enum')
+      expect(enabledTools(client.startTurnCalls[0])).toContain('review_plan')
+      const guidance = turnGuidance(client.startTurnCalls[0])
+      expect(guidance).toContain('safe-deploy: publish with checks')
+      expect(guidance).toContain('native-review: native review')
+      expect(guidance).toContain('codex-audit: governed Codex audit')
 
       await expect(
         client.serverRequest({
@@ -4190,6 +4357,9 @@ describe('Codex subscription runner', () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     const client = new FakeCodexClient()
+    client.initializeResult = {
+      capabilities: { turnSteer: true, turnSettingsUpdate: true, requestUserInputAsync: true },
+    }
     persistUser(conversation.id, 'user_model_1', 'first', 1)
     client.queueTurn({
       turnId: 'turn_model_1',
@@ -4255,6 +4425,16 @@ describe('Codex subscription runner', () => {
       modelId: 'gpt-5.6-luna',
       lastMessageId: secondAssistant.id,
     })
+
+    persistUser(conversation.id, 'user_model_3', 'return to Sol', 5)
+    client.queueTurn({
+      turnId: 'turn_model_3',
+      notifications: [completedNotification('thread_1', 'turn_model_3')],
+    })
+    await runCodexSubscriptionChat(runArgs(conversation.id, workspace.id, conversation.cwd, client))
+    expect(client.resumeThreadCalls[1]).toMatchObject({ threadId: 'thread_1', model: 'gpt-5.6-sol' })
+    expect(client.startThreadCalls).toHaveLength(1)
+    expect(client.deleteThreadCalls).toEqual([])
   })
 
   it('registers the route before resumeThread to handle approval replay during resume', async () => {
@@ -5095,11 +5275,9 @@ describe('Codex subscription runner', () => {
       config: { 'features.multi_agent': false, 'features.multi_agent_v2': false },
       dynamicTools: expect.not.arrayContaining([expect.objectContaining({ name: 'generate_image' })]),
     })
-    expect((await hostMcpTools(client.startThreadCalls[0])).map((tool) => tool.name)).toEqual([
-      'generate_image',
-      'read_media',
-      'task',
-    ])
+    expect((await hostMcpTools(client.startThreadCalls[0])).map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(['generate_image', 'read_media', 'task'])
+    )
     expect(client.startThreadCalls[1]).toMatchObject({
       model: 'gpt-5.6-mini',
       serviceTier: 'priority',
@@ -5272,7 +5450,8 @@ describe('Codex subscription runner', () => {
     const taskSpec = (await hostMcpTools(client.startThreadCalls[0])).find((spec) => spec.name === 'task')
     expect(
       (taskSpec?.inputSchema as { properties?: { agent?: { enum?: string[] } } })?.properties?.agent?.enum
-    ).toContain('testing')
+    ).toBeUndefined()
+    expect(turnGuidance(client.startTurnCalls[0])).toContain('testing')
 
     // general-purpose while #testing is pending: the guard rejects BEFORE resolution/execution.
     await expect(
@@ -7182,7 +7361,7 @@ describe('Codex subscription runner', () => {
         config: { 'features.image_generation': false },
         dynamicTools: expect.not.arrayContaining([expect.objectContaining({ name: 'generate_image' })]),
       })
-      expect((await hostMcpTools(agentClient.startThreadCalls[0])).map((tool) => tool.name)).toContain('generate_image')
+      expect(enabledTools(agentClient.startTurnCalls[0])).toContain('generate_image')
 
       const designConversation = makeConversation(workspace.id, {})
       persistUser(designConversation.id, 'user_img_cfg_design', 'Design a robot', 1)
@@ -7199,9 +7378,7 @@ describe('Codex subscription runner', () => {
         config: { 'features.image_generation': false },
         dynamicTools: expect.not.arrayContaining([expect.objectContaining({ name: 'generate_image' })]),
       })
-      expect((await hostMcpTools(designClient.startThreadCalls[0])).map((tool) => tool.name)).toContain(
-        'generate_image'
-      )
+      expect(enabledTools(designClient.startTurnCalls[0])).toContain('generate_image')
 
       const askConversation = makeConversation(workspace.id, {})
       persistUser(askConversation.id, 'user_img_cfg_ask', 'Generate a robot', 1)
@@ -7215,9 +7392,7 @@ describe('Codex subscription runner', () => {
         config: { 'features.image_generation': false },
         dynamicTools: expect.not.arrayContaining([expect.objectContaining({ name: 'generate_image' })]),
       })
-      expect((await hostMcpTools(askClient.startThreadCalls[0])).map((tool) => tool.name)).not.toContain(
-        'generate_image'
-      )
+      expect(enabledTools(askClient.startTurnCalls[0])).not.toContain('generate_image')
 
       // Plan is read-only, but the RUNTIME default for image_generation is `true` (0.153.4). Without the explicit
       // flag, the mode would gain artifact writing by omission.
@@ -7235,9 +7410,7 @@ describe('Codex subscription runner', () => {
         config: { 'features.image_generation': false },
         dynamicTools: expect.not.arrayContaining([expect.objectContaining({ name: 'generate_image' })]),
       })
-      expect((await hostMcpTools(planClient.startThreadCalls[0])).map((tool) => tool.name)).not.toContain(
-        'generate_image'
-      )
+      expect(enabledTools(planClient.startTurnCalls[0])).not.toContain('generate_image')
     })
 
     it('runs generate_image through the default Codex account, creates the asset and persists the preview', async () => {
@@ -7863,7 +8036,10 @@ describe('Codex subscription runner', () => {
       })
 
       const emitted: ChatStreamEvent[] = []
-      const resolveNextTarget = vi.fn(async () => failoverTarget(clientB, FALLBACK, 'acc_b'))
+      const resolveNextTarget = vi.fn(async () => ({
+        ...failoverTarget(clientB, FALLBACK, 'acc_b'),
+        runtimeModelId: 'gpt-6-astra',
+      }))
       const onFailoverTransition = vi.fn()
       const onEffectiveTargetChanged = vi.fn()
       const args = runArgs(conversation.id, workspace.id, conversation.cwd, clientA, (e) => emitted.push(e))
@@ -7887,6 +8063,10 @@ describe('Codex subscription runner', () => {
       expect(emitted.filter((e) => e.kind === 'error')).toEqual([])
       expect(clientA.startThreadCalls).toHaveLength(1)
       expect(clientB.startThreadCalls).toHaveLength(1)
+      expect(clientB.startTurnCalls[0]).toMatchObject({
+        model: 'gpt-6-astra',
+        collaborationMode: { settings: { model: 'gpt-6-astra' } },
+      })
       expect(getCodexThreadBinding(conversation.id)?.accountId).toBe('acc_b')
       expect(assistantMessages(conversation.id)).toHaveLength(1)
     })
@@ -7979,6 +8159,11 @@ describe('Codex subscription runner', () => {
         }
       })
       await runCodexSubscriptionChat(args)
+      for (const client of [clientA, clientB]) {
+        const { config } = client.startThreadCalls[0] as { config: Record<string, unknown> }
+        expect(config).toMatchObject(ROOT_THREAD_NATIVE_AUTO_COMPACTION_CONFIG)
+        expect(config).not.toHaveProperty(['features.context_management.experimental_mode'])
+      }
       expect(args.resolveNextTarget).toHaveBeenCalledOnce()
       expect(
         emitted.filter((event) => event.kind === 'compaction-progress').map((event) => event.progress.status)
@@ -9432,7 +9617,7 @@ describe('Codex subscription runner', () => {
         method: 'item/tool/call',
         params: {
           threadId: 'thread_1',
-          turnId: 'turn_root_failover',
+          turnId: args.clientA.latestTurnId,
           itemId: 'task_call',
           callId: 'task_call',
           tool: 'task',
@@ -10065,8 +10250,8 @@ describe('Codex subscription runner', () => {
     expect(getCodexThreadBinding(conversation.id)?.harnessProfile).toBe('openai-gpt-6-astra-v1')
     const astraThread = client.startThreadCalls[1] as Record<string, any>
     expect(astraThread.personality).toBeUndefined()
-    expect(astraThread.config.model_auto_compact_token_limit).toBeUndefined()
-    expect(astraThread.config['features.context_management.experimental_mode']).toBe(true)
+    expect(astraThread.config).toMatchObject(ROOT_THREAD_NATIVE_AUTO_COMPACTION_CONFIG)
+    expect(astraThread.config).not.toHaveProperty(['features.context_management.experimental_mode'])
     expect(astraThread.developerInstructions).toContain('Native multi-agent tools are disabled')
     expect((client.startTurnCalls[1] as Record<string, unknown>).personality).toBeUndefined()
     expect(client.startTurnCalls[1]).toMatchObject({ effort: 'ultra' })
@@ -10082,12 +10267,10 @@ describe('Codex subscription runner', () => {
     expect((client.startThreadCalls[2] as Record<string, any>).personality).toBe('pragmatic')
   })
 
-  it('publishes Astra steering and live-effort controls only for the active turn', async () => {
+  async function startControlledTurn(client: FakeCodexClient, model = astraRuntimeModel()) {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_astra_controls', 'start long task', 1)
-    const client = new FakeCodexClient()
-    client.initializeResult = { capabilities: { turnSteer: true, turnSettingsUpdate: true } }
     client.queueTurn({
       turnId: 'turn_astra_controls',
       notifications: [
@@ -10097,19 +10280,137 @@ describe('Codex subscription runner', () => {
         },
       ],
     })
-    const controls: Array<NonNullable<Parameters<NonNullable<RunCodexSubscriptionChatArgs['onTurnControl']>>[0]>> = []
+    const controls: CodexActiveTurnControlPort[] = []
     const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
-    args.selection = { providerId: 'builtin_codex_subscription', modelId: 'gpt-6-astra' }
-    args.runtimeModel = astraRuntimeModel()
+    args.selection = { providerId: 'builtin_codex_subscription', modelId: model.id }
+    args.runtimeModel = model
+    args.eligibleChatGptSession = true
     args.onTurnControl = (control) => {
       if (control) controls.push(control)
     }
 
     const running = runCodexSubscriptionChat(args)
     await vi.waitFor(() => expect(controls).toHaveLength(1))
-    await expect(controls[0].steer('also inspect tests', 'client-steer-1')).resolves.toBe('accepted')
-    await expect(controls[0].updateReasoning('ultra')).resolves.toBe('applied')
-    await expect(controls[0].updateReasoning('minimal')).resolves.toBe('invalid-effort')
+    return {
+      control: controls[0],
+      finish: async () => {
+        client.emit(completedNotification('thread_1', 'turn_astra_controls'))
+        await running
+      },
+    }
+  }
+
+  it.each(['unknown', 'denied'])('keeps both turn controls disabled when %s', async (evidence) => {
+    const client = new FakeCodexClient()
+    if (evidence === 'denied') {
+      client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+      client.initializeResult = { capabilities: { turnSteer: false, turnSettingsUpdate: false } }
+    }
+    const { control, finish } = await startControlledTurn(client)
+    expect(control).toMatchObject({ midTurnSteering: false, liveReasoningUpdate: false, liveReasoningReset: false })
+    expect((client.startThreadCalls[0] as { config: object }).config).not.toHaveProperty(['features.step_model_switching'])
+    await expect(control.steer('extra', 'client-steer-1')).resolves.toBe('target-unavailable')
+    await expect(control.updateReasoning('high')).resolves.toBe('target-unavailable')
+    expect(client.steerTurnCalls).toEqual([])
+    expect(client.updateTurnSettingsCalls).toEqual([])
+    await finish()
+  })
+
+  const throughMax = ['low', 'medium', 'high', 'xhigh', 'max']
+  const throughUltra = [...throughMax, 'ultra']
+  it.each([
+    // Visible catalog entries, with no async capability in the app-server handshake.
+    ['gpt-6.3-astra', true, false, [...throughUltra, 'persistent']],
+    ['gpt-6.2-astra', true, false, throughUltra],
+    ['gpt-6.2-sol', true, false, throughUltra],
+    ['gpt-6.1-terra', true, false, throughUltra],
+    ['gpt-6.1-sol', true, false, throughUltra],
+    ['gpt-6-astra', true, true, throughUltra],
+    ['gpt-6-sol', true, true, throughUltra],
+    ['gpt-6-luna', true, true, throughMax],
+    ['gpt-5.6-luna', false, false, throughMax],
+  ] as const)('resolves turn controls for %s', async (id, live, experimental, efforts) => {
+    const client = new FakeCodexClient()
+    client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    const { control, finish } = await startControlledTurn(client, {
+      ...astraRuntimeModel(),
+      id,
+      model: id,
+      supportsReasoningEffortUpdates: live,
+      supportsExperimentalContext: experimental,
+      supportsParallelToolCalls: null,
+      supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort, description: '' })),
+    })
+    try {
+      expect(control).toMatchObject({
+        midTurnSteering: true,
+        liveReasoningUpdate: live,
+        liveReasoningEfforts: efforts,
+        liveReasoningReset: false,
+      })
+      const originalAstra = id === 'gpt-6-astra'
+      expect(chatDiagMock).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'codex-subscription-harness-profile',
+        model: id,
+        asyncQuestions: false,
+        nativeCompaction: false,
+        experimentalContext: false,
+        effectiveCapabilities: {
+          steering: true,
+          configurationUpdates: live,
+          parallelTools: true,
+          asyncTools: false,
+          compaction: false,
+          experimentalContext: false,
+          responsesTools: originalAstra,
+          persistedReasoning: originalAstra,
+          encryptedReasoning: originalAstra,
+          reasoningContext: originalAstra,
+        },
+      }))
+      const { config } = client.startThreadCalls[0] as { config: Record<string, unknown> }
+      expect(config['features.step_model_switching']).toBe(live ? true : undefined)
+      if (!live) {
+        await expect(control.updateReasoning('high')).resolves.toBe('target-unavailable')
+        expect(client.updateTurnSettingsCalls).toEqual([])
+      }
+    } finally {
+      await finish()
+    }
+  })
+
+  it('ignores a settings reply that arrives after the target turn finishes', async () => {
+    const client = new FakeCodexClient()
+    client.initializeResult = { capabilities: { turnSettingsUpdate: true } }
+    const { control, finish } = await startControlledTurn(client)
+    expect(control).toMatchObject({ midTurnSteering: false, liveReasoningUpdate: true })
+    let resolveUpdate!: () => void
+    client.settingsResponse = new Promise((resolve) => {
+      resolveUpdate = () => resolve({ status: 'applied' })
+    })
+    const pending = control.updateReasoning('high')
+    expect(client.updateTurnSettingsCalls).toHaveLength(1)
+    await finish()
+    resolveUpdate()
+    await expect(pending).resolves.toBe('target-unavailable')
+  })
+
+  it('publishes Astra steering and live-effort controls only for the active turn', async () => {
+    const client = new FakeCodexClient()
+    client.ensureTurnControls = vi.fn(async () => {
+      await waitImmediate()
+      client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    })
+    const { control, finish } = await startControlledTurn(client)
+    expect(client.startThreadCalls[0]).toMatchObject({
+      config: { 'features.step_model_switching': true, 'features.config_tools': false },
+    })
+    expect(control).toMatchObject({ midTurnSteering: true, liveReasoningUpdate: true, liveReasoningReset: false })
+    await expect(control.updateReasoning('off')).resolves.toBe('invalid-effort')
+    await expect(control.updateReasoning('default')).resolves.toBe('invalid-effort')
+    await expect(control.steer('also inspect tests', 'client-steer-1')).resolves.toBe('accepted')
+    await expect(control.updateReasoning('ultra')).resolves.toBe('applied')
+    await expect(control.updateReasoning('minimal')).resolves.toBe('invalid-effort')
     expect(client.steerTurnCalls).toEqual([
       {
         threadId: 'thread_1',
@@ -10119,11 +10420,14 @@ describe('Codex subscription runner', () => {
       },
     ])
     expect(client.updateTurnSettingsCalls).toEqual([
-      { threadId: 'thread_1', expectedTurnId: 'turn_astra_controls', effort: 'ultra' },
+      { threadId: 'thread_1', turnId: 'turn_astra_controls', effort: 'ultra' },
     ])
-    client.emit(completedNotification('thread_1', 'turn_astra_controls'))
-    await running
-    await expect(controls[0].steer('too late', 'client-steer-2')).resolves.toBe('target-unavailable')
+    for (const response of [{ applied: true }, { status: 'targetUnavailable' }, { status: 'unknown' }, null]) {
+      client.settingsResponse = response
+      await expect(control.updateReasoning('high')).resolves.toBe('target-unavailable')
+    }
+    await finish()
+    await expect(control.steer('too late', 'client-steer-2')).resolves.toBe('target-unavailable')
   })
 
   it.each(['before', 'after'] as const)(
@@ -10371,7 +10675,14 @@ describe('Codex subscription runner', () => {
     }
   )
 
-  it('compacts Astra natively in the same thread and bypasses the portable fallback on success', async () => {
+  // Keep exercising the runner's native paths without making any shipped profile opt into them.
+  function useLegacyContextPolicy() {
+    const spy = vi.spyOn(harnessCatalog, 'harnessRegistry').mockReturnValue(legacyAstraRegistry())
+    onTestFinished(() => spy.mockRestore())
+  }
+
+  it('compacts natively in the same thread under the legacy policy and bypasses the portable fallback on success', async () => {
+    useLegacyContextPolicy()
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_astra_compaction', 'long astra task', 1)
@@ -10487,8 +10798,9 @@ describe('Codex subscription runner', () => {
   })
 
   it.each(['failed', 'cancelled'] as const)(
-    'reports native compaction %s without inventing a reduced context',
+    'reports legacy native compaction %s without inventing a reduced context',
     async (status) => {
+      useLegacyContextPolicy()
       const workspace = makeWorkspace()
       const conversation = makeConversation(workspace.id, {})
       persistUser(conversation.id, 'user_native_failure', 'Long Astra task', 1)
@@ -10552,7 +10864,8 @@ describe('Codex subscription runner', () => {
     }
   )
 
-  it('retries one fresh Astra thread with experimental context disabled when the account is ineligible', async () => {
+  it('retries a legacy thread with experimental context disabled when the account is ineligible', async () => {
+    useLegacyContextPolicy()
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
     persistUser(conversation.id, 'user_astra_context_fallback', 'run with astra', 1)

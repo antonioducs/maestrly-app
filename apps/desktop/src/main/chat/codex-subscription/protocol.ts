@@ -241,6 +241,7 @@ export function codexModelSupportsAudio(model: { inputModalities?: readonly stri
 
 export interface CodexTurnStartParams {
   threadId: string
+  environments?: readonly { environmentId: string; cwd: string }[]
   clientUserMessageId?: string | null
   input: readonly CodexUserInput[]
   cwd?: string | null
@@ -253,6 +254,64 @@ export interface CodexTurnStartParams {
   personality?: CodexPersonality | null
   outputSchema?: unknown
   collaborationMode?: CodexCollaborationMode | null
+  additionalContext?: Record<string, { kind: 'application' | 'untrusted'; value: string }> | null
+}
+
+/** Both supported runtimes truncate individual fragments at 4,000 UTF-8 bytes.
+ * Use stable, independently deduplicated keys and keep Unicode code points intact.
+ */
+export function codexApplicationContext(
+  sections: Record<string, string>
+): NonNullable<CodexTurnStartParams['additionalContext']> {
+  const result: NonNullable<CodexTurnStartParams['additionalContext']> = {}
+  for (const [key, section] of Object.entries(sections)) {
+    let rest = section.trim()
+    let index = 0
+    while (rest) {
+      let end = rest.length
+      if (Buffer.byteLength(rest) > 4000) {
+        end = 0
+        let bytes = 0
+        for (const char of rest) {
+          bytes += Buffer.byteLength(char)
+          if (bytes > 4000) break
+          end += char.length
+        }
+        const line = rest.lastIndexOf('\n', end - 1)
+        if (line > 0) end = line + 1
+      }
+      const name = index ? key + '_' + String(index).padStart(3, '0') : key
+      result[name] = { kind: 'application', value: rest.slice(0, end) }
+      rest = rest.slice(end)
+      index++
+    }
+  }
+  return result
+}
+
+/**
+ * The catalog takes precedence over collaboration-mode instructions. Keep host text in its own
+ * developer context and explicitly reset both sticky fields when leaving Plan or Ultra.
+ */
+export function codexTurnSettings(
+  mode: CodexCollaborationMode['mode'],
+  model: string,
+  reasoningEffort: string | undefined,
+  ultraInstructions: string | null,
+  context: NonNullable<CodexTurnStartParams['additionalContext']> = {}
+): Pick<CodexTurnStartParams, 'model' | 'effort' | 'collaborationMode' | 'additionalContext'> {
+  const effort = reasoningEffort && reasoningEffort !== 'off' ? reasoningEffort : null
+  return {
+    model,
+    effort,
+    collaborationMode: {
+      mode,
+      settings: { model, reasoning_effort: effort, developer_instructions: null },
+    },
+    additionalContext: ultraInstructions
+      ? { ...context, maestrly_ultra: { kind: 'application', value: ultraInstructions } }
+      : context,
+  }
 }
 
 export interface CodexTurnStartResponse {
@@ -268,26 +327,31 @@ export interface CodexTurnSteerParams {
   threadId: string
   expectedTurnId: string
   input: readonly CodexUserInput[]
-  clientUserMessageId: string
+  clientUserMessageId?: string | null
 }
 
 /** A successful RPC means the input was queued; it does not claim the model has consumed it. */
 export interface CodexTurnSteerResponse {
-  turnId?: string
-  accepted?: boolean
-  [key: string]: unknown
+  turnId: string
 }
 
 export interface CodexTurnSettingsUpdateParams {
   threadId: string
-  expectedTurnId: string
+  turnId: string
+  approvalsReviewer?: 'user' | 'auto_review' | 'guardian_subagent' | null
+  environments?:
+    | readonly { environmentId: string; cwd: string; runtimeWorkspaceRoots?: readonly string[] | null }[]
+    | null
   model?: string | null
+  /** Omission or null preserves the current effort. */
   effort?: string | null
+  summary?: CodexReasoningSummary | null
+  serviceTier?: string | null
 }
 
-export type CodexTurnSettingsUpdateResponse =
-  | { applied: true; [key: string]: unknown }
-  | { applied: false; targetUnavailable: true; [key: string]: unknown }
+export interface CodexTurnSettingsUpdateResponse {
+  status: 'applied' | 'targetUnavailable'
+}
 
 export type CodexEmptyResponse = Record<string, never>
 

@@ -7,6 +7,7 @@ vi.mock('../../src/main/fleet/client/provisioning/login-relay', () => ({ LoginRe
 import {
   startBotLogin,
   botLoginStatus,
+  submitBotLoginCode,
   cancelBotLogin,
   reopenBotLogin,
   disposeBotLogins,
@@ -350,4 +351,162 @@ it('does not open a deferred Google browser when cancelled during relay binding'
   await polling
   expect(open).not.toHaveBeenCalled()
   expect(relay.close).toHaveBeenCalledTimes(1)
+})
+
+const googleManualUrl =
+  'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=' +
+  encodeURIComponent('https://antigravity.google/oauth-callback') +
+  '&state=synthetic-state'
+
+function googleManualAttempt(overrides: Partial<FleetLoginAttempt> = {}): FleetLoginAttempt {
+  return {
+    ...attempt(),
+    kind: 'antigravity',
+    browser: null,
+    device: null,
+    manual: { url: googleManualUrl },
+    ...overrides,
+  }
+}
+
+it('auto-opens an immediate Google manual URL once without starting a relay', async () => {
+  const value = googleManualAttempt()
+  const call = vi.fn().mockResolvedValue(value)
+  const fleet = { call } as unknown as FleetClientService
+  expect(await startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })).toEqual({
+    attempt: value,
+    relay: 'none',
+  })
+  await botLoginStatus(fleet, 'bot', value.loginId)
+  await botLoginStatus(fleet, 'bot', value.loginId)
+  expect(relay.start).not.toHaveBeenCalled()
+  expect(open).toHaveBeenCalledExactlyOnceWith(googleManualUrl)
+})
+
+it('opens a deferred Google manual URL exactly once across concurrent polls without a relay', async () => {
+  const value = googleManualAttempt()
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ ...value, manual: null })
+    .mockResolvedValue(value)
+  const fleet = { call } as unknown as FleetClientService
+  expect(await startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })).toEqual({
+    attempt: { ...value, manual: null },
+    relay: 'none',
+  })
+  expect(open).not.toHaveBeenCalled()
+  await Promise.all([botLoginStatus(fleet, 'bot', value.loginId), botLoginStatus(fleet, 'bot', value.loginId)])
+  await botLoginStatus(fleet, 'bot', value.loginId)
+  expect(relay.start).not.toHaveBeenCalled()
+  expect(open).toHaveBeenCalledExactlyOnceWith(googleManualUrl)
+})
+
+it('requests cancellation of a pending Google CLI on shutdown without blocking on an offline bot', async () => {
+  const value = googleManualAttempt()
+  const call = vi.fn().mockResolvedValueOnce(value).mockRejectedValue(new Error('Offline'))
+  const fleet = { call } as unknown as FleetClientService
+  await startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })
+  await disposeBotLogins(fleet)
+  expect(call).toHaveBeenLastCalledWith('botLoginCancel', { params: { id: 'bot', lid: value.loginId } })
+})
+
+it('keeps the validated manual link available when the default browser fails', async () => {
+  const value = googleManualAttempt()
+  const fleet = { call: vi.fn().mockResolvedValue(value) } as unknown as FleetClientService
+  open.mockRejectedValueOnce(new Error('No browser'))
+  const result = await startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })
+  expect(result.attempt.manual?.url).toBe(googleManualUrl)
+  await reopenBotLogin(fleet, 'bot', value.loginId, 'manual')
+  expect(open).toHaveBeenCalledTimes(2)
+})
+
+it('allows reopening a Google manual URL without a relay and blocks auth/cancelled/tampered reopens', async () => {
+  const value = googleManualAttempt()
+  const call = vi.fn().mockResolvedValue(value)
+  const fleet = { call } as unknown as FleetClientService
+  await startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })
+  await reopenBotLogin(fleet, 'bot', value.loginId, 'manual')
+  expect(relay.start).not.toHaveBeenCalled()
+  expect(open).toHaveBeenCalledTimes(2)
+  expect(open).toHaveBeenLastCalledWith(googleManualUrl)
+  await expect(reopenBotLogin(fleet, 'bot', value.loginId, 'auth')).rejects.toThrow('[fleet:login-page-unavailable]')
+  call.mockResolvedValueOnce(
+    googleManualAttempt({
+      manual: { url: 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2F' },
+    })
+  )
+  await expect(reopenBotLogin(fleet, 'bot', value.loginId, 'manual')).rejects.toThrow('[fleet:login-unexpected-page]')
+  await cancelBotLogin(fleet, 'bot', value.loginId)
+  await expect(reopenBotLogin(fleet, 'bot', value.loginId, 'manual')).rejects.toThrow('[fleet:login-page-unavailable]')
+})
+
+it('rejects disallowed Google manual URLs without opening the browser', async () => {
+  const bad = googleManualAttempt({
+    manual: { url: 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A32123%2F' },
+  })
+  const call = vi.fn().mockResolvedValueOnce(bad).mockResolvedValue(undefined)
+  const fleet = { call } as unknown as FleetClientService
+  await expect(startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })).rejects.toThrow(
+    '[fleet:login-unexpected-page]'
+  )
+  expect(open).not.toHaveBeenCalled()
+  expect(relay.start).not.toHaveBeenCalled()
+  expect(call.mock.calls.filter(([key]) => key === 'botLoginCancel')).toHaveLength(1)
+})
+
+it('does not open a deferred Google manual URL when cancelled while polling', async () => {
+  const value = googleManualAttempt()
+  let resolvePoll!: (attempt: FleetLoginAttempt) => void
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ ...value, manual: null })
+    .mockImplementationOnce(
+      () =>
+        new Promise<FleetLoginAttempt>((resolve) => {
+          resolvePoll = resolve
+        })
+    )
+    .mockResolvedValue(undefined)
+  const fleet = { call } as unknown as FleetClientService
+  await startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })
+  const polling = botLoginStatus(fleet, 'bot', value.loginId)
+  await vi.waitFor(() => expect(resolvePoll).toBeTypeOf('function'))
+  await cancelBotLogin(fleet, 'bot', value.loginId)
+  resolvePoll(value)
+  await polling
+  expect(open).not.toHaveBeenCalled()
+  expect(relay.start).not.toHaveBeenCalled()
+})
+
+it('submits a Google manual code and cleans up local tracking once completed', async () => {
+  const pending = googleManualAttempt()
+  const completed = googleManualAttempt({
+    state: 'completed',
+    account: { label: 'Google AI', email: null, plan: null },
+  })
+  const call = vi.fn().mockResolvedValueOnce(pending).mockResolvedValueOnce(completed)
+  const fleet = { call } as unknown as FleetClientService
+  await startBotLogin(fleet, 'bot', { kind: 'antigravity', method: 'browser', slot: 'auto' })
+  expect(await submitBotLoginCode(fleet, 'bot', pending.loginId, '  synthetic-code  ')).toEqual(completed)
+  expect(call).toHaveBeenLastCalledWith('botLoginCode', {
+    params: { id: 'bot', lid: pending.loginId },
+    body: { code: 'synthetic-code' },
+  })
+  call.mockResolvedValueOnce(pending)
+  await expect(reopenBotLogin(fleet, 'bot', pending.loginId, 'manual')).rejects.toThrow(
+    '[fleet:login-page-unavailable]'
+  )
+})
+
+it('runs concurrent Google manual sign-ins across different targets independently without relays', async () => {
+  const first = googleManualAttempt({ loginId: 'l-first' })
+  const second = googleManualAttempt({ loginId: 'l-second' })
+  const call = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValue(undefined)
+  const fleet = { call } as unknown as FleetClientService
+  await Promise.all([
+    startBotLogin(fleet, 'bot-a', { kind: 'antigravity', method: 'browser', slot: 'auto' }),
+    startBotLogin(fleet, 'bot-b', { kind: 'antigravity', method: 'browser', slot: 'auto' }),
+  ])
+  expect(relay.start).not.toHaveBeenCalled()
+  expect(open).toHaveBeenCalledTimes(2)
 })

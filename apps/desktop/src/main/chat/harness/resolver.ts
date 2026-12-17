@@ -231,7 +231,9 @@ export function resolveHarness(input: ResolveHarnessInput, registry: HarnessRegi
 
   const effectiveProfile = usesSpecific ? selected.profile : fallback
   const modelBaseline = applyCapabilityClaims(NO_HARNESS_CAPABILITIES, overrides.capabilities)
-  const modelCapabilities = applyCapabilityClaims(modelBaseline, input.runtimeCapabilities)
+  const runtimeClaims = applyCapabilityClaims(modelBaseline, input.runtimeCapabilities)
+  // Runtime facts may restrict a profile's claims, never grant undeclared capabilities.
+  const modelCapabilities = intersectCapabilities(modelBaseline, runtimeClaims)
   const adapterCapabilities: HarnessCapabilities = applyCapabilityClaims(
     NO_HARNESS_CAPABILITIES,
     input.adapterCapabilities

@@ -2,7 +2,7 @@ import { isBotMode } from '../../fleet/instance/config'
 import { resolveCursorHarness } from '../harness/adapters/cursor'
 import { buildHarnessPrompt } from '../harness/prompt-builder'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
-import { harnessUltraGuidance } from '../harness/host-contracts'
+import { hostAgentUltraGuidance, harnessUltraGuidance } from '../harness/host-contracts'
 import { createHarnessSnapshot } from '../harness/compatibility'
 import type { ResolvedHarness } from '../harness/types'
 import { createHash } from 'node:crypto'
@@ -19,9 +19,8 @@ import { renderSkillCatalogEntries } from '../skills'
 import type { ChatAgent } from '../agents'
 import { mainAgentSkills } from '../skill-state'
 import { buildProjectContext } from '../project-context'
-import { commandShellEnvironment } from '../tools/command-shell'
+import { environmentLine } from '../tools/command-shell'
 import { listEffectiveAgents } from '../virtual-subagents'
-import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
 import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import type { CursorAgentBinding } from './session-store'
@@ -121,19 +120,25 @@ export async function buildCursorHarnessContext(
         : []
   const agentContext = agentsCatalog(agents)
   const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
-  const platform = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform
-  const git = await gitEnvInfo(args.cwd).catch(() => null)
+  const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)
   const gitLine = git ? ` Git branch: ${git.branch} (${git.dirty ? 'uncommitted changes' : 'clean'}).` : ''
-  const environment = `OS: ${platform}. ${commandShellEnvironment()} Today's date: ${new Date().toISOString().slice(0, 10)}. Project directory: ${args.cwd}.${gitLine}`
+  const environment = environmentLine({
+    cwd: args.cwd,
+    privateDirectory: args.projectId === null,
+    commandShell: capabilityMode === 'agent',
+  }) + gitLine
   const harness = args.harness ?? resolveCursorHarness(args.modelId)
   const ultra = args.maestrlyUltra
     ? capabilityMode === 'agent'
-      ? 'Maximum-rigor Maestrly Ultra mode is active. Decompose non-trivial work, delegate independent slices through task when useful, integrate the results, verify the implementation, and critically review it before finishing.'
+      ? hostAgentUltraGuidance(agents.length > 0)
       : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, and cross-check the conclusion.'
     : ''
-  const conversation = getConversation(args.conversationId)
-  const notes = !isBotMode() && Boolean(conversation)
-  const allowPlanReview = !isBotMode()
+  const notes =
+    Boolean(args.appToolsEnabled) &&
+    !isBotMode() &&
+    !args.disabledAppToolGroups?.includes('notes') &&
+    Boolean(getConversation(args.conversationId))
+  const allowPlanReview = !isBotMode() && capabilityMode !== 'ask'
   // The environment travels apart (`environment`): it changes between turns and must not alter the contract.
   const basePrompt = buildHarnessPrompt({
     harness,
@@ -150,27 +155,25 @@ export async function buildCursorHarnessContext(
     envContext: environment,
     generatedInterfaces: generatedInterfacesEnabled(),
   }).stablePrefix
-  const memoryGuidance = args.projectId === null ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE
   const maestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
   const instructions = [
     basePrompt,
     'You are running inside Maestrly through the official Cursor Agent SDK runtime.',
     `Maestrly mode: ${args.mode}.`,
-    'Use ONLY the custom tools offered to you; do not attempt tools you were not given.',
+    'Use only the supplied custom tools.',
     ...(allowPlanReview && (!maestroWorker || args.mode === 'plan')
       ? [
           maestroWorker
             ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
-            : 'The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.',
+            : 'The `review_plan` tool ends this turn. Approval starts implementation in a new turn.',
         ]
       : []),
     ...(maestroWorker ? [] : ['The `ask_question` tool asks the user a question and waits for the answer.']),
     // The Maestrly base layout already carries the contract and the memory guidance.
     ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
-    ...(basePrompt.includes(memoryGuidance) ? [] : [memoryGuidance]),
     ...(ultra ? [harnessUltraGuidance(harness, args.mode) ?? ultra] : []),
     ...(notes ? ['The conversation has a Notes tab; use it when the user asks about notes.'] : []),
-    "You are an assistant on the user's machine. The Maestrly tool layer enforces permissions; never claim you executed something you did not.",
+    "You are an assistant on the user's machine. Maestrly enforces permissions.",
   ].join('\n')
   return {
     envelope: {

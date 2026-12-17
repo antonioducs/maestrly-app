@@ -9,6 +9,7 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 import { FakeGateway } from './helpers/fake-bot-server'
 import { fromWire } from '@maestrly/artifact-host'
 import { removeTempDirEventually } from './helpers/temp-cleanup'
+import { isToolLoadResult, toolLoadCall } from './helpers/tool-loading'
 
 const desktop = fileURLToPath(new URL('../..', import.meta.url))
 const REQUEST = 'PUBLISH_ARTIFACT: make a probe page.'
@@ -92,11 +93,14 @@ test('publishes to the paired bot server, opens its viewer through the gateway p
     const lastUser = text([...input.messages].reverse().find((message) => message.role === 'user')?.content)
     const toolResults = Object.fromEntries(
       input.messages
-        .filter((message) => message.role === 'tool' && message.tool_call_id)
+        .filter((message) => message.role === 'tool' && message.tool_call_id && !isToolLoadResult(text(message.content)))
         .map((message) => [message.tool_call_id!, text(message.content)])
     )
     requests.push({ lastUser, tools: (input.tools ?? []).map((tool) => tool.function.name), toolResults })
     res.setHeader('content-type', 'text/event-stream')
+    const load = toolLoadCall(input.tools, 'artifact_create')
+    if (lastUser.includes('PUBLISH_ARTIFACT') && !('art-1' in toolResults) && load)
+      return call(res, 'load-art-1', load.name, load.args)
     if (lastUser.includes('PUBLISH_ARTIFACT') && !('art-1' in toolResults))
       return call(res, 'art-1', 'artifact_create', {
         title: 'Probe',

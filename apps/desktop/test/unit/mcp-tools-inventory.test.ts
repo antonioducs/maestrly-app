@@ -9,6 +9,10 @@ import {
   appToolMetadata,
   isDeferredLoadingTool,
 } from '../../src/main/chat/tool-policy'
+import { streamText, type ToolSet } from 'ai'
+import { MockLanguageModelV4, convertArrayToReadableStream } from 'ai/test'
+import { createStepTools } from '../../src/main/chat/app-tool-loading'
+import { buildCursorToolBridge } from '../../src/main/chat/cursor-subscription/tool-bridge'
 import { buildAppTools } from '../../src/main/chat/mcp'
 import { createLocalMemory, getLocalMemory } from '../../src/main/memory/local-memory-service'
 import { GENERATED_INTERFACES_FLAG } from '../../src/main/chat/generated-interfaces'
@@ -543,6 +547,72 @@ describe('MCP app tools inventory', () => {
       }
     } finally {
       await agent.close()
+    }
+  })
+
+  it('keeps initial BYOK and Cursor app declarations under half the eager size with every group enabled', async () => {
+    const app = await buildAppTools({ conversationId: convId, mode: 'agent', gate: async () => {} })
+    const byok = async (tools: ToolSet) => {
+      const model = new MockLanguageModelV4({
+        doStream: {
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            {
+              type: 'finish',
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: {
+                inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 0, text: 0, reasoning: 0 },
+              },
+            },
+          ]),
+        },
+      })
+      await streamText({ model, prompt: 'test', ...createStepTools(tools, false) }).consumeStream()
+      return model.doStreamCalls[0].tools
+    }
+    const cursor = async (tools: ToolSet) =>
+      (await buildCursorToolBridge({ tools, signal: new AbortController().signal })).customTools
+    try {
+      const eager = Object.fromEntries(
+        Object.entries(app.tools).map(([name, entry]) => [name, { ...entry, metadata: undefined }])
+      )
+      for (const declarations of [byok, cursor]) {
+        const before = JSON.stringify(await declarations(eager))
+        const after = JSON.stringify(await declarations(app.tools))
+        expect(Buffer.byteLength(after)).toBeLessThan(Buffer.byteLength(before) / 2)
+        for (const name of Object.keys(app.tools)) expect(after).toContain(name)
+      }
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('never loads an excluded Plan tool and keeps the original gate on a loaded Cursor call', async () => {
+    const gate = vi.fn(async () => {
+      throw new Error('Refused by broker')
+    })
+    const app = await buildAppTools({ conversationId: convId, mode: 'plan', gate })
+    try {
+      const signal = new AbortController().signal
+      const { customTools } = await buildCursorToolBridge({ tools: app.tools, signal })
+      const byok = createStepTools(app.tools, false)
+      expect(byok.tools.get_tool_schemas.description).not.toContain('browser_click:')
+      expect(customTools.get_tool_schemas.description).not.toContain('browser_click:')
+      expect(await customTools.get_tool_schemas.execute({ names: ['browser_click'] }, {})).toMatchObject({
+        isError: true,
+      })
+      expect(await customTools.call_tool.execute({ name: 'browser_click', arguments: {} }, {})).toMatchObject({
+        isError: true,
+      })
+      await customTools.get_tool_schemas.execute({ names: ['notes_list_pages'] }, {})
+      expect(gate).not.toHaveBeenCalled()
+      await expect(
+        customTools.call_tool.execute({ name: 'notes_list_pages', arguments: {} }, { toolCallId: 'gated' })
+      ).rejects.toThrow('Refused by broker')
+      expect(gate).toHaveBeenCalledExactlyOnceWith('notes_list_pages', 'gated', signal)
+    } finally {
+      await app.close()
     }
   })
 

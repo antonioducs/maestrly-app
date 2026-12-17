@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import type { ChatMessage } from '../../../shared/chat'
+import { toolOutputText, type ChatMessage, type MessagePart } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
 import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
@@ -17,8 +17,16 @@ import {
   resolveFileVideoBytesSync,
 } from '../attachment-artifacts'
 import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
-import { harnessUltraGuidance } from '../harness/host-contracts'
-import { buildHarnessPrompt } from '../harness/prompt-builder'
+import {
+  buildHostSessionInstructions,
+  buildHostTurnGuidance,
+  harnessUltraGuidance,
+  hostAgentUltraGuidance,
+  hostGenUiSection,
+  hostIdentityLine,
+  standaloneProfileText,
+  type HostTurnGuidanceInput,
+} from '../harness/host-contracts'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
@@ -32,10 +40,9 @@ import {
   renderNativeSeedTranscript,
 } from '../message'
 import { pdfFallbackText, sendPdfNatively } from '../pdf-attachments'
-import { estimatePortableContextTokens, estimateTextTokens } from '../portable-context'
 import { buildProjectContext } from '../project-context'
 import { memoryCoreForPrompt } from '../../memory/core'
-import { commandShellEnvironment } from '../tools/command-shell'
+import { commandShellEnvironment, platformName } from '../tools/command-shell'
 import { mainAgentSkills } from '../skill-state'
 import { type ChatSkill, renderSkillCatalogEntries } from '../skills'
 import { listEffectiveAgents } from '../virtual-subagents'
@@ -53,6 +60,8 @@ export interface BuildAntigravityInstructionsArgs {
   maestrlyUltra?: boolean
   harness?: ResolvedHarness
   appToolsEnabled?: boolean
+  memoryToolsEnabled?: boolean
+  generatedInterfaces?: boolean
   disabledAppToolGroups?: readonly AppToolGroup[]
 }
 
@@ -67,8 +76,10 @@ export interface AntigravityInstructions {
   memoryHash: string
   /** Date and git state for the current turn; outside the hash, so a new day never forces a new session. */
   environment: string
-  /** Short restatement for resumed sessions, so the mode and tool rules stay next to the latest message. */
+  /** Full mode guidance for the first message, a resume or a change of guidance or permissions. */
   turnReminder: string
+  /** Large catalogs need sending only on change or after a process restart. */
+  turnSections: Record<'interfaces' | 'skills' | 'agents', string>
   skills: readonly ChatSkill[]
   agents: readonly ChatAgent[]
 }
@@ -94,8 +105,8 @@ export function hashAntigravityInstructions(instructions: string): string {
 }
 
 /**
- * Maestrly's harness instructions for an Antigravity session. The ACP server has no system prompt field and
- * ignores project rule files, so these travel inside the first user prompt of each session.
+ * Maestrly appends these instructions to the native system prompt via _meta.antigravity.systemPrompt.append
+ * when creating or resuming the ACP session.
  */
 export async function buildAntigravityInstructions(
   args: BuildAntigravityInstructionsArgs
@@ -114,101 +125,195 @@ export async function buildAntigravityInstructions(
         ? allAgents.filter((agent) => agent.name === 'explore')
         : []
   const agentContext = agentsCatalog(agents)
-  const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
+  const projectContext = await buildProjectContext(args.projectId, args.cwd)
   const skillsContext = skillsCatalog(skills, args.projectId !== null)
   const scope = args.projectId === null ? 'standalone' : 'project'
-  const platform = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform
-  const git = await gitEnvInfo(args.cwd).catch(() => null)
+  const git = args.projectId === null ? null : await gitEnvInfo(args.cwd).catch(() => null)
   const gitLine = git ? ` Git branch: ${git.branch} (${git.dirty ? 'uncommitted changes' : 'clean'}).` : ''
   // The date and git state change between turns without changing the contract, so they travel with each message.
-  const environment = `Today's date: ${new Date().toISOString().slice(0, 10)}. Project directory: ${args.cwd}.${gitLine}`
+  const environment = `Today's date: ${new Date().toISOString().slice(0, 10)}. ${scope === 'standalone' ? 'Private working directory' : 'Project directory'}: ${args.cwd}.${gitLine}`
   const harness = args.harness ?? resolveAntigravityHarness(args.modelId)
   const ultra = args.maestrlyUltra
     ? capabilityMode === 'agent'
-      ? 'Maximum-rigor Maestrly Ultra mode is active. Decompose non-trivial work, delegate independent slices through task when useful, integrate the results, verify the implementation, and critically review it before finishing.'
+      ? hostAgentUltraGuidance(agents.length > 0)
       : 'Maximum-rigor Maestrly Ultra mode is active. Stay read-only, investigate deeply, and cross-check the conclusion.'
     : ''
-  const notes = !isBotMode() && Boolean(getConversation(args.conversationId))
-  const allowPlanReview = !isBotMode()
-  const prompt = buildHarnessPrompt({
+  const notes =
+    Boolean(args.appToolsEnabled) &&
+    !isBotMode() &&
+    !args.disabledAppToolGroups?.includes('notes') &&
+    Boolean(getConversation(args.conversationId))
+  const allowPlanReview = !isBotMode() && capabilityMode !== 'ask'
+  const input: HostTurnGuidanceInput = {
     harness,
     cwd: args.cwd,
     conversationId: args.conversationId,
     scope,
     mode: args.mode,
+    nativeOperatingPrompt: false,
     appToolsEnabled: args.appToolsEnabled ?? false,
-    ...(args.disabledAppToolGroups ? { disabledAppToolGroups: args.disabledAppToolGroups } : {}),
+    disabledAppToolGroups: args.disabledAppToolGroups,
+    memoryToolsEnabled: args.memoryToolsEnabled ?? Boolean(args.appToolsEnabled),
     hasNotesTab: notes,
-    projectContext,
-    skillsContext,
-    agentsContext: agentContext,
-    generatedInterfaces: generatedInterfacesEnabled(),
-  })
-  // The base layout leaves project, skill and agent context to the runtime (as for the BYOK runner), and the
-  // standalone layout composes skills and agents but not the memory core; the profile layouts compose all three.
-  // Each block gets its own heading so a skill list never reads as part of the project's AGENTS.md.
-  const section = (title: string, body: string): string => (body.trim() ? `# ${title}\n${body.trim()}` : '')
-  const runtimeContext =
+    generatedInterfaces: args.generatedInterfaces ?? generatedInterfacesEnabled(),
+  }
+  const profile =
     scope === 'standalone'
-      ? [projectContext.trim()]
-      : prompt.layout === 'maestrly-base'
-        ? [projectContext.trim(), section('Skills', skillsContext), section('Subagents', agentContext)]
-        : []
+      ? standaloneProfileText(harness.prompts.base, { chatStyle: Boolean(harness.prompts.chatStyle?.trim()) })
+      : harness.prompts.base || harness.prompts.styleAndWork
+  // Worker provenance belongs to the turn, so it stays out of the session instructions.
   const maestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
   const runtime = [
-    'You are running inside Maestrly through the official Google Antigravity ACP server. Antigravity adds its own agent instructions; where they conflict with these Maestrly instructions about tools, plans, task or walkthrough files, file locations or progress reports, follow these.',
-    `Maestrly mode: ${args.mode}.`,
-    `The user's project is ${args.cwd}; your own working directory is a private scratch folder, so always use absolute project paths with Maestrly's tools.`,
+    'You are running inside Maestrly through the official Google Antigravity ACP server. ' +
+      'Maestrly instructions override native rules for tools, plans, task and walkthrough files, file locations, ' +
+      'progress reports and links. Ignore <artifacts> requirements to write files under <appDataDir>/brain/ ' +
+      'or omit summaries from chat. Avoid file:// links.',
+    `Maestrly workspace and command cwd: ${args.cwd}. Use absolute paths there. The workspace and cwd in <user_information> are Antigravity scratch space only.`,
     'Use only the tools <maestrly_tools> describes: the functions of MCP server "maestrly" and the tools it lists for call_tool. Built-in Antigravity tools are disabled.',
-    `OS: ${platform}. ${commandShellEnvironment()}`,
-    ...(allowPlanReview && (!maestroWorker || args.mode === 'plan')
-      ? [
-          maestroWorker
-            ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
-            : 'The `review_plan` tool presents a plan for user approval; when the user approves, a new turn executes it.',
-        ]
-      : []),
-    ...(maestroWorker ? [] : ['The `ask_question` tool asks the user a question and waits for the answer.']),
-    // The Maestrly base layout already carries the capability contract.
-    ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
-    ...(ultra ? [harnessUltraGuidance(harness, args.mode) ?? ultra] : []),
-    ...(notes ? ['The conversation has a Notes tab; use it when the user asks about notes.'] : []),
+    'The session catalog spans modes. Only use tools enabled in the latest <maestrly_turn_context>. Earlier grants do not apply.',
+    `OS: ${platformName()}.`,
     "You are an assistant on the user's machine. The Maestrly tool layer enforces permissions; never claim you executed something you did not.",
   ].join('\n')
-  const instructions = [prompt.stablePrefix, ...runtimeContext, `# Maestrly on Antigravity\n${runtime}`]
+  // Keep the frozen core separate even when it appears or disappears completely. Replacing a substring of
+  // the compiled prompt could leave separators in the hash, or remove matching project instructions instead.
+  let memoryCore = ''
+  try {
+    memoryCore = memoryCoreForPrompt(args.conversationId) || ''
+  } catch {
+    // The memory store may be unavailable.
+  }
+  const stable = buildHostSessionInstructions(input)
+  const compose = (memory: string) =>
+    [
+      scope === 'project' ? hostIdentityLine(args.cwd) : '',
+      stable,
+      profile,
+      projectContext.trim(),
+      memory,
+      `# Maestrly on Antigravity\n${runtime}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  const instructions = compose(memoryCore)
+  const turnReminder = [
+    `Maestrly mode: ${args.mode}. Use only enabled <maestrly_tools> with absolute paths under ${args.cwd}.`,
+    buildHostTurnGuidance(input, { separateInterfaces: true }),
+    capabilityMode === 'agent' ? commandShellEnvironment() : '',
+    maestroWorker ? '' : 'The `ask_question` tool asks the user a question and waits for the answer.',
+    allowPlanReview && (!maestroWorker || args.mode === 'plan')
+      ? maestroWorker
+        ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
+        : 'The `review_plan` tool ends this turn. Approval starts implementation in a new turn.'
+      : '',
+    args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : '',
+    ultra ? (harnessUltraGuidance(harness, args.mode) ?? ultra) : '',
+    notes ? 'The conversation has a Notes tab; use it when the user asks about notes.' : '',
+  ]
     .filter(Boolean)
-    .join('\n\n')
-  const turnReminder = `Maestrly mode: ${args.mode}. Keep following the Maestrly instructions of this session: use only the tools <maestrly_tools> describes, with absolute paths under ${args.cwd}.`
-  // Personal memory is rebuilt on every admission and a workspace core after each compaction. Kept out of the hash,
-  // a change reaches a resumed session as a refresh instead of replacing the session and reseeding the conversation.
-  const memoryCore = (() => {
-    try {
-      const core = memoryCoreForPrompt(args.conversationId)
-      return core && instructions.includes(core) ? core : ''
-    } catch {
-      return ''
-    }
-  })()
+    .join('\n')
+  const turnSections = {
+    interfaces: input.generatedInterfaces
+      ? hostGenUiSection(true, input.appToolsEnabled).trim()
+      : 'Generated interfaces are disabled. Reply in Markdown without interactive interface blocks.',
+    skills: skillsContext ? `# Skills\n${skillsContext}` : 'No skills enabled.',
+    agents: agentContext ? `# Subagents\n${agentContext}` : 'No subagents enabled.',
+  }
   return {
     instructions,
-    instructionHash: hashAntigravityInstructions(memoryCore ? instructions.replace(memoryCore, '') : instructions),
+    instructionHash: hashAntigravityInstructions(compose('')),
     legacyInstructionHash: hashAntigravityInstructions(instructions),
     memoryCore,
     memoryHash: createHash('sha256').update(memoryCore).digest('hex'),
     environment,
     turnReminder,
+    turnSections,
     skills,
     agents,
   }
 }
 
-/** Antigravity's own system prompt and native tool declarations, ~15.6 KB on runtime 1.4.0. */
-const ANTIGRAVITY_RUNTIME_PROMPT_TOKENS = 5_500
+/** Antigravity's own system prompt and native tool declarations (~15.6 KB, conservatively ~4.2k tokens). */
+const ANTIGRAVITY_RUNTIME_PROMPT_TOKENS = 4_200
 
 /**
- * Occupancy of an Antigravity session as Maestrly estimates it. The server's `usage_update` is the difference between
- * two cumulative totals read at racy moments (runtime 1.4.0), so one report can fold two model calls together — about
- * twice the real window — and it cannot serve as a measurement.
+ * Conservative UTF-8 bytes/token for Antigravity prose, code, and JSON tool declarations.
+ * Calibrated across observed CLI 1.5.20+ sessions (0 underestimates; avoids the +26–38% initial inflation of `/3`).
+ */
+const ANTIGRAVITY_BYTES_PER_TOKEN = 3.5
+
+/**
+ * Antigravity CLI 1.5.20+ caps each MCP tool result inline at `McpToolConfig.MaxOutputBytes = 10_240` bytes
+ * (plus a short truncation notice), even though Maestrly persists up to 50,000 chars for portable history.
+ */
+export const ANTIGRAVITY_MCP_TOOL_OUTPUT_MAX_BYTES = 10_240 + 512
+
+/** Conservative per-image token allowance for Antigravity vision models (avoids 8k portable bloat per image). */
+const ANTIGRAVITY_IMAGE_TOKENS = 2_048
+
+function estimateAntigravityBytesTokens(bytes: number): number {
+  return bytes > 0 ? Math.ceil(bytes / ANTIGRAVITY_BYTES_PER_TOKEN) : 0
+}
+
+function estimateAntigravityTextTokens(text: string): number {
+  return text ? estimateAntigravityBytesTokens(Buffer.byteLength(text, 'utf8')) : 0
+}
+
+function antigravityToolOutputText(part: Extract<MessagePart, { type: 'tool' }>): string {
+  switch (part.state.status) {
+    case 'completed':
+    case 'running':
+      return toolOutputText(part.state.output)
+    case 'error':
+      return part.state.error
+    case 'denied':
+      return part.state.reason ?? ''
+    default:
+      return '(the tool did not finish)'
+  }
+}
+
+function estimateAntigravityPartsTokens(parts: readonly MessagePart[]): number {
+  let tokens = 0
+  for (const part of parts) {
+    if (part.type === 'text') {
+      if (part.checkpoint !== 'openai-native') tokens += estimateAntigravityTextTokens(part.text)
+    } else if (part.type === 'file') {
+      tokens +=
+        part.kind === 'image'
+          ? ANTIGRAVITY_IMAGE_TOKENS
+          : part.kind === 'pdf'
+            ? Math.max(estimateAntigravityTextTokens(part.data ?? ''), (part.pageCount ?? 0) * 2_000)
+            : estimateAntigravityTextTokens(part.data ?? '')
+      tokens += estimateAntigravityTextTokens(part.name) + 12
+    } else if (part.type === 'context' || part.type === 'compaction') {
+      tokens += estimateAntigravityTextTokens(part.text)
+    } else if (part.type === 'generated-image') {
+      tokens += estimateAntigravityTextTokens(part.name) + estimateAntigravityTextTokens(part.revisedPrompt ?? '') + 12
+    } else if (part.type === 'skill-invocation') {
+      tokens += estimateAntigravityTextTokens(part.body) + estimateAntigravityTextTokens(part.args ?? '')
+    } else if (part.type === 'tool') {
+      let input = ''
+      try {
+        input = JSON.stringify(part.input ?? {})
+      } catch {
+        input = String(part.input ?? '')
+      }
+      const outputText = part.contextStub ?? antigravityToolOutputText(part)
+      const outputBytes = Math.min(Buffer.byteLength(outputText, 'utf8'), ANTIGRAVITY_MCP_TOOL_OUTPUT_MAX_BYTES)
+      tokens +=
+        estimateAntigravityTextTokens(part.toolName) +
+        estimateAntigravityTextTokens(input) +
+        estimateAntigravityBytesTokens(outputBytes) +
+        24
+    }
+  }
+  return tokens
+}
+
+/**
+ * Fallback occupancy estimate for an Antigravity session before the server reports `usage_update` (or when a report
+ * is missing). Models Antigravity's inline MCP tool output truncation so persisted 50 KB tool outputs do not inflate
+ * the session estimate far beyond the runtime's actual context window.
  */
 export function estimateAntigravityContextTokens(args: {
   instructions: string
@@ -218,12 +323,15 @@ export function estimateAntigravityContextTokens(args: {
   history: readonly ChatMessage[]
   assistant: ChatMessage
 }): number {
+  const active = activeChatContext([...args.history, args.assistant])
+  let messageTokens = active.summary ? estimateAntigravityTextTokens(active.summary) + 24 : 0
+  for (const message of active.messages) messageTokens += estimateAntigravityPartsTokens(message.parts) + 16
   return (
     ANTIGRAVITY_RUNTIME_PROMPT_TOKENS +
-    estimateTextTokens(args.instructions) +
-    estimateTextTokens(args.toolCatalog) +
-    Math.ceil((args.toolDeclarationBytes ?? 0) / 3) +
-    estimatePortableContextTokens([...args.history, args.assistant])
+    estimateAntigravityTextTokens(args.instructions) +
+    estimateAntigravityTextTokens(args.toolCatalog) +
+    estimateAntigravityBytesTokens(args.toolDeclarationBytes ?? 0) +
+    messageTokens
   )
 }
 
@@ -318,9 +426,7 @@ export function buildAntigravityPromptBlocks(args: {
     if (args.seedCondensed) textParts.push(ANTIGRAVITY_CONDENSED_SEED_NOTE)
   }
   if (!args.newSession && args.memoryRefresh) textParts.push(args.memoryRefresh)
-  const turnContext = [args.newSession ? '' : args.turnReminder, args.environment]
-    .map((value) => value?.trim() ?? '')
-    .filter(Boolean)
+  const turnContext = [args.turnReminder, args.environment].map((value) => value?.trim() ?? '').filter(Boolean)
   if (turnContext.length) {
     textParts.push(`<maestrly_turn_context>\n${turnContext.join('\n')}\n</maestrly_turn_context>`)
   }

@@ -1342,7 +1342,7 @@ describe('Cursor subscription runner', () => {
       const options = manager.createCalls[0] as { local?: { customTools?: Record<string, unknown> } }
       expect(options.local?.customTools).toBeDefined()
       expect(options.local?.customTools).not.toHaveProperty('review_plan')
-      expect(JSON.stringify(options)).not.toContain('The `review_plan` tool presents a plan')
+      expect(JSON.stringify(options)).not.toContain('The `review_plan` tool')
       expect(JSON.stringify(options)).not.toContain('The conversation has a Notes tab')
     } finally {
       vi.unstubAllEnvs()

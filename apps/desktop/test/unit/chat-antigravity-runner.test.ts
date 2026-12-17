@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { tool } from 'ai'
@@ -7,10 +7,14 @@ import { z } from 'zod'
 import type { ChatStreamEvent } from '../../src/shared/chat'
 
 const h = vi.hoisted(() => ({
+  dispatchBatch: vi.fn(async () => ({ ok: true, items: [] })),
   mcpTools: {} as Record<string, unknown>,
   diag: [] as Array<Record<string, unknown>>,
   describeEphemeralToolMedia: vi.fn(async () => null as { text: string } | null),
   describeEphemeralToolImage: vi.fn(async () => null as { text: string; model?: string } | null),
+}))
+vi.mock('../../src/main/conversation-dispatch-service', () => ({
+  getConversationDispatchService: async () => ({ dispatchBatch: h.dispatchBatch }),
 }))
 vi.mock('../../src/main/chat/diag-log', () => ({ chatDiag: (entry: Record<string, unknown>) => h.diag.push(entry) }))
 vi.mock('../../src/main/chat/media-interpreter', async (importOriginal) => ({
@@ -32,7 +36,10 @@ vi.mock('../../src/main/chat/mcp', async (importOriginal) => {
   }
 })
 
-import { insertConversation, patchConvUiPrefs } from '../../src/main/store'
+import { recordHumanTurnOrigin, clearHumanTurnOrigin } from '../../src/main/chat/conversation-dispatch-authorization'
+import { GENERATED_INTERFACES_FLAG } from '../../src/main/chat/generated-interfaces'
+import { withAutonomousPolicy } from '../../src/main/chat/autonomous'
+import { insertConversation, patchConvUiPrefs, setAppFlag } from '../../src/main/store'
 import { listChatMessages, upsertChatMessage } from '../../src/main/chat/chat-store'
 import { closeAntigravityHostMcpServer } from '../../src/main/chat/antigravity-subscription/host-mcp'
 import type { AntigravitySubscriptionManager } from '../../src/main/chat/antigravity-subscription/manager'
@@ -151,11 +158,15 @@ const systemPromptText = (entry: Record<string, unknown> | undefined) => {
   const params = entry?.params as { _meta?: { antigravity?: { systemPrompt?: { append?: string } } } } | undefined
   return params?._meta?.antigravity?.systemPrompt?.append ?? ''
 }
-/** A resumed session gets the reminder and the current environment before the message, never the catalog again. */
-const expectResumedPrompt = (prompt: string, message: string) => {
+/** Both live and resumed prompts keep the current environment without repeating the session catalog. */
+const expectContinuingPrompt = (prompt: string, message: string, full: boolean) => {
   expect(prompt).not.toContain('<maestrly_instructions>')
   expect(prompt).not.toContain('Your only tools are the MCP tools')
-  expect(prompt).toMatch(/^<maestrly_turn_context>\nMaestrly mode: \w+\. .+\nToday's date: \d{4}-\d{2}-\d{2}\./)
+  expect(prompt).toMatch(/^<maestrly_turn_context>\nMaestrly mode: \w+\. [\s\S]+\nToday's date: \d{4}-\d{2}-\d{2}\./)
+  expect(prompt.includes('supersedes previous mode')).toBe(full)
+  expect(prompt.includes('Enabled tools this turn:')).toBe(full)
+  if (!full) expect(prompt).toContain('Use only the enabled tools listed earlier in this session.')
+  expect(prompt).not.toContain('The tools below are not declared')
   expect(prompt.endsWith(`</maestrly_turn_context>\n\n${message}`)).toBe(true)
 }
 const firstMcpUrl = (entry: Record<string, unknown> | undefined) => {
@@ -236,6 +247,15 @@ function syntheticMcpTools(count: number, description: string): Record<string, u
   return tools
 }
 
+async function restartServer() {
+  const connection = await manager.connection()
+  try {
+    await connection.client.close(200)
+  } finally {
+    connection.release()
+  }
+}
+
 const resolutions = () => h.diag.filter((entry) => entry.kind === 'antigravity-session-resolution')
 
 /** Replaces the frozen memory core the next turn's instructions carry. */
@@ -310,13 +330,15 @@ describe('Antigravity chat runner', () => {
     )
     expect(textOf(events)).toContain('Synthetic permission denial')
     const systemPrompt = systemPromptText(sessionsWithTools().at(-1))
-    expect(systemPrompt).toContain('# Personal chat memory')
+    const prompt = promptText(fake.requests('session/prompt').at(-1))
+    expect(prompt).toContain('# Personal chat memory')
     const declared = fake.declaredTools().map((spec) => spec.name)
     const listed = listedToolNames(systemPrompt)
     expect(listed).toContain('memory_list')
     expect(declared).not.toContain('memory_list')
     expect(declared).toEqual(expect.arrayContaining(['memory_read', 'memory_search', 'call_tool', 'get_tool_schemas']))
-    const available = new Set([...declared, ...listed])
+    const available = new Set(prompt.match(/Enabled tools this turn: (.+)/)?.[1].split(', '))
+    expect(available.has('memory_list')).toBe(true)
     expect(available.has('memory_upsert')).toBe(mode === 'agent')
     expect(available.has('memory_forget')).toBe(mode === 'agent')
     expect(available.has('memory_write')).toBe(false)
@@ -390,6 +412,24 @@ describe('Antigravity chat runner', () => {
     expect(kinds(unmeasured.events)).not.toContain('context-usage')
   })
 
+  it('falls back to the estimate only before a positive report and stays anchored if a later report is zero', async () => {
+    const { events } = await turn('USAGE 0:1048576 25972:1048576 160050:1048576 0:1048576')
+    const samples = events.flatMap((event) => (event.kind === 'context-usage' ? [event.snapshot] : []))
+    expect(samples.length).toBeGreaterThanOrEqual(2)
+    expect(samples[0]).toMatchObject({ quality: 'estimated', modelContextWindow: 1_048_576 })
+    expect(samples[0].usedTokens).toBeGreaterThan(0)
+    // ContextProgressPublisher throttles updates within 1s, flushing the final sample on turn completion:
+    // the trailing zero report stays anchored to 160,050 plus only the tiny streamed delta ("call:0 "),
+    // instead of reverting to an uncalibrated estimate.
+    const finalSample = samples.at(-1)!
+    expect(finalSample).toMatchObject({
+      modelContextWindow: 1_048_576,
+      quality: 'estimated',
+    })
+    expect(finalSample.usedTokens).toBeGreaterThanOrEqual(160_050)
+    expect(finalSample.usedTokens).toBeLessThan(160_100)
+  })
+
   it('emits real token usage from the CLI 1.5 session/prompt result', async () => {
     const { events } = await turn('PROMPTUSAGE')
     expect(textOf(events)).toBe('billed answer')
@@ -427,11 +467,258 @@ describe('Antigravity chat runner', () => {
       fake.requests('session/new').filter((entry) => (entry.params as { mcpServers: unknown[] }).mcpServers.length)
     ).toHaveLength(1)
     expect(fake.requests('session/resume')).toHaveLength(0)
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO two')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO two', false)
     expect(resolutions().map(({ outcome, reason }) => ({ outcome, reason }))).toEqual([
       { outcome: 'new', reason: 'no-binding' },
       { outcome: 'live', reason: undefined },
     ])
+  })
+
+  it('sends full guidance only once across three steady turns and refreshes it on mode and permission changes', async () => {
+    writeFileSync(path.join(cwd, 'sample.txt'), 'one\ntwo\n')
+    const message = 'TOOL read {"path":"sample.txt"}'
+    const options = { projectId: 'p1', mode: 'agent', permMode: 'full' } as const
+    for (let i = 0; i < 3; i++) {
+      const { events } = await turn(message, options)
+      expect(textOf(events)).toContain('two')
+    }
+    const prompts = fake.requests('session/prompt').map(promptText)
+    expect(prompts).toHaveLength(3)
+    expect(prompts[0]).toContain('supersedes previous mode')
+    expect(prompts[0]).toContain('Enabled tools this turn:')
+    for (const prompt of prompts.slice(1)) {
+      expectContinuingPrompt(prompt, message, false)
+      expect(prompt).toMatch(
+        /Maestrly mode: agent\. Use only the enabled tools listed earlier in this session\.\nToday's date:/
+      )
+    }
+    await turn(message, { ...options, maestrlyUltra: true })
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, true)
+    const ask = { ...options, mode: 'ask' as const }
+    await turn(message, ask)
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, true)
+    await turn(message, { ...ask, permMode: 'auto' })
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, true)
+    await turn(message, { ...ask, permMode: 'auto' })
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), message, false)
+    expect(sessionsWithTools()).toHaveLength(1)
+    expect(fake.requests('session/resume')).toHaveLength(0)
+  })
+
+  it('refreshes the enabled list when only preview availability changes in the live session', async () => {
+    await turn('ECHO before')
+    const before = promptText(fake.requests('session/prompt').at(-1))
+    expect(before).toMatch(/Enabled tools this turn: .*preview_interface/)
+    setAppFlag(GENERATED_INTERFACES_FLAG, false)
+    await turn('ECHO after')
+    const after = promptText(fake.requests('session/prompt').at(-1))
+    expectContinuingPrompt(after, 'ECHO after', true)
+    expect(after).not.toContain('preview_interface')
+    expect(resolutions().at(-1)?.outcome).toBe('live')
+  })
+
+  it.each(['ask', 'auto', 'full'] as const)(
+    'keeps the ACP session and declarations across modes at %s',
+    async (permMode) => {
+      const projectId = 'p1'
+      let sessionId: string | null = null
+      let declarations: unknown
+      for (const mode of ['ask', 'agent', 'plan', 'ask', 'design', 'maestro'] as const) {
+        const { result, events } = await turn(`ECHO sentinel-${mode}-${userSeq}`, { mode, permMode, projectId })
+        expect(events.at(-1)?.kind).toBe('finish')
+        sessionId ??= result.sessionId
+        expect(result.sessionId).toBe(sessionId)
+        const live = manager.getLiveSession(conversationId)!
+        declarations ??= fake.declaredTools()
+        expect(live.toolset.declared).toEqual(declarations)
+        expect(live.toolset.declaredBytes).toBeLessThanOrEqual(ANTIGRAVITY_DECLARED_TOOLS_MAX_BYTES)
+        const prompt = promptText(fake.requests('session/prompt').at(-1))
+        expect(prompt.match(/sentinel-/g)).toHaveLength(1)
+        expect(prompt).toContain(`Maestrly mode: ${mode}.`)
+        expect(prompt).toContain('supersedes previous mode')
+        const enabled = prompt.match(/Enabled tools this turn: (.+)/)?.[1].split(', ') ?? []
+        expect(enabled).toContain('read')
+        expect(enabled.includes('write')).toBe(!['plan', 'ask'].includes(mode))
+        expect(enabled.includes('review_plan')).toBe(mode !== 'ask')
+        expect(enabled.includes('start_conversations')).toBe(mode !== 'plan')
+        expect(enabled.includes('swarm_update')).toBe(mode === 'maestro')
+      }
+      expect(sessionsWithTools()).toHaveLength(1)
+      expect(fake.requests('mcp/tools/list')).toHaveLength(1)
+      expect(fake.requests('session/set_mode')).toHaveLength(0)
+      expect(
+        fake.requests('session/set_config_option').every((r) => (r.params as { configId: string }).configId === 'model')
+      ).toBe(true)
+      expect(resolutions().map((e) => [e.outcome, e.reason])).toEqual([
+        ['new', 'no-binding'],
+        ...Array(5).fill(['live', undefined]),
+      ])
+    }
+  )
+
+  it.each(['ask', 'plan'] as const)(
+    'blocks stale writes, delegates and native approvals after a downgrade to %s',
+    async (mode) => {
+      const write = 'TOOL write {"path":"marker","content":"original"}'
+      const first = await turn(write, { permMode: 'full' })
+      expect(textOf(first.events)).toContain('File created')
+      const assert = vi.fn(async () => undefined)
+      const runTask = vi.fn()
+      const options = { mode, permMode: 'full' as const, broker: { assert } as never, runTask }
+      for (const command of [
+        write.replace('original', 'changed'),
+        'TOOL call_tool {"name":"default_api:mcp_maestrly_write","arguments":{"path":"marker","content":"changed"}}',
+        'TOOL call_tool {"name":"bash","arguments":{"command":"echo changed > marker"}}',
+        'TOOL call_tool {"name":"terminal_create"}',
+        'TOOL call_tool {"name":"memory_upsert"}',
+        'TOOL task {"agent":"general-purpose","prompt":"Write."}',
+        ...(mode === 'ask'
+          ? ['TOOL review_plan {"plan":"No."}', 'TOOL use_skill {"name":"old"}']
+          : ['TOOL call_tool {"name":"start_conversations"}']),
+      ]) {
+        const { result, events } = await turn(command, options)
+        expect(result.sessionId).toBe(first.result.sessionId)
+        expect(textOf(events)).toMatch(/^(permission:deny|tool-error:.*not available in this turn)/)
+        expect(kinds(events)).not.toContain('tool-call')
+      }
+      for (const name of ['run_command', 'write_to_file']) {
+        const { result, events } = await turn(`NATIVE ${name}`, options)
+        expect(result.sessionId).toBe(first.result.sessionId)
+        expect(textOf(events)).toBe('permission:deny')
+      }
+      expect(assert).not.toHaveBeenCalled()
+      expect(runTask).not.toHaveBeenCalled()
+      expect(readFileSync(path.join(cwd, 'marker'), 'utf8')).toBe('original')
+      if (mode === 'plan')
+        expect((await turn('TOOL review_plan {"plan":"Investigate."}', options)).result.planSubmitted).toBe(true)
+    }
+  )
+
+  it('refuses a late host approval between prompts', async () => {
+    const { result } = await turn('ECHO before', { permMode: 'full' })
+    const connection = await manager.connection()
+    try {
+      expect(await connection.client.request('test/late_permission', { sessionId: result.sessionId })).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+    } finally {
+      connection.release()
+    }
+  })
+
+  it('uses only the new permission broker on live and resumed sessions', async () => {
+    const command = 'TOOL write {"path":"marker","content":"original"}'
+    const first = await turn(command, { permMode: 'full' })
+    for (const permMode of ['auto', 'ask'] as const) {
+      if (permMode === 'ask') await restartServer()
+      const assert = vi.fn(async () => {
+        throw new Error('Denied by current broker')
+      })
+      const { result, events } = await turn(command.replace('original', 'changed'), {
+        permMode,
+        broker: { assert } as never,
+      })
+      expect(result.sessionId).toBe(first.result.sessionId)
+      expect(assert).toHaveBeenCalledOnce()
+      expect(textOf(events)).toContain('Denied by current broker')
+      expect(promptText(fake.requests('session/prompt').at(-1))).not.toContain('original')
+    }
+    expect(readFileSync(path.join(cwd, 'marker'), 'utf8')).toBe('original')
+    expect(resolutions().map((e) => e.outcome)).toEqual(['new', 'live', 'resumed'])
+  })
+
+  it('keeps declarations across a restart, refreshes catalogs and gates app access and previews on every turn', async () => {
+    const first = await turn('ECHO initial', { mode: 'agent' })
+    const declared = fake.declaredTools()
+    const lastPrompt = () => promptText(fake.requests('session/prompt').at(-1))
+    expect(lastPrompt()).toContain('# Interactive answers')
+    await turn('ECHO again', { mode: 'ask' })
+    expect(lastPrompt()).not.toContain('# Interactive answers')
+    await restartServer()
+    setAppFlag(GENERATED_INTERFACES_FLAG, false)
+    patchConvUiPrefs(conversationId, { chat: { tools: { appGroups: { memory: false } } } })
+    const assert = vi.fn(async () => undefined)
+    const options = { mode: 'plan' as const, broker: { assert } as never }
+    const resumed = await turn('TOOL preview_interface {"html":"x"}', options)
+    expect(resumed.result.sessionId).toBe(first.result.sessionId)
+    expect(textOf(resumed.events)).toBe('permission:deny')
+    expect(resolutions().at(-1)?.outcome).toBe('resumed')
+    expect(fake.declaredTools()).toEqual(declared)
+    expect(lastPrompt()).not.toContain('ECHO initial')
+    expect(lastPrompt()).toContain('Generated interfaces are disabled')
+    expect(lastPrompt()).not.toContain('memory_read')
+    expect(textOf((await turn('TOOL memory_read {}', options)).events)).toBe('permission:deny')
+    patchConvUiPrefs(conversationId, { chat: { tools: { app: false } } })
+    expect(textOf((await turn('TOOL call_tool {"name":"notes_list_pages"}', options)).events)).toContain(
+      'not available in this turn'
+    )
+    expect(assert).not.toHaveBeenCalled()
+    expect(sessionsWithTools()).toHaveLength(1)
+  })
+
+  it('allows only the authorized Ask handoff and does not retain its grant', async () => {
+    const token = {}
+    const command = 'TOOL start_conversations {"tasks":[{"requestKey":"one","title":"Test","prompt":"Review."}]}'
+    h.dispatchBatch.mockClear()
+    recordHumanTurnOrigin({
+      token,
+      conversationId,
+      messageId: 'typed',
+      text: 'Start a new conversation to review this change.',
+      signal: new AbortController().signal,
+    })
+    try {
+      await turn(command, { mode: 'ask' })
+      expect(h.dispatchBatch).toHaveBeenCalledOnce()
+    } finally {
+      clearHumanTurnOrigin(conversationId, token)
+    }
+    await turn(command, { mode: 'ask' })
+    expect(h.dispatchBatch).toHaveBeenCalledOnce()
+    expect(sessionsWithTools()).toHaveLength(1)
+  })
+
+  it('keeps unattended turns free of interactive tools even with the session catalog', async () => {
+    await withAutonomousPolicy(
+      { cwd, allowCommands: false, allowAppTools: false, allowWeb: false, allowMcp: false, allowPush: false },
+      async () => {
+        for (const mode of ['agent', 'plan'] as const) {
+          const { events } = await turn('TOOL review_plan {"plan":"No."}', { mode })
+          expect(textOf(events)).toBe('permission:deny')
+          const enabled = promptText(fake.requests('session/prompt').at(-1)).match(/Enabled tools this turn: (.+)/)?.[1]
+          expect(enabled).not.toMatch(/ask_question|review_plan|start_conversations/)
+        }
+      }
+    )
+    expect(sessionsWithTools()).toHaveLength(1)
+  })
+
+  it('rejects stale worker selections even when Ultra keeps the read-only explorer enabled', async () => {
+    const runTask = vi.fn(async () => ({ output: 'ok' }))
+    await turn('ECHO before')
+    const { events } = await turn('TOOL task {"agent":"general-purpose","prompt":"Change."}', {
+      mode: 'plan',
+      maestrlyUltra: true,
+      runTask,
+    })
+    expect(textOf(events)).toContain('Subagent not enabled')
+    expect(runTask).not.toHaveBeenCalled()
+    expect(sessionsWithTools()).toHaveLength(1)
+  })
+
+  it('refreshes added and removed memory without invalidating the project contract', async () => {
+    const options = { projectId: 'p1' }
+    await turn('ECHO before', options)
+    setMemoryCore('New fact.')
+    await turn('ECHO updated', options)
+    expect(promptText(fake.requests('session/prompt').at(-1))).toContain('New fact.')
+    setMemoryCore('')
+    await turn('ECHO removed', options)
+    expect(promptText(fake.requests('session/prompt').at(-1))).toContain('no longer available')
+    writeFileSync(path.join(cwd, 'AGENTS.md'), 'Updated project rules.')
+    await turn('ECHO after', options)
+    expect(resolutions().map((e) => e.outcome)).toEqual(['new', 'live', 'live', 'new'])
+    expect(resolutions().at(-1)?.reason).toBe('instructions')
   })
 
   it('keeps the session when the memory core changes and sends the new core once', async () => {
@@ -448,7 +735,7 @@ describe('Antigravity chat runner', () => {
     expect(refreshed.endsWith('ECHO two')).toBe(true)
     await turn('ECHO three')
     expect(sessionsWithTools()).toHaveLength(1)
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO three')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO three', false)
   })
 
   it('starts a new seeded session when the tool set changes', async () => {
@@ -680,7 +967,7 @@ describe('Antigravity chat runner', () => {
     expect(textOf(events)).toBe('after')
     expect(sessionsWithTools()).toHaveLength(1)
     expect(fake.requests('session/delete')).toHaveLength(0)
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after', true)
     expect(manager.liveSessionCount()).toBe(1)
   })
 
@@ -739,7 +1026,7 @@ describe('Antigravity chat runner', () => {
   it('resumes the persisted session on a restarted process with a fresh tool server', async () => {
     await turn('ECHO before')
     const firstUrl = firstMcpUrl(fake.requests('session/new').at(-1))
-    await (await manager.connection()).client.close(200)
+    await restartServer()
     const { events } = await turn('ECHO after')
     expect(textOf(events)).toBe('after')
     const resumedUrl = firstMcpUrl(fake.requests('session/resume')[0])
@@ -748,7 +1035,7 @@ describe('Antigravity chat runner', () => {
     expect(resumedUrl).not.toBe(firstUrl)
     const log = fake.log().map((entry) => entry.method)
     expect(log.lastIndexOf('session/set_config_option')).toBeGreaterThan(log.lastIndexOf('session/resume'))
-    expectResumedPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after')
+    expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO after', true)
   })
 
   it('selects the ACP model variant for the requested effort', async () => {
@@ -779,8 +1066,9 @@ describe('Antigravity chat runner', () => {
     )
     const first = await turn('ECHO warm-up')
     const task = fake.declaredTools().find((spec) => spec.name === 'task')
-    const agent = (task?.inputSchema?.properties as { agent?: { enum?: string[] } } | undefined)?.agent?.enum?.[0]
-    expect(agent).toBeTruthy()
+    expect(task?.inputSchema?.properties).toMatchObject({ agent: { type: 'string' } })
+    const agent = 'explore'
+    expect(promptText(fake.requests('session/prompt').at(-1))).toContain('- explore:')
     expect(first.events.at(-1)?.kind).toBe('finish')
     const { events } = await turn(`TOOL task {"agent":"${agent}","prompt":"Investigate."}`, {
       runTask: runTask as never,

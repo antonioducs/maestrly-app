@@ -4,12 +4,14 @@ Maestrly's desktop chat can use a Google AI Pro or Ultra plan through Google's
 official Antigravity CLI (`antigravity acp --process-per-session`, version 1.5.29
 or a newer validated release). In **Settings › Maestrly Chat › Accounts**, choose
 **Add account**, pick **Google AI**, and choose **Sign in with Google**. The first
-sign-in downloads the CLI; then complete Google's sign-in in your browser and
-choose a model in the conversation model picker. On macOS and Linux, Maestrly
-opens Google's page in your default browser and also shows the link with
-**Copy link** and **Open in browser** while it waits, in case no browser opened.
-Google rejects this sign-in in embedded browsers, so finish it in a regular
-browser on the same computer. To add another Google account with its own label,
+sign-in downloads the CLI. Complete Google's sign-in in a regular browser.
+Maestrly opens the page locally and shows the link in the account card. If
+the browser is on another computer, copy the link there. Paste the authorization
+code or the full `https://antigravity.google/oauth-callback?…` URL into the
+same card and submit it. Keep the code private. Choose a model in the
+conversation model picker after the account connects.
+
+To add another Google account with its own label,
 choose **Add account** again, or **Connect another Google AI account** in an
 account's **⋯** menu. An eligible Google AI plan and an internet connection are
 required.
@@ -46,7 +48,9 @@ Maestrly reads Google's official Antigravity CLI auto-updater manifests, verifie
 canonical `storage.googleapis.com/antigravity-public/antigravity-cli/` artifact
 URLs and Google's published SHA-512 digests, extracts the binary, and validates
 it with a credential-free `antigravity acp --process-per-session` handshake
-before activating it. Downloads have size limits and verified SHA-512 integrity,
+before activating it. For releases newer than 1.5.29 it also checks that
+`login --no-browser` prints an allowed Google OAuth URL and prompts for a code,
+then closes the input without signing in. Downloads have size limits and verified SHA-512 integrity,
 and accepted versions support offline verification and rollback.
 
 Failed updates keep the current version. Existing conversations retain their
@@ -66,11 +70,13 @@ Use matching desktop, gateway, and bot-image releases that support Google AI.
 
 This starts a separate Google session in the environment; it does not transfer
 the computer's credential. First-time setup downloads the runtime before opening
-the Google page in your computer's browser. The app relays the callback to the
-environment's loopback listener. Cancel stops preparation or sign-in and cleans
-up an account slot created for that attempt. If the callback port is occupied on
-your computer, close the other sign-in and retry; this provider has no device-code
-fallback. All bots in that environment can use its connected accounts.
+the Google page in your computer's browser. With CLI 1.5.32 and newer, paste
+the code or full callback URL into the sign-in dialog. With CLI 1.5.29, Maestrly
+relays a loopback callback when available. If the CLI opens a local onboarding
+page instead, Maestrly switches to the same code prompt.
+If the callback port is occupied on your computer, close the other sign-in and retry.
+Cancel stops preparation or sign-in and cleans up an account slot created
+for that attempt. All bots in that environment can use its connected accounts.
 
 The environment's **Settings → Components** section shows its ACP version, a pending
 version while work still uses the old process, and update status. **Check for
@@ -85,10 +91,19 @@ retain the original runtime summary in Overview until updated. The server settin
 
 Antigravity's own tools, including file reading, are disabled. The model works
 through Maestrly's tools, served to the Antigravity server by a loopback-only MCP
-endpoint that requires a per-session token. Every tool call goes through
-Maestrly's permission prompts, plan and ask modes, and conversation controls. The
-server only receives automatic approval for calls to that endpoint; other
-permission requests are rejected, except for the image tool described below.
+endpoint that requires a per-session token. Maestrly checks each call against
+the current turn's tools and permission policy. Dedicated image generation and
+web search sessions have their own restricted profiles.
+
+Switching between Ask, Plan, Agent, Design and Maestro keeps the conversation's
+ACP session and its native history. Changing permissions between ask, auto and
+full also keeps the session. The model sees a stable catalog across these
+switches. Maestrly sends the full mode guidance and enabled tool list when a
+session starts or resumes and whenever the guidance, permissions or enabled
+tools change. Other messages carry a short mode reminder. Ask and Plan still
+refuse file changes and commands, even with full permissions. Plan can submit a
+plan for review. Ask can hand off work to other conversations under the usual
+authorization checks.
 
 Vision-capable Antigravity turns and subagents receive tool images (such as
 `browser_screenshot`, `computer_screenshot`, `preview_interface`, and external
@@ -98,6 +113,45 @@ Antigravity server would otherwise offload to disk paths the model cannot open �
 are queued into the active turn via a concurrent ACP `session/prompt` before the
 tool call finishes. The Image Interpreter only runs when images are disabled for
 the turn or as a fallback if mid-turn delivery fails.
+
+### Text result pages
+
+Antigravity CLI 1.5.32 keeps about 9,790 bytes of an oversized text result,
+replacing the middle with a notice. For Antigravity turns and subagents,
+Maestrly budgets **9,000 bytes** per pageable result, including JSON escaping,
+the continuation hint and room for MCP framing. Other runtimes keep their
+existing limits.
+
+| Tool | How to continue |
+| --- | --- |
+| `read` | Repeat with the indicated 1-based line or directory entry `offset`. |
+| `grep`, `glob` | Repeat with the indicated 1-based match or path `offset`. Keep the same search arguments. |
+| `inspect_subagent`, `mcp_search` name listings | Follow the transcript `cursor` when `hasMore` is true or the listing's zero-based `nextOffset`. |
+| `webfetch`, history, notes, memory, plans, skills, conversation reads, logs, artifact results and large schemas | Follow the returned `continue_output` cursor to finish the requested result. |
+
+File and search pages stop at whole rows, up to the requested `limit`. Offsets
+assume the files stay unchanged. `grep` marks matching lines clipped at 2,000
+characters. Use `read` for the full line. A single oversized row or an already assembled
+result can span several parts. Each part prefers a line boundary and marks a
+split line explicitly. Follow the `continue_output` hint before any native
+next-page cursor. The last part has no further host hint. The host keeps these
+snapshots in memory for the active turn only (up to 32 results and 32 MiB
+total, oldest evicted first). This avoids repeating a network request or
+changing the contents of a history window between parts. An expired cursor
+requires requesting the original page again.
+A single `read` row over 32 MiB returns a page-store size error.
+
+Commands (`bash`) and external MCP calls keep the CLI's head and tail preview
+and file link. Repeating a command can have side effects, and a third-party
+tool's pagination contract is unknown. The CLI saves what it received from
+Maestrly, so existing command capture limits and spill files still apply.
+To inspect the CLI's saved text, pass
+the local `file://` URL or absolute path to `read` and follow the offsets.
+This works in Ask and Plan as well as Agent and Design when read access is
+granted. The file is outside the workspace under the Google AI account home,
+so external-directory approval can be required. Unattended policies that
+deny external paths still block it. There is no blanket exemption for the
+account home, which also holds credentials and other sessions' data.
 
 ## Image generation
 
@@ -144,17 +198,30 @@ path.
 Older installations below `1.5.27` do not advertise `promptCapabilities.audio`
 and degrade cleanly to the configured multimodal interpreter or a text notice.
 
+## Session continuity
+
 The server always runs in an app-owned working directory, never in your
 project, so project files such as `.agents/hooks.json` cannot run commands
 through it. The project directory is passed to the model in its instructions and
 used by Maestrly's tools. Because the server ignores project rule files,
-Maestrly attaches the project's instructions (`AGENTS.md` or `CLAUDE.md`), the
-conversation's pinned memory, and the skill and subagent catalogs via the
-session's `_meta.antigravity.systemPrompt.append` field; the date and git branch
-come with every message. A change to the memory section (a personal chat
-refreshes it on every message, a project chat after a compaction) does not start
-a new session: the next message carries the current memory section instead.
-Changes to the instructions or the tool list do start a new session.
+Maestrly attaches the project's instructions (`AGENTS.md` or `CLAUDE.md`),
+the initial memory section and the host tool catalog through
+`_meta.antigravity.systemPrompt.append`. Each turn carries its date, git state
+and mode. Changes to Ultra or Maestro guidance refresh the full instructions
+for that turn. Skill and subagent catalogs and generated-interface instructions
+travel with the first message, on resume and when they change. Changes to
+the memory section, app tool switches or generated interfaces take effect
+without replaying the conversation.
+
+After a process restart Maestrly resumes a matching session with a fresh
+endpoint. A missing session, a different account, a changed history boundary,
+changes to the stable instructions (including the workspace path, project
+rules or model profile), or a different catalog signature require a new
+session. The signature covers tool names, descriptions, schemas and which
+tools are deferred. For example, changing the external MCP server directory
+can change the signature. Tools within those servers are discovered through
+`mcp_search` under the current mode. Older sessions with mode-specific
+instructions start fresh once on upgrade.
 
 When a new session imports a long conversation and the prompt exceeds
 Antigravity's text limit, Maestrly reduces the imported history in steps when
@@ -203,11 +270,11 @@ Antigravity declares every tool of Maestrly's MCP server to the model with its
 description and schema. Past its own budget of about 20,000 tokens it silently
 drops the largest declarations, and the model then gets
 `unknown tool: "mcp_maestrly_…" — check spelling`. Maestrly therefore declares
-only what fits in 45 KB: core, skill and delegation tools, and the app tools the
-model uses unprompted (memory, history, the plan). The other app tools are never
-declared. When the declarations still exceed the budget, MCP tools stop being
-declared first, then app tools, then the largest remaining tools. The tools that
-are not declared appear in the session's appended system prompt as
+up to 45 KB of core, skill and delegation tools and the app tools the model uses
+unprompted (memory, history, the plan). The other app tools, `routine_propose`
+and `swarm_update` are looked up on demand. If the declarations still exceed
+the budget, Maestrly defers MCP tools first, then app tools, then the largest
+remaining tools. Deferred tools appear in the session's system prompt as
 `<maestrly_tools>`, one line each. The model fetches their schemas with
 `get_tool_schemas` and runs them through `call_tool`; each call still shows
 under the tool's own name and goes through its own permission check. A call
@@ -225,10 +292,11 @@ Maestrly stops with that cause instead of compacting the history.
 Each Google account gets its own app-owned home directory in the profile, created
 with owner-only permissions. The Antigravity CLI runs with
 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, keeping its Google sign-in in
-`.gemini/antigravity-cli/antigravity-oauth-token` inside that directory rather
-than the OS secure store. Maestrly reads only the account identifier
+`.gemini/antigravity-cli/antigravity-oauth-token-unified` on 1.5.32 and newer
+or `.gemini/antigravity-cli/antigravity-oauth-token` on older releases.
+The unified file takes precedence when both exist. Maestrly reads only the account identifier
 (`id_token_email`, falling back to `project_id`) from that file to tell accounts
-apart; it never reads, logs, or copies the tokens. The plan name the server
+apart. It never logs or copies the tokens. The plan name the server
 reports is kept in `maestrly-account.json` in the same directory. Do not copy
 these files into project files or commit them.
 

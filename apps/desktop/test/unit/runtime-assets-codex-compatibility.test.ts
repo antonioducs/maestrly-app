@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CodexAppServerClient, CodexAppServerConnectOptions } from '../../src/main/chat/codex-subscription/client'
+import { CodexAppServerRpcError, type CodexAppServerClient, type CodexAppServerConnectOptions } from '../../src/main/chat/codex-subscription/client'
 import {
   CodexCompatibilityError,
   validateCodexRuntime,
@@ -69,7 +69,13 @@ function execFixture(overrides: Partial<Record<string, string | Error>> = {}): R
   })
 }
 
-function fakeClient(responses: { models?: unknown; thread?: unknown } = {}) {
+function fakeClient(responses: {
+  models?: unknown
+  thread?: unknown
+  settings?: unknown
+  steerError?: string
+  steerCode?: number
+} = {}) {
   const close = vi.fn(async () => undefined)
   const client = {
     request: vi.fn(
@@ -79,7 +85,13 @@ function fakeClient(responses: { models?: unknown; thread?: unknown } = {}) {
     startThread: vi.fn(
       async (_params: unknown, _options?: unknown) => responses.thread ?? { thread: { id: 'thread-1' } }
     ),
-    deleteThread: vi.fn(async (_params: unknown, _options?: unknown) => ({})),
+    updateTurnSettings: vi.fn(async () => {
+      if (responses.settings instanceof Error) throw responses.settings
+      return responses.settings ?? { status: 'targetUnavailable' }
+    }),
+    steerTurn: vi.fn(async () => {
+      throw new CodexAppServerRpcError(responses.steerError ?? 'no active turn to steer', responses.steerCode ?? -32600, 'turn/steer', 1)
+    }),
     close,
   }
   return client as typeof client & CodexAppServerClient
@@ -136,9 +148,26 @@ describe('validateCodexRuntime', () => {
     expect(client.request).toHaveBeenCalledWith('model/list', { limit: 100, includeHidden: false }, expect.anything())
     expect(client.startThread.mock.calls[0][0]).toMatchObject({
       ephemeral: true,
+      sandbox: 'read-only',
+      environments: [],
+      config: { 'features.step_model_switching': true, 'features.config_tools': false },
       dynamicTools: [{ type: 'namespace', tools: [{ deferLoading: true }] }],
     })
-    expect(client.deleteThread).toHaveBeenCalledWith({ threadId: 'thread-1' }, expect.anything())
+    expect(client.updateTurnSettings).toHaveBeenCalledWith(
+      { threadId: 'thread-1', turnId: 'probe', effort: 'high' },
+      expect.anything()
+    )
+    expect(client.steerTurn).toHaveBeenCalledWith(
+      {
+        threadId: 'thread-1',
+        expectedTurnId: 'probe',
+        clientUserMessageId: 'probe',
+        input: [{ type: 'text', text: 'probe', text_elements: [] }],
+      },
+      expect.anything()
+    )
+    expect(client.request).toHaveBeenCalledWith('thread/unsubscribe', { threadId: 'thread-1' }, expect.anything())
+    expect(client.request).not.toHaveBeenCalledWith('turn/start', expect.anything(), expect.anything())
     expect(client.close).toHaveBeenCalled()
     expect(await readdir(tempRoot)).toEqual([])
   })
@@ -218,6 +247,80 @@ describe('validateCodexRuntime', () => {
         tempRoot,
       })
     ).rejects.toThrow(/catalog/i)
+  })
+
+  it.each([
+    { steerError: 'This feature requires an active turn.' },
+    { settings: { status: 'applied' } },
+    { settings: new CodexAppServerRpcError('Turn is idle', -32600, 'turn/settings/update', 1) },
+  ])('accepts reworded idle errors and inconclusive settings results (%j)', async (responses) => {
+    await writeManifest()
+    await expect(
+      validateCodexRuntime(installation, definition(), new AbortController().signal, {
+        target: TARGET,
+        execFile: execFixture(),
+        connect: async () => fakeClient(responses),
+        tempRoot,
+      })
+    ).resolves.toBeUndefined()
+  })
+
+  it.each([
+    { steerError: 'Missing method', steerCode: -32601 },
+    { steerError: 'Invalid request: missing field `expectedTurnId`' },
+    { steerError: 'Invalid request: unknown variant `turn/steer`' },
+    { steerError: 'Invalid request: invalid type: integer' },
+    { steerError: 'turn/steer requires experimentalApi capability' },
+    { settings: new CodexAppServerRpcError('turn settings updates require the step_model_switching feature', -32600, 'turn/settings/update', 1) },
+    { settings: { applied: true } },
+    { steerError: 'Invalid request: unknown field' },
+  ])('accepts a runtime without optional controls (%j)', async (responses) => {
+    await writeManifest()
+    const client = fakeClient(responses)
+    await expect(
+      validateCodexRuntime(installation, definition(), new AbortController().signal, {
+        target: TARGET,
+        execFile: execFixture(),
+        connect: async () => client,
+        tempRoot,
+      })
+    ).resolves.toBeUndefined()
+    expect(client.close).toHaveBeenCalled()
+    expect(await readdir(tempRoot)).toEqual([])
+  })
+
+  it.each([true, false])('retains dynamic tool validation without the optional config (supported: %s)', async (supported) => {
+    await writeManifest()
+    const client = fakeClient()
+    client.startThread.mockRejectedValueOnce(
+      new CodexAppServerRpcError('unknown field `step_model_switching`', -32600, 'thread/start', 1)
+    )
+    if (!supported) {
+      client.startThread.mockRejectedValueOnce(
+        new CodexAppServerRpcError('unknown field `dynamicTools`', -32600, 'thread/start', 2)
+      )
+    }
+    const validation = validateCodexRuntime(installation, definition(), new AbortController().signal, {
+      target: TARGET,
+      execFile: execFixture(),
+      connect: async () => client,
+      tempRoot,
+    })
+    if (supported) {
+      await expect(validation).resolves.toBeUndefined()
+      expect(client.steerTurn).toHaveBeenCalledOnce()
+    } else {
+      await expect(validation).rejects.toThrow(/dynamicTools/)
+      expect(client.steerTurn).not.toHaveBeenCalled()
+    }
+    expect(client.startThread.mock.calls[1][0]).toMatchObject({
+      ephemeral: true,
+      sandbox: 'read-only',
+      environments: [],
+      dynamicTools: [{ type: 'namespace', tools: [{ deferLoading: true }] }],
+    })
+    expect(client.updateTurnSettings).not.toHaveBeenCalled()
+    expect(client.close).toHaveBeenCalled()
   })
 
   it.each([

@@ -280,11 +280,14 @@ it('executes standalone Codex without Git initialization or native web search', 
   })
   expect(startThread).toHaveBeenCalledOnce()
   const config = startThread.mock.calls[0][0] as any
-  await assertScope(config.developerInstructions)
+  const turn = startTurn.mock.calls[0][0] as {additionalContext: { maestrly_mode: {value:string} }}
+  await assertScope(config.developerInstructions + '\n' + turn.additionalContext.maestrly_mode.value)
   assertHistory(startTurn.mock.calls)
   expect(config.cwd).toBe(cwd)
   expect(config.config.web_search).toBe('disabled')
-  expect(config.dynamicTools.map((spec: { name: string }) => spec.name)).toContain('web_search')
+  expect(config.dynamicTools).toContainEqual(expect.objectContaining({
+    name: 'maestrly_host',tools: expect.arrayContaining([expect.objectContaining({name:'web_search'})])
+  }))
   expect(config.baseInstructions).toBeUndefined()
 })
 it('builds standalone Cursor context without project material', async () => {
@@ -350,12 +353,12 @@ it('gives a Cursor Maestro orchestrator the swarm contract once with Agent subag
 })
 it('tells an Antigravity session which shell runs its commands', async () => {
   h.git.mockResolvedValue(null)
-  const { instructions } = await buildAntigravityInstructions({
+  const { turnReminder } = await buildAntigravityInstructions({
     projectId: null,
     cwd,
     conversationId: 'fork',
     mode: 'agent',
     modelId: 'antigravity-model',
   })
-  expect(instructions).toContain(commandShellEnvironment())
+  expect(turnReminder).toContain(commandShellEnvironment())
 })

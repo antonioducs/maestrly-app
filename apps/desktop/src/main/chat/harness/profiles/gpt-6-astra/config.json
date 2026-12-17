@@ -25,12 +25,10 @@
           "persistedReasoning": true,
           "encryptedReasoning": true,
           "reasoningContext": true,
-          "compaction": true,
           "parallelTools": true,
           "steering": true,
           "asyncTools": true,
-          "configurationUpdates": true,
-          "experimentalContext": true
+          "configurationUpdates": true
         },
         "runtime": { "promptCacheTtl": "30m" }
       }
@@ -54,17 +52,13 @@
           "persistedReasoning": true,
           "encryptedReasoning": true,
           "reasoningContext": true,
-          "compaction": true,
           "parallelTools": true,
           "steering": true,
           "asyncTools": true,
-          "configurationUpdates": true,
-          "experimentalContext": true
+          "configurationUpdates": true
         },
         "runtime": {
           "personality": null,
-          "nativeCompactionFirst": true,
-          "experimentalContext": true,
           "codexPromptVersion": "astra-codex-host-v1"
         }
       }

@@ -16,10 +16,12 @@ import { mkdir, rm, chmod } from 'node:fs/promises'
 import path from 'node:path'
 import { app } from 'electron'
 import type {
+  ChatPermMode,
   ChatSubscriptionAuthStatus,
   ChatSubscriptionLoginResult,
   ChatSubscriptionUsageWindow,
 } from '../../../shared/chat'
+import { compareStableVersions } from '../../runtime-assets/npm-registry'
 import { AcpClient, AcpRpcError } from '../acp/client'
 import {
   ACP_AUTH_REQUIRED_CODE,
@@ -63,6 +65,7 @@ import {
   isStrictlyInside,
   readAntigravityProjectId,
 } from './paths'
+import { type AntigravityManualLogin, runAntigravityManualLogin } from './manual-login'
 import { captureAntigravityBrowser } from './remote-login'
 import { decideAntigravityPermission } from './permissions'
 import { type AntigravityRuntimeCommand, resolveAntigravityRuntime } from './runtime'
@@ -139,6 +142,11 @@ export interface AntigravityLiveSession {
   toolSignature: string
   instructionHash: string
   modelValue: string | null
+  /** Prompt deduplication for this live session only. Never a source of execution authority. */
+  turnSections?: import('./session').AntigravityInstructions['turnSections'] & {
+    guidance: string
+    permMode: ChatPermMode
+  }
 }
 
 export interface AntigravityManagerOptions {
@@ -330,8 +338,13 @@ export class AntigravitySubscriptionManager {
     this.emitAuthChanged()
   }
 
-  /** Blocks until the Google sign-in opened by the ACP server finishes, fails, or is cancelled. */
-  async login(signal?: AbortSignal, onBrowserUrl?: (url: string) => void): Promise<ChatSubscriptionLoginResult> {
+  /** Desktop can use the code prompt even on 1.5.29. Fleet keeps its automatic relay on that release. */
+  async login(
+    signal?: AbortSignal,
+    onBrowserUrl?: (url: string) => void,
+    onManual?: AntigravityManualLogin,
+    preferManual = false
+  ): Promise<ChatSubscriptionLoginResult> {
     if (this.disposed) return { ok: false, error: 'Google AI is shutting down.', status: this.getStatus() }
     if (this.loginController) {
       return { ok: false, error: 'A Google sign-in is already in progress.', status: this.getStatus() }
@@ -343,8 +356,6 @@ export class AntigravitySubscriptionManager {
     this.loginController = controller
     this.emitAuthChanged()
     let runtime: AntigravityRuntimeCommand | null = null
-    let client: AcpClient | null = null
-    let browser: Awaited<ReturnType<typeof captureAntigravityBrowser>> | null = null
     try {
       runtime = await this.resolveRuntime({ agent: ANTIGRAVITY_CHAT_AGENT })
       await ensurePrivateDirectory(this.root)
@@ -352,18 +363,21 @@ export class AntigravitySubscriptionManager {
       await ensureAntigravityAgentProfiles(this.root)
       controller.signal.throwIfAborted()
       const options = this.startOptions(runtime)
-      if (onBrowserUrl) browser = await captureAntigravityBrowser(onBrowserUrl, options.env)
-      client = (await AcpClient.start({ ...options, env: { ...options.env, ...browser?.env } }, controller.signal))
-        .client
-      const authenticated = await client.request<{ _meta?: unknown } | null>(
-        'authenticate',
-        { methodId: 'oauth-personal' },
-        { signal: controller.signal }
-      )
+      // Only try ACP on legacy releases. Even 1.5.29 can open a host-local onboarding SPA
+      // instead of a relayable OAuth link. Close that server before starting the code flow.
+      const version = compareStableVersions(runtime.version ?? '', '1.5.29')
+      const manual =
+        runtime.source === 'override' || (version !== null && (version > 0 || (version === 0 && preferManual)))
+      const authenticated = manual ? 'manual' : await this.authenticateAcp(options, controller.signal, onBrowserUrl)
+      if (authenticated === 'manual') {
+        if (!onManual) throw new Error('Google sign-in requires a code prompt.')
+        await runAntigravityManualLogin(options, controller.signal, onManual)
+      }
+      controller.signal.throwIfAborted()
       this.projectId = readAntigravityProjectId(this.root)
       if (!this.projectId) throw new Error('Google sign-in finished without an Antigravity account.')
       // Replaces the previous account's tier even when this runtime reports none.
-      this.tier = parseAntigravityTier(authenticated?._meta)
+      this.tier = authenticated === 'manual' ? null : parseAntigravityTier(authenticated?._meta)
       await writeAntigravityAccountTier(this.root, this.tier).catch(() => undefined)
       this.authenticationRequired = false
       this.epoch++
@@ -380,11 +394,35 @@ export class AntigravitySubscriptionManager {
       return { ok: false, error: message, status: this.statusAfterLogin() }
     } finally {
       signal?.removeEventListener('abort', forward)
-      await client?.close(0).catch(() => undefined)
-      await browser?.close().catch(() => undefined)
       runtime?.release()
       this.loginController = null
       this.emitAuthChanged()
+    }
+  }
+
+  private async authenticateAcp(
+    options: ReturnType<AntigravitySubscriptionManager['startOptions']>,
+    signal: AbortSignal,
+    onBrowserUrl?: (url: string) => void
+  ): Promise<{ _meta?: unknown } | null | 'manual'> {
+    const unsupported = new AbortController()
+    const browser = onBrowserUrl
+      ? await captureAntigravityBrowser(onBrowserUrl, options.env, () => unsupported.abort())
+      : null
+    let client: AcpClient | undefined
+    try {
+      client = (await AcpClient.start({ ...options, env: { ...options.env, ...browser?.env } }, signal)).client
+      return await client.request<{ _meta?: unknown } | null>(
+        'authenticate',
+        { methodId: 'oauth-personal' },
+        { signal: AbortSignal.any([signal, unsupported.signal]) }
+      )
+    } catch (error) {
+      if (unsupported.signal.aborted && !signal.aborted) return 'manual'
+      throw error
+    } finally {
+      await client?.close(0).catch(() => undefined)
+      await browser?.close().catch(() => undefined)
     }
   }
 
@@ -827,7 +865,13 @@ export class AntigravitySubscriptionManager {
   private decidePermission(request: unknown): AcpPermissionOutcome {
     const sessionId = (request as { sessionId?: unknown } | null)?.sessionId
     const policy = typeof sessionId === 'string' ? this.permissionPolicies.get(sessionId) : undefined
-    return policy ? policy(request) : decideAntigravityPermission(request)
+    if (policy) return policy(request)
+    // A kept chat with no active turn cannot grant even a one-shot MCP approval. Disposable sessions
+    // (including subagents) have their own toolsets and retain the default host-only policy.
+    for (const live of this.liveSessions.values()) {
+      if (live.sessionId === sessionId) return decideAntigravityPermission(request, () => false)
+    }
+    return decideAntigravityPermission(request)
   }
 
   /**

@@ -92,6 +92,9 @@ export const antigravityAcpHome = (root: string): string => path.join(antigravit
 export const antigravityAgentsDir = (root: string): string => path.join(antigravityAcpHome(root), 'agents')
 export const antigravityTokenPath = (root: string): string =>
   path.join(antigravityAcpHome(root), 'antigravity-oauth-token')
+/** Where Antigravity CLI 1.5.32+ writes the token of a new sign-in; earlier releases wrote `antigravityTokenPath`. */
+export const antigravityUnifiedTokenPath = (root: string): string =>
+  path.join(antigravityAcpHome(root), 'antigravity-oauth-token-unified')
 
 /** Writes Maestrly's managed agent profiles (`maestrly-chat`, `maestrly-image`, `maestrly-search`) into the account home. */
 export async function ensureAntigravityAgentProfiles(root: string): Promise<void> {
@@ -106,21 +109,25 @@ export async function ensureAntigravityAgentProfiles(root: string): Promise<void
 
 /**
  * Reads only the non-secret account identifier (`id_token_email`, or `project_id` fallback) of the CLI token file.
+ * The unified file of 1.5.32+ wins: a token left by an older runtime may predate the latest sign-in.
  * The OAuth access/refresh token is never returned, logged, or copied.
  */
 export function readAntigravityProjectId(root: string): string | null {
-  try {
-    const parsed = JSON.parse(readFileSync(antigravityTokenPath(root), 'utf8')) as {
-      id_token_email?: unknown
-      project_id?: unknown
-    } | null
-    const email = parsed?.id_token_email
-    if (typeof email === 'string' && email.trim()) return email.trim()
-    const projectId = parsed?.project_id
-    return typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null
-  } catch {
-    return null
+  for (const file of [antigravityUnifiedTokenPath(root), antigravityTokenPath(root)]) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+        id_token_email?: unknown
+        project_id?: unknown
+      } | null
+      const email = parsed?.id_token_email
+      if (typeof email === 'string' && email.trim()) return email.trim()
+      const projectId = parsed?.project_id
+      if (typeof projectId === 'string' && projectId.trim()) return projectId.trim()
+    } catch {
+      /* Missing or unreadable: try the next file. */
+    }
   }
+  return null
 }
 
 export function antigravityFingerprint(accountKey: string): string {

@@ -49,7 +49,15 @@
     },
     {
       "providerKind": "codex-subscription",
-      "overrides": { "identity": { "promptIdentity": "maestrly-openai-generic-v1" } }
+      "overrides": {
+        "identity": { "promptIdentity": "maestrly-openai-generic-v1" },
+        "capabilities": {
+          "steering": true,
+          "configurationUpdates": true,
+          "asyncTools": true,
+          "parallelTools": true
+        }
+      }
     },
     {
       "providerKind": "claude-subscription",

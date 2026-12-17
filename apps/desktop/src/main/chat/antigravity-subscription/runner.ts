@@ -30,7 +30,18 @@ import { tMain } from '../../i18n'
 import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
-import { deferredLoadingToolNames } from '../tool-policy'
+import { autonomousPolicy, governAutonomousTools } from '../autonomous'
+import { generatedInterfacesEnabled } from '../generated-interfaces'
+import { remoteChatPolicy } from '../remote-policy'
+import {
+  appToolDeferrable,
+  ASSISTANT_TOOL_NAMES,
+  CONVERSATION_DISPATCH_TOOL_NAMES,
+  CONVERSATION_LINK_TOOL_NAMES,
+  deferredLoadingToolNames,
+  MAESTRO_SWARM_TOOL_NAMES,
+  ROUTINE_PROPOSE_TOOL_NAME,
+} from '../tool-policy'
 import { AcpRpcError } from '../acp/client'
 import {
   ACP_RESOURCE_NOT_FOUND_CODE,
@@ -69,8 +80,8 @@ import { renderSkillContext } from '../skills'
 import { adaptToolSetForModel } from '../tool-capabilities'
 import { buildTools, builtinToolNamesForMode } from '../tools'
 import { enableConversationDispatchTools } from '../tools/conversation-dispatch'
-import { enableConversationLinkTools } from '../tools/conversation-link'
-import { enableAssistantTools } from '../tools/assistant'
+import { conversationLinkToolsOffered, enableConversationLinkTools } from '../tools/conversation-link'
+import { assistantToolsOffered, enableAssistantTools } from '../tools/assistant'
 import { enableRoutineTools } from '../tools/routine-propose'
 import type { GeneratedImageEmission, ToolContext } from '../tools/util'
 import {
@@ -119,17 +130,44 @@ import {
   retireAntigravitySessionBinding,
 } from './session-store'
 import {
+  createAntigravityContextUsageTracker,
   createAntigravityStreamMapper,
   createAntigravityUsageReader,
   readAntigravityContextUsage,
   releasesApiFailure,
 } from './stream-map'
 import { createAntigravityTaskRuntime } from './task-runtime'
+import { decideAntigravityPermission } from './permissions'
+import {
+  ANTIGRAVITY_CALL_TOOL,
+  ANTIGRAVITY_CONTINUE_OUTPUT,
+  ANTIGRAVITY_TOOL_SCHEMAS_TOOL,
+  type HostToolSpec,
+} from './tool-catalog'
 import { createAntigravityTurnPrompt } from './turn-prompt'
 import { SubagentCoordinator } from '../subagent-coordinator'
 import { createExplicitSubagentTurnState } from '../subagent-selection-guard'
 import { detectExplicitSubagentsForTurn } from '../subagent-turn-request'
 import { runnerHookContext, wrapToolSetWithHooks } from '../plugin-hooks'
+
+/** Session schemas only. Never pass this union to hooks, execution, or a child agent. */
+function builtinCatalog(conversationId: string): ToolSet {
+  const enabled = builtinToolNamesForMode('agent')
+  enabled.add(GENERATE_IMAGE_TOOL_NAME)
+  if (!autonomousPolicy(conversationId) && !remoteChatPolicy(conversationId)) {
+    for (const name of [...CONVERSATION_DISPATCH_TOOL_NAMES, ...MAESTRO_SWARM_TOOL_NAMES]) enabled.add(name)
+  }
+  if (conversationLinkToolsOffered(conversationId, 'agent'))
+    for (const name of CONVERSATION_LINK_TOOL_NAMES) enabled.add(name)
+  if (assistantToolsOffered(conversationId, 'agent')) for (const name of ASSISTANT_TOOL_NAMES) enabled.add(name)
+  enableRoutineTools(enabled, conversationId, 'agent')
+  return buildTools({
+    enabled,
+    makeCtx: () => {
+      throw new Error('Declaration-only tool')
+    },
+  })
+}
 
 export interface AntigravityManagedTaskUpdate {
   output?: string
@@ -313,6 +351,7 @@ export async function runAntigravitySubscriptionChat(
   args: RunAntigravitySubscriptionChatArgs
 ): Promise<RunAntigravitySubscriptionChatResult> {
   const dropImages = args.dropImages === true
+  const permMode = args.permMode ?? 'ask'
   const responseStartedAt = args.responseStartedAt ?? Date.now()
   const ephemeral = Boolean(args.ephemeralSession)
   const canPersistSession = args.canPersistSession ?? (() => true)
@@ -405,6 +444,7 @@ export async function runAntigravitySubscriptionChat(
   let sessionId: string | null = null
   let sessionCreated = false
   let sessionKept = false
+  let removePermissionPolicy: (() => void) | undefined
   let unsubscribe: (() => void) | null = null
   let mcpClose: (() => Promise<void>) | null = null
   let appClose: (() => Promise<void>) | null = null
@@ -502,23 +542,33 @@ export async function runAntigravitySubscriptionChat(
       disabledIds: new Set(prefs?.mcpDisabled ?? []),
       codexSafeNames: true,
       supportsImages: true,
-      surface: 'on-demand',
+      surface: 'stable-on-demand',
       describeImage,
     })
     mcpClose = mcp.close
-    const app =
-      appToolsEnabled || hasPersonalMemoryTools(args.conversationId)
-        ? await buildAppTools({
-            only: appToolsEnabled ? undefined : PERSONAL_MEMORY_TOOLS,
-            disabledGroups: appAccess.disabledGroups,
-            conversationId: args.conversationId,
-            mode: args.mode,
-            gate,
-            exclude: new Set(['review_plan']),
-            supportsImages: true,
-            describeImage,
-          })
-        : { tools: {}, close: async () => {} }
+    const interfacesEnabled = generatedInterfacesEnabled()
+    const appDeclarations: HostToolSpec[] = []
+    const app = await buildAppTools({
+      onDeclaration: ({ name, description, inputSchema }) => {
+        appDeclarations.push({
+          name,
+          description: description ?? `Maestrly app tool: ${name}.`,
+          inputSchema: (inputSchema ?? { type: 'object', properties: {} }) as Record<string, unknown>,
+        })
+      },
+      only: appToolsEnabled
+        ? undefined
+        : hasPersonalMemoryTools(args.conversationId)
+          ? PERSONAL_MEMORY_TOOLS
+          : new Set(),
+      disabledGroups: appAccess.disabledGroups,
+      conversationId: args.conversationId,
+      mode: args.mode,
+      gate,
+      exclude: new Set(interfacesEnabled ? ['review_plan'] : ['review_plan', 'preview_interface']),
+      supportsImages: true,
+      describeImage,
+    })
     appClose = app.close
 
     const {
@@ -529,6 +579,7 @@ export async function runAntigravitySubscriptionChat(
       memoryHash,
       environment,
       turnReminder,
+      turnSections,
       skills,
       agents,
     } = await buildAntigravityInstructions({
@@ -541,99 +592,97 @@ export async function runAntigravitySubscriptionChat(
       maestrlyUltra: args.maestrlyUltra,
       harness: args.harness,
       appToolsEnabled,
+      memoryToolsEnabled: Object.hasOwn(app.tools, 'memory_read'),
+      generatedInterfaces: interfacesEnabled,
       disabledAppToolGroups: appAccess.disabledGroups,
     })
 
-    const skillTools: ToolSet = skills.length
-      ? {
-          use_skill: tool({
-            description: 'Loads the complete instructions for a Maestrly project skill before acting.',
-            inputSchema: jsonSchema<{ name: string }>({
-              type: 'object',
-              properties: { name: { type: 'string' } },
-              required: ['name'],
-              additionalProperties: false,
-            }),
-            execute: async ({ name }) => {
-              const skill = await findEffectiveSkill(args.cwd, args.conversationId, name)
-              return skill?.modelInvocable
-                ? renderSkillContext(skill)
-                : `Skill "${name}" not found. Available: ${skills.map((item) => item.name).join(', ') || '(none)'}`
-            },
-          }),
-        }
-      : {}
+    const skillTools: ToolSet = {
+      use_skill: tool({
+        description: 'Loads the complete instructions for a Maestrly project skill before acting.',
+        inputSchema: jsonSchema<{ name: string }>({
+          type: 'object',
+          properties: { name: { type: 'string' } },
+          required: ['name'],
+          additionalProperties: false,
+        }),
+        execute: async ({ name }) => {
+          const skill = await findEffectiveSkill(args.cwd, args.conversationId, name)
+          return skill?.modelInvocable && skills.some((entry) => entry.name === name)
+            ? renderSkillContext(skill)
+            : `Skill "${name}" not found. Available: ${skills.map((item) => item.name).join(', ') || '(none)'}`
+        },
+      }),
+    }
 
     let runTask: AntigravityManagedTaskRunner | null = args.runTask ?? null
-    const taskTools: ToolSet = agents.length
-      ? {
-          task: tool({
-            description:
-              'Delegate a self-contained slice of work to an isolated Maestrly subagent. ' +
-              'Give the full context; the subagent does not see this conversation.',
-            inputSchema: jsonSchema(
-              withTaskComplexity(
-                {
-                  type: 'object',
-                  properties: {
-                    agent: { type: 'string', enum: agents.map((agent) => agent.name) },
-                    prompt: { type: 'string', description: 'Self-contained subtask and all required context.' },
-                  },
-                  required: ['agent', 'prompt'],
-                  additionalProperties: false,
-                },
-                args.conversationId
-              )
-            ),
-            // The host MCP server announces the call; this reports the authoritative terminal state (with `sub`).
-            execute: async (input, options) => {
-              if (!runTask) throw new Error('The Maestrly subagent executor is not ready')
-              const toolCallId = options.toolCallId
-              let result: AntigravityManagedTaskResult
-              try {
-                result = await runTask(input, toolCallId, options.abortSignal ?? args.signal, (update) => {
-                  if (update.sub) subagentRuns.set(toolCallId, update.sub)
-                })
-              } catch (error) {
-                const sub = subagentRuns.get(toolCallId)
-                taskTerminalStates.set(toolCallId, {
-                  status: 'error',
-                  error: redactAntigravityCredentials(error instanceof Error ? error.message : String(error)),
-                  ...(sub ? { sub } : {}),
-                })
-                throw error
-              }
-              const sub = result.sub ?? subagentRuns.get(toolCallId)
-              if (sub) subagentRuns.set(toolCallId, sub)
-              const resultError = result.error ? redactAntigravityCredentials(result.error) : undefined
-              taskTerminalStates.set(
-                toolCallId,
-                resultError
-                  ? { status: 'error', error: resultError, ...(sub ? { sub } : {}) }
-                  : { status: 'completed', output: result.output, ...(sub ? { sub } : {}) }
-              )
-              if (resultError) throw new Error(resultError)
-              return result.output
+    const taskTools: ToolSet = {
+      task: tool({
+        description:
+          'Delegate a self-contained slice of work to an isolated Maestrly subagent. ' +
+          'Give the full context; the subagent does not see this conversation.',
+        inputSchema: jsonSchema(
+          withTaskComplexity(
+            {
+              type: 'object',
+              properties: {
+                agent: { type: 'string', description: 'Name from the current subagent catalog.' },
+                prompt: { type: 'string', description: 'Self-contained subtask and all required context.' },
+              },
+              required: ['agent', 'prompt'],
+              additionalProperties: false,
             },
-          }),
-        }
-      : {}
-    const supervisionTools = agents.length
-      ? buildSubagentSupervisionTools({
-          conversationId: args.conversationId,
-          parentMessageId: assistantId,
-        })
-      : {}
-    const rawTools: ToolSet = { ...core, ...mcp.tools, ...app.tools, ...skillTools, ...taskTools, ...supervisionTools }
-    // Once the declared tools outgrow their budget, MCP tools stop being declared first, then app tools, then the
-    // largest of the rest; the model runs those through call_tool. A name belongs to the set that wins the merge above.
-    const ownedLater = (name: string) => name in skillTools || name in taskTools || name in supervisionTools
-    const appToolNames = Object.keys(app.tools).filter((name) => !ownedLater(name))
-    const mcpToolNames = Object.keys(mcp.tools).filter((name) => !(name in app.tools) && !ownedLater(name))
-    // Deferred tools are never declared, only listed by name and summary; the budget above applies to the rest.
-    const deferredNames = [...deferredLoadingToolNames({ ...mcp.tools, ...app.tools })].filter(
-      (name) => !ownedLater(name)
-    )
+            args.conversationId
+          )
+        ),
+        // The host MCP server announces the call; this reports the authoritative terminal state (with `sub`).
+        execute: async (input, options) => {
+          if (!runTask) throw new Error('The Maestrly subagent executor is not ready')
+          const name = (input as { agent?: unknown } | null)?.agent
+          if (!agents.some((agent) => agent.name === name)) throw new Error('Subagent not enabled for this turn.')
+          const toolCallId = options.toolCallId
+          let result: AntigravityManagedTaskResult
+          try {
+            result = await runTask(input, toolCallId, options.abortSignal ?? args.signal, (update) => {
+              if (update.sub) subagentRuns.set(toolCallId, update.sub)
+            })
+          } catch (error) {
+            const sub = subagentRuns.get(toolCallId)
+            taskTerminalStates.set(toolCallId, {
+              status: 'error',
+              error: redactAntigravityCredentials(error instanceof Error ? error.message : String(error)),
+              ...(sub ? { sub } : {}),
+            })
+            throw error
+          }
+          const sub = result.sub ?? subagentRuns.get(toolCallId)
+          if (sub) subagentRuns.set(toolCallId, sub)
+          const resultError = result.error ? redactAntigravityCredentials(result.error) : undefined
+          taskTerminalStates.set(
+            toolCallId,
+            resultError
+              ? { status: 'error', error: resultError, ...(sub ? { sub } : {}) }
+              : { status: 'completed', output: result.output, ...(sub ? { sub } : {}) }
+          )
+          if (resultError) throw new Error(resultError)
+          return result.output
+        },
+      }),
+    }
+    const supervisionTools = buildSubagentSupervisionTools({
+      conversationId: args.conversationId,
+      parentMessageId: assistantId,
+    })
+    const rawTools: ToolSet = {
+      ...core,
+      ...mcp.tools,
+      ...app.tools,
+      ...(skills.length ? skillTools : {}),
+      ...(agents.length ? { ...taskTools, ...supervisionTools } : {}),
+    }
+    // Loopback requests run outside the admitting async context. Bind the current policy on each turn.
+    governAutonomousTools(rawTools, args.conversationId)
+    const deferredNames = deferredLoadingToolNames({ ...mcp.tools, ...app.tools })
     // Acquire the ACP connection first so negotiated promptCapabilities (audio/video/PDF) govern both
     // tool adaptation and user prompt assembly.
     const connection = await args.manager.connection(args.signal)
@@ -666,7 +715,7 @@ export async function runAntigravitySubscriptionChat(
           detectExplicitSubagentsForTurn(history, selectableAgentNames),
           selectableAgentNames
         ),
-        permMode: args.permMode ?? 'ask',
+        permMode,
         selection: args.selection,
         fastMode: false,
         reasoningEffort: args.reasoningEffort,
@@ -677,7 +726,7 @@ export async function runAntigravitySubscriptionChat(
         assistantId,
         agents,
         tools: rawTools,
-        deferredToolNames: new Set(deferredNames),
+        deferredToolNames: deferredNames,
         coordinator: new SubagentCoordinator({
           onEvent: (event) =>
             chatDiag({
@@ -698,9 +747,24 @@ export async function runAntigravitySubscriptionChat(
     // Session selection: reuse the live session, resume the persisted one, or start fresh with a seed.
     const binding = ephemeral ? undefined : getAntigravitySessionBinding(args.conversationId)
     const previousMessageId = history.at(-2)?.id ?? null
-    const turnToolset = await registerAntigravityHostToolset(tools, {
-      summarizable: [mcpToolNames, appToolNames],
-      deferred: deferredNames,
+    const catalog = {
+      ...builtinCatalog(args.conversationId),
+      ...mcp.tools,
+      ...skillTools,
+      ...taskTools,
+      ...supervisionTools,
+    }
+    const appNames = appDeclarations.map((entry) => entry.name)
+    const turnToolset = await registerAntigravityHostToolset(catalog, {
+      appDeclarations,
+      summarizable: [Object.keys(mcp.tools), appNames],
+      // Leave room for memory/history readers and the external MCP directory even outside Maestro.
+      deferred: [
+        ...MAESTRO_SWARM_TOOL_NAMES,
+        ROUTINE_PROPOSE_TOOL_NAME,
+        ...deferredLoadingToolNames(mcp.tools),
+        ...appNames.filter(appToolDeferrable),
+      ],
     })
     toolset = turnToolset
     const toolSignature = turnToolset.toolSignature
@@ -820,6 +884,21 @@ export async function runAntigravitySubscriptionChat(
     }
     // The note names tools the model must actually have.
     const historyToolsAvailable = 'history_search' in tools && 'history_read' in tools
+    const helpers = new Set([ANTIGRAVITY_CALL_TOOL, ANTIGRAVITY_TOOL_SCHEMAS_TOOL, ANTIGRAVITY_CONTINUE_OUTPUT])
+    const enabled = new Set(
+      activeToolset.specs.map(({ name }) => name).filter((name) => helpers.has(name) || Object.hasOwn(tools, name))
+    )
+    const currentGuidance = `${turnReminder}\n\nEnabled tools this turn: ${[...enabled].sort().join(', ')}`
+    // The rendered guidance includes mode and tool names. Permission can change without changing either.
+    const unchanged = session.turnSections?.guidance === currentGuidance && session.turnSections.permMode === permMode
+    const guidance = [
+      unchanged
+        ? `Maestrly mode: ${args.mode}. Use only the enabled tools listed earlier in this session.`
+        : currentGuidance,
+      ...(['interfaces', 'skills', 'agents'] as const)
+        .filter((key) => session.turnSections?.[key] !== turnSections[key])
+        .map((key) => turnSections[key]),
+    ].join('\n\n')
     const buildPrompt = (withSeed = true) => {
       const pruned = pruneSeed ? prunedSeedHistory() : null
       return buildAntigravityPromptBlocks({
@@ -839,7 +918,7 @@ export async function runAntigravitySubscriptionChat(
         supportsVideo,
         supportsPdf,
         environment,
-        turnReminder,
+        turnReminder: guidance,
         memoryRefresh,
       })
     }
@@ -983,6 +1062,9 @@ export async function runAntigravitySubscriptionChat(
         })
       },
     })
+    removePermissionPolicy = args.manager.setSessionPermissionPolicy(session.sessionId, (request) =>
+      decideAntigravityPermission(request, (name) => !toolSignal.aborted && enabled.has(name))
+    )
     activeToolset.setActiveTurn({
       tools,
       signal: toolSignal,
@@ -1017,22 +1099,27 @@ export async function runAntigravitySubscriptionChat(
     let executionError = null as AntigravityExecutionError | null
     const apiFailure = createAntigravityApiFailureHold<AcpSessionUpdate>()
     const readUsage = createAntigravityUsageReader()
+    const contextTracker = createAntigravityContextUsageTracker()
     let lastContextUsed = 0
     let lastContextWindow = 0
     unsubscribe = connection.subscribe(session.sessionId, (update) => {
       const reported = readAntigravityContextUsage(update)
       if (reported) {
         const estimated = estimateAntigravityContextTokens({
-          instructions,
+          // Include the latest catalogs even when this prompt reused them from a previous turn.
+          instructions: [instructions, currentGuidance, ...Object.values(turnSections), environment].join('\n'),
           toolCatalog: activeToolset.catalog,
           toolDeclarationBytes: activeToolset.declaredBytes,
           history,
           assistant: messages[0],
         })
         const usage = readUsage(reported.used)
+        const sample = contextTracker.observe({ reportedUsed: reported.used, estimated })
         const windowSize = contextWindowFor(reported.size)
-        if (reported.used > 0) lastContextUsed = reported.used
-        if (windowSize) lastContextWindow = windowSize
+        if (sample.quality === 'measured') lastContextUsed = sample.usedTokens
+        // Persist the runtime's uncapped ceiling on usage so manual limit changes apply dynamically on later turns.
+        if (reported.size) lastContextWindow = reported.size
+        else if (windowSize) lastContextWindow = windowSize
         chatDiag({
           kind: 'antigravity-context-usage',
           conv: args.conversationId,
@@ -1041,11 +1128,12 @@ export async function runAntigravitySubscriptionChat(
           ...(usage.calls > 1 ? { foldedCalls: usage.calls } : {}),
           ...(reported.size ? { size: reported.size } : {}),
           estimated,
+          ...(sample.calibratedEstimated != null ? { calibratedEstimated: sample.calibratedEstimated } : {}),
         })
         observeContext({
-          usedTokens: reported.used > 0 ? reported.used : estimated,
+          usedTokens: sample.usedTokens,
           modelContextWindow: windowSize,
-          quality: reported.used > 0 ? 'measured' : 'estimated',
+          quality: sample.quality,
         })
       }
       if (releasesApiFailure(update)) {
@@ -1174,6 +1262,8 @@ export async function runAntigravitySubscriptionChat(
         memoryHash,
         lastMessageId: assistantId,
       })
+      session.turnSections =
+        terminal.kind === 'finish' ? { ...turnSections, guidance: currentGuidance, permMode } : undefined
       args.manager.setLiveSession(args.conversationId, session)
       rememberBoundSessionShape(args.conversationId, session.toolset, instructions)
       sessionKept = true
@@ -1213,6 +1303,7 @@ export async function runAntigravitySubscriptionChat(
     return { planSubmitted, sessionId }
   } finally {
     toolAbort.abort()
+    removePermissionPolicy?.()
     unsubscribe?.()
     if (toolset && !sessionKept) {
       toolset.setActiveTurn(null)

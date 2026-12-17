@@ -206,9 +206,14 @@ the environment. Codex, Claude, Grok and Google AI sign in to separate sessions 
 environment. Accounts and MCP imports are refused when secure storage is
 unavailable in the environment.
 
-Sign-in URLs are restricted to HTTPS: `auth.openai.com` for Codex;
-`claude.com`, `claude.ai` and `platform.claude.com` for Claude; and `x.ai` or its
-subdomains for Grok; and `accounts.google.com` for Google AI. The desktop app's callback relay binds only to loopback, accepts the
+Sign-in pages must use HTTPS. Codex uses `auth.openai.com`, Claude uses
+`claude.com`, `claude.ai` or `platform.claude.com`, Grok uses `x.ai` or its
+subdomains, and Google AI uses Google OAuth on `accounts.google.com`.
+Google's redirect must be `https://antigravity.google/oauth-callback` or a
+loopback callback. In the manual flow the authorization code or callback URL
+goes through the gateway to the waiting CLI's standard input. Maestrly discards
+the CLI's echo and does not log or store the answer.
+The desktop app's callback relay binds only to loopback, accepts the
 attempt's exact callback path and closes on completion, cancellation or expiry.
 It never renders bot-provided content and redirects only to allowed provider
 origins; other responses use the desktop app's own completion or failure page. Codex
@@ -228,6 +233,21 @@ Terminals and agent tools can modify source, run executables, and contact the
 network. Permission modes map user intent to read-only, workspace-write, or
 full-access behavior where the provider supports it. Tool implementations also
 validate project scope and command/file arguments.
+
+Codex subscription threads start read-only. Every turn sets its own sandbox,
+approval policy and execution environment. Ask and Plan select no execution
+environment and refuse native command, file and permission escalation requests.
+This also blocks input to a native terminal opened in an earlier turn. Maestrly
+checks dynamic and local MCP tools against the active turn before execution.
+Ask retains its authorized conversation handoffs and Plan can submit a plan.
+Agent with Ask or Auto permissions keeps native patch editing and routes shell
+commands through the Maestrly permission broker.
+
+The Ask **permission** routes web searches through the host broker in every
+behavior mode. With Auto or Full permission, Ask **mode** can use Codex native
+search under the same conditions as Agent. Disabling search in settings removes
+both routes. Remote chats, tool hooks and unattended policies that disallow web
+access keep native search disabled.
 
 An "Always allow" answer to a command saves a prefix rule such as `npm test *`.
 Before a command is checked against saved rules it is split into the commands it
@@ -1201,16 +1221,27 @@ stays in the main process: the voice sends the text of an answer to be read, and
 Realtime exchanges the person's speech and the model's with OpenAI and hands
 requests to the assistant conversation as the person's own words.
 
-The Google Antigravity ACP server's native tools are all disabled, including its
-file viewer, which would otherwise read its working directory and the account
-home without asking. Its permission requests are approved once only for calls
-to Maestrly's own tool endpoint and rejected otherwise. The one exception is an
-image session started by `generate_image`: it has no tool endpoint, enables only
-the server's built-in image tool, and approves that tool's first call once, so a
-second call or any other native tool is still rejected. The image bytes are
-stored like other generated images, and the session's files are then deleted.
-The server's working directory is an app-owned folder, never the project, so it
-does not load hooks or settings from repository files.
+Google Antigravity chat runs with the managed `maestrly-chat` agent profile
+(`tools: []`) in an app-owned working directory. This disables native tools,
+including the file viewer, and keeps project hooks and settings out of the
+server. Maestrly never enables native tools when switching modes or permissions.
+It rejects native command, file and other permission requests even in Agent
+with full permissions. Separate image and search sessions enable just
+`generate_image` or `search_web` respectively and grant one use of that tool.
+
+The ACP session keeps a stable MCP catalog. A one-time ACP approval lets the
+server contact the host tool endpoint. The endpoint resolves the target of
+`call_tool` and checks the same turn-specific executor set as a direct call
+before running hooks or tools. The host binds requests to the turn that
+received them, checks again after asynchronous validation and discards result
+pages at the turn boundary. Each turn gets its own permission checks and
+delegation limits. A previous grant cannot enable a disabled tool.
+
+Ask and Plan keep their restricted readers, safe recording and navigation
+tools. Neither can write project files, run commands or delegate implementation.
+The existing exceptions for authorized Ask handoffs and Plan submission still
+apply. External MCP calls in these modes require a live, read-only declaration
+even when the same session previously called the tool in Agent.
 
 ## Runtime and package provenance
 
@@ -1225,7 +1256,9 @@ Google's official auto-updater (`antigravity-cli-auto-updater-974169037036.us-ce
 requiring a stable version, canonical `storage.googleapis.com/antigravity-public/antigravity-cli/`
 artifact URLs, and Google's published SHA-512 digest. Downloads verify that SHA-512
 digest before extracting the binary, running layout checks, and completing a
-credential-free `antigravity acp --process-per-session` handshake. Accepted metadata
+credential-free `antigravity acp --process-per-session` handshake. Releases newer
+than 1.5.29 must also provide the manual Google sign-in link and code prompt
+in an isolated home. Accepted metadata
 and current/previous pointers support offline verification and rollback, matching
 the SHA-512 verification used by Codex and Claude.
 

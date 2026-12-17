@@ -1,4 +1,5 @@
-import type { ChatStreamEvent } from '../../../shared/chat'
+import type { ChatMessage, ChatModelRef, ChatStreamEvent } from '../../../shared/chat'
+import { sameContextModel } from '../../../shared/context-observation'
 import { type AcpSessionUpdate, isAcpMessageChunk, isAcpToolCallUpdate } from '../acp/protocol'
 import { isMaestrlyHostMcpTool } from './permissions'
 
@@ -32,6 +33,102 @@ export function createAntigravityUsageReader(): (used: number) => { perCall: num
     last = perCall
     return { perCall, calls }
   }
+}
+
+export interface AntigravityObservedContextSample {
+  usedTokens: number
+  quality: 'measured' | 'estimated'
+  /** Set once the runtime has reported positive occupancy, anchoring fallback estimates to that measurement. */
+  calibratedEstimated?: number
+}
+
+/**
+ * Tracks Antigravity context occupancy across `usage_update` notifications in one turn:
+ * - Before any positive runtime report, falls back to Maestrly's estimate (`quality: 'estimated'`).
+ * - Once the runtime reports positive occupancy, uses that measurement (`quality: 'measured'`) and anchors
+ *   subsequent missing/zero reports to `lastReported + max(0, estimated - lastEstimatedAtReport)`.
+ */
+export function createAntigravityContextUsageTracker() {
+  let lastReportedUsed = 0
+  let lastEstimatedAtReport = 0
+  return {
+    observe(input: { reportedUsed: number; estimated: number }): AntigravityObservedContextSample {
+      const reported =
+        typeof input.reportedUsed === 'number' && Number.isFinite(input.reportedUsed) && input.reportedUsed > 0
+          ? Math.floor(input.reportedUsed)
+          : 0
+      const estimated =
+        typeof input.estimated === 'number' && Number.isFinite(input.estimated) && input.estimated > 0
+          ? Math.floor(input.estimated)
+          : 0
+      if (reported > 0) {
+        lastReportedUsed = reported
+        lastEstimatedAtReport = estimated
+        return { usedTokens: reported, quality: 'measured', calibratedEstimated: reported }
+      }
+      if (lastReportedUsed > 0) {
+        const calibrated = lastReportedUsed + Math.max(0, estimated - lastEstimatedAtReport)
+        return { usedTokens: calibrated, quality: 'estimated', calibratedEstimated: calibrated }
+      }
+      return { usedTokens: estimated, quality: 'estimated' }
+    },
+  }
+}
+
+export interface AntigravityReportedOccupancy {
+  usedTokens: number
+  modelContextWindow?: number
+}
+
+/**
+ * Resolves the runtime-measured context occupancy for a reusable Antigravity session.
+ * Prefers `usage.contextInput` (recorded by CLI 1.5.20+ on completed turns) and falls back to a measured
+ * `contextSnapshot` on the latest message (e.g. an aborted turn that acknowledged cancel after `usage_update`).
+ * Returns null when the session is not reusable, the model changed, or no runtime measurement was recorded.
+ */
+export function resolveAntigravityReportedOccupancy(args: {
+  runtimeReusable: boolean
+  latestMessage: Pick<ChatMessage, 'model' | 'usage' | 'contextSnapshot'> | undefined
+  selection: ChatModelRef | null | undefined
+}): AntigravityReportedOccupancy | null {
+  if (!args.runtimeReusable || !args.latestMessage || !args.selection) return null
+  const { latestMessage, selection } = args
+  const usage = latestMessage.usage
+  if (
+    usage &&
+    !usage.billingOnly &&
+    typeof usage.contextInput === 'number' &&
+    Number.isFinite(usage.contextInput) &&
+    usage.contextInput > 0 &&
+    sameContextModel(latestMessage.model, selection)
+  ) {
+    return {
+      usedTokens: Math.floor(usage.contextInput),
+      ...(typeof usage.modelContextWindow === 'number' &&
+      Number.isFinite(usage.modelContextWindow) &&
+      usage.modelContextWindow > 0
+        ? { modelContextWindow: Math.floor(usage.modelContextWindow) }
+        : {}),
+    }
+  }
+  const snapshot = latestMessage.contextSnapshot
+  if (
+    snapshot?.quality === 'measured' &&
+    typeof snapshot.usedTokens === 'number' &&
+    Number.isFinite(snapshot.usedTokens) &&
+    snapshot.usedTokens > 0 &&
+    sameContextModel(snapshot.model, selection)
+  ) {
+    return {
+      usedTokens: Math.floor(snapshot.usedTokens),
+      ...(typeof snapshot.modelContextWindow === 'number' &&
+      Number.isFinite(snapshot.modelContextWindow) &&
+      snapshot.modelContextWindow > 0
+        ? { modelContextWindow: Math.floor(snapshot.modelContextWindow) }
+        : {}),
+    }
+  }
+  return null
 }
 
 /**

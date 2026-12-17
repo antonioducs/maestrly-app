@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -6,9 +6,12 @@ import {
   ANTIGRAVITY_CHAT_AGENT,
   ANTIGRAVITY_IMAGE_AGENT,
   antigravityAccountRoot,
+  antigravityAgentsDir,
+  ensureAntigravityAgentProfiles,
   antigravityFingerprint,
   antigravityLaunchArgs,
   antigravityTokenPath,
+  antigravityUnifiedTokenPath,
   buildAntigravityProcessEnv,
   isStrictlyInside,
   readAntigravityProjectId,
@@ -27,6 +30,12 @@ describe('Antigravity account paths', () => {
     expect(antigravityAccountRoot('acc_1', temporary)).toBe(path.join(temporary, 'antigravity', 'accounts', 'acc_1'))
     expect(() => antigravityAccountRoot('../x', temporary)).toThrow(/invalid/i)
     expect(() => antigravityAccountRoot('a/b', temporary)).toThrow(/invalid/i)
+  })
+
+  it('disables every built-in tool in the shared chat agent profile', async () => {
+    await ensureAntigravityAgentProfiles(temporary)
+    const profile = path.join(antigravityAgentsDir(temporary), `${ANTIGRAVITY_CHAT_AGENT}.md`)
+    expect(readFileSync(profile, 'utf8')).toMatch(/^tools: \[\]$/m)
   })
 
   it('builds a closed process environment isolated in the account home', () => {
@@ -67,6 +76,26 @@ describe('Antigravity account paths', () => {
     expect(readAntigravityProjectId(root)).toBeNull()
     writeFileSync(antigravityTokenPath(root), JSON.stringify({ refresh_token: 's', project_id: '' }))
     expect(readAntigravityProjectId(root)).toBeNull()
+  })
+
+  it('prefers the unified token file of Antigravity 1.5.32+ over the legacy one', () => {
+    const root = antigravityAccountRoot(null, temporary)
+    mkdirSync(path.dirname(antigravityUnifiedTokenPath(root)), { recursive: true })
+    // 1.5.32 writes only the unified file for a new sign-in, with the token nested under `token`.
+    writeFileSync(
+      antigravityUnifiedTokenPath(root),
+      JSON.stringify({ token: { refresh_token: 's' }, unified: true, id_token_email: 'new@example.test' })
+    )
+    expect(readAntigravityProjectId(root)).toBe('new@example.test')
+    writeFileSync(
+      antigravityTokenPath(root),
+      JSON.stringify({ refresh_token: 's', id_token_email: 'old@example.test' })
+    )
+    expect(readAntigravityProjectId(root)).toBe('new@example.test')
+    writeFileSync(antigravityUnifiedTokenPath(root), '{not json')
+    expect(readAntigravityProjectId(root)).toBe('old@example.test')
+    writeFileSync(antigravityUnifiedTokenPath(root), JSON.stringify({ token: { refresh_token: 's' }, unified: true }))
+    expect(readAntigravityProjectId(root)).toBe('old@example.test')
   })
 
   it('derives a stable fingerprint that does not reveal the account identity', () => {

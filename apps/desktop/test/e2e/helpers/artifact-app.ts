@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { _electron as electron, type ElectronApplication, expect, type Page } from '@playwright/test'
 import { FakeGateway } from './fake-bot-server'
 import { removeTempDirEventually } from './temp-cleanup'
+import { isToolLoadResult, toolLoadCall } from './tool-loading'
 
 const desktop = fileURLToPath(new URL('../../..', import.meta.url))
 
@@ -113,7 +114,7 @@ export async function launchArtifactApp(options: {
       toolResults: Object.fromEntries(
         input.messages
           .slice(lastUserIndex + 1)
-          .filter((message) => message.role === 'tool' && message.tool_call_id)
+          .filter((message) => message.role === 'tool' && message.tool_call_id && !isToolLoadResult(text(message.content)))
           .map((message) => [message.tool_call_id!, text(message.content)])
       ),
     }
@@ -121,14 +122,17 @@ export async function launchArtifactApp(options: {
     res.setHeader('content-type', 'text/event-stream')
     const reply = options.respond(request)
     if ('call' in reply) {
+      // Scripts are pure, so after the load they return the same call again.
+      const load = toolLoadCall(input.tools, reply.call.name)
+      const call = load ? { id: `load-${reply.call.id}`, ...load } : reply.call
       chunk(res, {
         role: 'assistant',
         tool_calls: [
           {
             index: 0,
-            id: reply.call.id,
+            id: call.id,
             type: 'function',
-            function: { name: reply.call.name, arguments: JSON.stringify(reply.call.args) },
+            function: { name: call.name, arguments: JSON.stringify(call.args) },
           },
         ],
       })

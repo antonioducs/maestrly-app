@@ -1341,6 +1341,19 @@ export default {
     antigravitySubscriptionLogoutFailed: 'Could not sign out of Google AI.',
     antigravitySubscriptionProviderPending:
       'Signed in, but the Google AI provider is not available in the chat catalog yet.',
+    antigravitySubscriptionManualTitle: 'Finish Google sign-in',
+    antigravitySubscriptionManualHint:
+      'Complete sign-in in your browser, then paste the authorization code or full callback URL below. If the browser did not open, copy or open the link.',
+    antigravitySubscriptionManualCopy: 'Copy link',
+    antigravitySubscriptionManualOpen: 'Open link',
+    antigravitySubscriptionCodeLabel: 'Authorization code or callback URL',
+    antigravitySubscriptionCodePlaceholder: 'Paste the code or full callback URL here',
+    antigravitySubscriptionCodeSubmit: 'Continue',
+    antigravitySubscriptionCodeSent: 'Code sent. Finishing sign-in…',
+    antigravitySubscriptionCodeInvalid:
+      "That doesn't look like a Google authorization code or callback URL. Copy it again from the browser.",
+    antigravitySubscriptionCodeExpired: 'This sign-in is no longer waiting for a code. Start it again.',
+    antigravitySubscriptionCodeFailed: 'Could not send the code to Google AI.',
     tabsLabel: 'Maestrly Chat settings',
     tabAccounts: 'Accounts',
     tabModelsAgents: 'Models & agents',

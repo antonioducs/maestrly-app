@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "maestrly-fable-5-2",
+  "profileVersion": 1,
+  "match": { "aliases": ["anthropic/claude-fable-5.2"] },
+  "bindings": [
+    {
+      "providerKind": "*",
+      "overrides": {
+        "identity": { "behaviorProfileId": "maestrly-fable-5.2-v1" },
+        "prompts": { "styleAndWork": "prompt.md" }
+      }
+    }
+  ]
+}

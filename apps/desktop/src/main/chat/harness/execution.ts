@@ -1,5 +1,6 @@
 import type { ChatProviderKind } from '../../../shared/chat'
 import type { HarnessCapabilityClaims, HarnessSnapshotV1 } from '../../../shared/harness'
+import { chatDiag } from '../diag-log'
 import {
   officialOpenAIEndpoint,
   resolveTransportHarness,
@@ -8,10 +9,12 @@ import {
 } from './adapters/responses'
 import { adapterCapabilitiesFor } from './adapters/generic'
 import { harnessRegistry } from './catalog'
-import { resolveHarness } from './resolver'
+import { DEFAULT_HARNESS_PROFILE_ID, resolveHarness } from './resolver'
 import type { HarnessResolution, ResolvedHarness } from './types'
 
 export interface ResolveChatHarnessOptions {
+  /** Catalog, preflight and resume probes are not new executions. */
+  metadataOnly?: boolean
   /** Canonical identity confirmed by the transport catalog/runtime. */
   resolvedModelId?: string | null
   /** Flags captured at admission. */
@@ -67,6 +70,14 @@ export function resolveChatHarnessExecution(
     harnessRegistry()
   )
   if (!resolution.ok) return { ok: false, reason: resolution.reason }
+  if (!options.metadataOnly && resolution.harness.profileId === DEFAULT_HARNESS_PROFILE_ID) {
+    chatDiag({
+      kind: 'harness-profile-fallback',
+      transport: kind,
+      model: options.resolvedModelId?.trim() || modelId.trim(),
+      reason: resolution.harness.reason,
+    })
+  }
   const transport = resolveTransportHarness(kind, modelId, baseURL, resolution.harness)
   return {
     ok: true,

@@ -132,10 +132,14 @@ lines.on('line', (line) => {
       success(message.id, {})
       break
     case 'turn/steer':
-      success(message.id, { accepted: true, turnId: message.params.expectedTurnId })
+      success(message.id, { turnId: message.params.expectedTurnId })
       break
     case 'turn/settings/update':
-      success(message.id, { applied: true, effort: message.params.effort })
+      if (message.params.turnId !== 'turn-1' || 'expectedTurnId' in message.params || message.params.effort !== 'ultra') {
+        failure(message.id, -32600, 'Invalid request')
+      } else {
+        success(message.id, { status: 'applied' })
+      }
       break
     default:
       failure(message.id, -32601, 'Method not found')
@@ -265,10 +269,10 @@ describe('CodexAppServerClient', () => {
         input: [codexTextInput('also check tests')],
         clientUserMessageId: 'client-message-1',
       })
-    ).resolves.toEqual({ accepted: true, turnId: 'turn-1' })
+    ).resolves.toEqual({ turnId: 'turn-1' })
     await expect(
-      client.updateTurnSettings({ threadId: 'thread-1', expectedTurnId: 'turn-1', effort: 'ultra' })
-    ).resolves.toEqual({ applied: true, effort: 'ultra' })
+      client.updateTurnSettings({ threadId: 'thread-1', turnId: 'turn-1', effort: 'ultra' })
+    ).resolves.toEqual({ status: 'applied' })
     await expect(client.logoutAccount()).resolves.toEqual({ omittedParams: true })
     expect(notifications).toContain('turn/started')
     expect(notifications).toContain('thread/deleted')

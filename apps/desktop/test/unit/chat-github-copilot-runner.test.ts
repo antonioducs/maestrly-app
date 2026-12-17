@@ -487,6 +487,7 @@ describe('GitHub Copilot official runner', () => {
     })
     expect(manager.sessions[0].sendCalls[0].input).toMatchObject({ agentMode })
     const names = manager.createCalls[0].tools?.map((entry) => entry.name) ?? []
+    expect(manager.createCalls[0].systemMessage?.content?.includes(commandShellEnvironment())).toBe(names.includes('bash'))
     if (mode === 'agent' || mode === 'design') {
       expect(names).toEqual(expect.arrayContaining(['bash', 'edit', 'write']))
     } else {
@@ -782,7 +783,7 @@ describe('GitHub Copilot official runner', () => {
       })
       await runGitHubCopilotChat(standalone())
       expect(manager.createCalls[0].systemMessage?.content).toContain("Today's date: 2026-10-18")
-      expect(manager.createCalls[0].systemMessage?.content).toContain(commandShellEnvironment())
+      expect(manager.createCalls[0].systemMessage?.content).not.toContain(commandShellEnvironment())
 
       vi.setSystemTime(new Date('2026-10-19T00:02:00Z'))
       persistUser(conversation.id, 'user-2', 'second question', 3)

@@ -1,3 +1,4 @@
+import { encodedJsonBytes, encodedTextBytes, type OutputPage } from './tools/output-page'
 import { memorySpaceForConversation } from '../memory/spaces'
 import { isDeepStrictEqual } from 'node:util'
 /**
@@ -468,8 +469,10 @@ export interface BuildMcpToolsArgs {
    * `typed` (default): cached tools become wrappers with their own schemas, for a runtime that defers them until
    * the model looks them up. `on-demand`: no wrappers; the model reads schemas with `mcp_search` and calls through
    * `mcp_call`, so a catalog of any size adds only the index below to every request.
+   * `stable-on-demand`: keep just server names and the read-only call alias across mode changes.
+   * Search results and actual calls still use the current mode and live read-only checks.
    */
-  surface?: 'typed' | 'on-demand'
+  surface?: 'typed' | 'on-demand' | 'stable-on-demand'
   /**
    * What the description of `mcp_search` tells about the tools: `names` (default) lists them, `servers` only the
    * servers. A runtime that already announces the names of the tools it defers needs no list of its own.
@@ -911,7 +914,8 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
   const tools: ToolSet = {}
   let cachedCount = 0
   const accountsFor = (server: McpServer) => accountsOf.get(server.id) ?? []
-  const wrappers = args.surface !== 'on-demand'
+  const stable = args.surface === 'stable-on-demand'
+  const wrappers = !stable && args.surface !== 'on-demand'
   // How the model names each server: its display name, or its id when two share one.
   const labelOf = (server: McpServer) =>
     servers.filter((other) => other.name === server.name).length > 1 ? server.id : server.name
@@ -953,7 +957,7 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
   }
 
   const index =
-    args.directory === 'servers'
+    stable || args.directory === 'servers'
       ? `Servers: ${directory.map(mcpServerTitle).join(', ')}.`
       : `Servers and their tools (names only):\n${renderMcpDirectory(directory)}`
   tools[MCP_SEARCH_TOOL_NAME] = tool({
@@ -980,7 +984,7 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
     }),
     execute: async (
       input: { server?: string; query?: string; names?: string[]; limit?: number; offset?: number },
-      options: { toolCallId: string; abortSignal?: AbortSignal }
+      options: { toolCallId: string; abortSignal?: AbortSignal; outputPage?: OutputPage }
     ) => {
       const query = input.query?.trim() ?? ''
       const names = (Array.isArray(input.names) ? input.names : [])
@@ -1060,17 +1064,22 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
       // Neither query nor names: only the tool names, a page at a time; a catalog is never returned whole.
       const offset = clampInteger(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
       const limit = clampInteger(input.limit, MCP_LIST_DEFAULT_LIMIT, 1, MCP_LIST_MAX_LIMIT)
-      const page = withServer.slice(offset, offset + limit)
-      return JSON.stringify({
-        ...header,
-        total: withServer.length,
-        tools: page.map((entry) =>
-          scope.length > 1 ? `${labelOf(entry.server)}:${entry.declaration.name}` : entry.declaration.name
-        ),
-        ...(offset + limit < withServer.length ? { nextOffset: offset + limit } : {}),
-        note: 'Names only. Read schemas with "query" or "names".',
-        ...unlistedNote,
-      })
+      const namesPage = withServer.slice(offset, offset + limit).map((entry) =>
+        scope.length > 1 ? `${labelOf(entry.server)}:${entry.declaration.name}` : entry.declaration.name
+      )
+      const listing = (tools: string[]) =>
+        JSON.stringify({
+          ...header,
+          total: withServer.length,
+          tools,
+          ...(offset + tools.length < withServer.length ? { nextOffset: offset + tools.length } : {}),
+          note: 'Names only. Read schemas with "query" or "names".',
+          ...unlistedNote,
+        })
+      if (!options.outputPage) return listing(namesPage)
+      const budget = options.outputPage.maxBytes - encodedTextBytes(listing([])) - 16
+      const { taken } = takeWithinChars(namesPage, encodedJsonBytes, budget)
+      return listing(taken)
     },
   })
   const withAccounts = servers.filter((server) => accountsFor(server).length > 1)
@@ -1139,7 +1148,7 @@ export async function buildMcpTools(args: BuildMcpToolsArgs): Promise<{ tools: T
   tools[MCP_CALL_TOOL_NAME] = callTool(false)
   // A subagent limited to read-only tools needs a call tool that proves it cannot mutate: the wrappers it would use
   // instead are not handed to a runtime without tool search. Plan and Ask already restrict `mcp_call` itself.
-  if (capabilityBehaviorFor(args.mode) === 'agent') tools[MCP_READ_TOOL_NAME] = callTool(true)
+  if (stable || capabilityBehaviorFor(args.mode) === 'agent') tools[MCP_READ_TOOL_NAME] = callTool(true)
   chatDiag({
     kind: 'mcp-lazy-surface-built',
     serverCount: servers.length,
@@ -1170,6 +1179,8 @@ function loadAppToolsRegistry(): Promise<typeof import('../app-tools-registry')>
  * Reuse conversation-scoped tools from the registry while preserving their stable public names.
  */
 export async function buildAppTools(args: {
+  /** For immutable native tool catalogs. Only allowed tools get executable wrappers. */
+  onDeclaration?: (entry: ListedMcpTool) => void
   conversationId: string
   mode: ChatBehavior
   gate: (toolName: string, toolCallId: string, signal?: AbortSignal) => Promise<void>
@@ -1186,7 +1197,7 @@ export async function buildAppTools(args: {
 }): Promise<{ tools: ToolSet; close: () => Promise<void> }> {
   const { buildAppToolsServer } = await loadAppToolsRegistry()
   const [clientT, serverT] = InMemoryTransport.createLinkedPair()
-  const server = buildAppToolsServer(args.conversationId)
+  const server = buildAppToolsServer(args.conversationId, Boolean(args.onDeclaration))
   const client = new Client({ name: 'maestrly-chat-app', version: '1.0.0' })
   try {
     await server.connect(serverT)
@@ -1215,7 +1226,10 @@ export async function buildAppTools(args: {
     (n) => n,
     (n) => `Maestrly app tool: ${n}.`,
     args.gate,
-    accept,
+    (entry) => {
+      if (entry.name !== 'review_plan') args.onDeclaration?.(entry)
+      return accept(entry)
+    },
     NO_TIMEOUT_MS,
     (listedTool) => {
       const policy = restricted ? appToolMetadata(listedTool.name) : undefined
@@ -1224,7 +1238,7 @@ export async function buildAppTools(args: {
     { supportsImages: args.supportsImages, describeImage: args.describeImage },
     args.conversationId
   )
-  if (Object.keys(tools).length === 0) {
+  if (!args.onDeclaration && Object.keys(tools).length === 0) {
     console.warn('[chat] buildAppTools: in-process registry returned no tools.')
   }
   return {

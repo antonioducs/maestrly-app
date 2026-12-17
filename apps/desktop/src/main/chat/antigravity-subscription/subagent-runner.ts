@@ -11,7 +11,7 @@ import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
 import type { ResolvedHarness } from '../harness/types'
 import { describeEphemeralToolImage } from '../image-interpreter'
 import { describeEphemeralToolMedia } from '../media-interpreter'
-import { MEMORY_TOOL_GUIDANCE, PERSONAL_MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
+import { hostDelegatedPrompt } from '../harness/host-contracts'
 import type { NormalizedAiUsage } from '../subagent-runner'
 import { createSubagentTextEmitter, type SubagentTextUpdateHandler } from '../subagent-text-stream'
 import { PARENT_ONLY_CONVERSATION_TOOL_NAMES } from '../tool-policy'
@@ -119,21 +119,23 @@ async function runAntigravitySubagentOnce(
     providedHostTools: args.tools,
     allowSkillLoader: args.allowSkillLoader,
   })
+  const standalone = getConversation(args.conversationId)?.scope === 'standalone'
   const tools: ToolSet = Object.fromEntries(
     Object.entries(args.tools).filter(([name]) => allowedNames.has(name) && !FORBIDDEN_CHILD_TOOLS.has(name))
   )
   const instructions = [
     (args.harness ?? resolveAntigravityHarness(effective.modelId)).prompts.subagent ?? '',
-    args.definition.prompt,
-    `You are the delegated Maestrly subagent "${args.agentName}". Work only on the supplied task.`,
-    `The user's project is ${args.cwd}; your own working directory is a private scratch folder, so always use absolute project paths with Maestrly's tools.`,
-    getConversation(args.conversationId)?.scope === 'standalone' ? PERSONAL_MEMORY_TOOL_GUIDANCE : MEMORY_TOOL_GUIDANCE,
-    args.readOnly
-      ? 'This delegated run is strictly read-only. Do not modify files, execute mutating commands, or spawn subagents.'
-      : 'You are a worker. Do not spawn subagents. Return a concise result to the parent when the task is complete.',
+    hostDelegatedPrompt({
+      agentName: args.agentName,
+      definition: args.definition,
+      readOnly: args.readOnly,
+      standalone,
+      toolNames: Object.keys(tools),
+      runtime: `The user's working directory is ${args.cwd}. You run in a private scratch folder, so always use absolute paths with Maestrly's tools.`,
+    }),
     subagentEnvironment({
       cwd: args.cwd,
-      standalone: getConversation(args.conversationId)?.scope === 'standalone',
+      standalone,
       commandShell: 'bash' in tools,
     }),
   ]

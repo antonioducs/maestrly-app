@@ -114,9 +114,13 @@ export function BotLoginCard({
                     ? t('login.deviceTitle', { host: loginHost(attempt.device.verificationUrl) })
                     : attempt?.state === 'pending' && attempt.browser
                       ? t('login.browserOpened', { host: loginHost(attempt.browser.authUrl) })
-                      : attempt?.state === 'pending'
-                        ? t(login.preparing ? 'login.preparingGoogle' : 'login.waiting')
-                        : ''}
+                      : attempt?.state === 'pending' && attempt.manual
+                        ? t(login.codeSent ? 'login.codeSent' : 'login.browserOpened', {
+                            host: loginHost(attempt.manual.url),
+                          })
+                        : attempt?.state === 'pending'
+                          ? t(login.preparing ? 'login.preparingGoogle' : 'login.waiting')
+                          : ''}
         </span>
       </div>
       {(stage === 'todo' || stage === 'skipped') && ready && (
@@ -134,8 +138,13 @@ export function BotLoginCard({
       )}
       {stage === 'active' && (
         <div className="flex flex-wrap gap-1.5">
-          {attempt?.state === 'pending' && attempt.browser && (
-            <Button size="sm" variant="outline" disabled={busy} onClick={login.openAuth}>
+          {attempt?.state === 'pending' && (attempt.browser || attempt.manual) && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={attempt.browser ? login.openAuth : login.openManual}
+            >
               {t('login.openAgain')}
             </Button>
           )}
@@ -170,32 +179,57 @@ export function BotLoginCard({
         </Button>
       )}
       {stage === 'active' && attempt?.state === 'pending' && attempt.manual && (
-        <div className="flex basis-full flex-col gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="-ml-2 self-start"
-            aria-expanded={login.paste}
-            onClick={login.togglePaste}
-          >
-            {t('login.pasteTitle')}
-          </Button>
-          {login.paste && (
-            <div className="flex flex-col gap-2 rounded-[9px] bg-black/25 p-3">
-              <p className="text-xs text-muted-foreground">{t('login.pasteHint')}</p>
+        <div className="flex min-w-0 basis-full flex-col gap-2">
+          {attempt.browser && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="-ml-2 self-start"
+              aria-expanded={login.paste}
+              onClick={login.togglePaste}
+            >
+              {t('login.pasteTitle')}
+            </Button>
+          )}
+          {(!attempt.browser || login.paste) && (
+            <form
+              className="flex flex-col gap-2 rounded-[9px] bg-black/25 p-3"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (login.canSubmitCode) login.submitCode()
+              }}
+            >
+              {!attempt.browser && (
+                <code className="block min-w-0 select-all truncate text-xs" title={attempt.manual.url}>
+                  {attempt.manual.url}
+                </code>
+              )}
+              <p className="text-xs text-muted-foreground">
+                {t(kind === 'antigravity' ? 'login.googleManualHint' : 'login.pasteHint')}
+              </p>
               <div className="flex flex-wrap items-end gap-2">
-                <Button size="sm" variant="outline" disabled={busy} onClick={login.openManual}>
-                  {t('login.openLink')}
-                </Button>
+                {attempt.browser && (
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={login.openManual}>
+                    {t('login.openLink')}
+                  </Button>
+                )}
                 <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs">
-                  {t('login.code')}
-                  <Input value={login.code} maxLength={2048} onChange={(event) => login.setCode(event.target.value)} />
+                  {t(kind === 'antigravity' ? 'login.googleManualCode' : 'login.code')}
+                  <Input
+                    value={login.code}
+                    maxLength={2048}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={login.codeDisabled}
+                    placeholder={kind === 'antigravity' ? t('login.googleManualPlaceholder') : undefined}
+                    onChange={(event) => login.setCode(event.target.value)}
+                  />
                 </label>
-                <Button size="sm" disabled={busy || !login.code.trim()} onClick={login.submitCode}>
+                <Button type="submit" size="sm" disabled={!login.canSubmitCode}>
                   {t('login.sendCode')}
                 </Button>
               </div>
-            </div>
+            </form>
           )}
         </div>
       )}

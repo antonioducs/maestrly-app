@@ -1,14 +1,16 @@
 import type {
   ChatSubscriptionAuthStatus,
+  ChatSubscriptionCodeResult,
   ChatSubscriptionLoginResult,
   ChatSubscriptionLogoutResult,
 } from '../../../shared/chat'
+import type { AntigravityManualLogin } from './manual-login'
 import { antigravityErrorMessage } from './errors'
 import { type AntigravitySubscriptionManager, getAntigravitySubscriptionManager } from './manager'
 
 type AccountId = string | null
 
-/** The browser flow is abandoned (and its process killed) if Google never redirects back. */
+/** The browser flow is abandoned (and its process killed) if the user never finishes. */
 const LOGIN_TIMEOUT_MS = 10 * 60_000
 
 interface AccountState {
@@ -16,6 +18,9 @@ interface AccountState {
   transition: Promise<void> | null
   /** Google's sign-in page for the pending transition, shown so it can be copied when no browser opened. */
   authUrl?: string
+  manualUrl?: string
+  submit?: (code: string) => boolean
+  controller?: AbortController
   unsubscribe?: () => void
 }
 
@@ -36,7 +41,7 @@ export interface AntigravityServiceAuthHooks {
 
 /**
  * Account transitions for the Google AI subscription. Sign-in returns immediately with `signing-in` and finishes in
- * the background, because the ACP `authenticate` call blocks until the user completes Google's page.
+ * the background, while the CLI waits for a pasted code or a browser callback.
  */
 export class AntigravityServiceAuth {
   private readonly accounts = new Map<AccountId, AccountState>()
@@ -53,36 +58,46 @@ export class AntigravityServiceAuth {
     return this.manager(accountId).getStatus()
   }
 
-  login(accountId: AccountId = null): ChatSubscriptionLoginResult {
+  login(accountId: AccountId = null, remote = false): ChatSubscriptionLoginResult {
     if (this.disposed) return { ok: false, error: 'unavailable' }
     if (this.busy(accountId)) return { ok: false, error: 'busy' }
     const state = this.state(accountId)
     const generation = ++state.generation
     const manager = this.manager(accountId)
     const controller = new AbortController()
+    state.controller = controller
     const timer = setTimeout(() => controller.abort(new Error('Google sign-in timed out.')), LOGIN_TIMEOUT_MS)
     timer.unref?.()
     state.authUrl = undefined
     const signingIn = this.signingIn(state)
     this.publish(accountId, signingIn)
     // The capture shim is a POSIX shell script; on Windows the server opens the default browser itself.
-    const openBrowser = this.hooks.openBrowser
+    const openBrowser = remote ? undefined : this.hooks.openBrowser
     const onBrowserUrl =
       openBrowser && (this.hooks.platform ?? process.platform) !== 'win32'
         ? (url: string) => {
-            if (generation !== state.generation) return
+            if (controller.signal.aborted || generation !== state.generation) return
             state.authUrl = url
             openBrowser(url)
             this.publish(accountId, this.signingIn(state))
           }
         : undefined
+    const onManual: AntigravityManualLogin = (url, submit) => {
+      if (controller.signal.aborted || generation !== state.generation) return
+      state.manualUrl = url
+      state.submit = submit
+      this.publish(accountId, this.signingIn(state))
+      openBrowser?.(url)
+    }
     // Assigned before the first await inside, so `finish` always sees the right promise.
     let transition!: Promise<void>
     transition = (async () => {
       try {
         await this.hooks.reset(accountId)
+        controller.signal.throwIfAborted()
         await this.hooks.ensureRuntime(controller.signal)
-        const result = await manager.login(controller.signal, onBrowserUrl)
+        controller.signal.throwIfAborted()
+        const result = await manager.login(controller.signal, onBrowserUrl, onManual, true)
         if (generation !== state.generation) return
         // Release the busy flag first so the broadcast status is the account's real state.
         this.finish(accountId, transition)
@@ -106,11 +121,20 @@ export class AntigravityServiceAuth {
     return { ok: true, status: signingIn }
   }
 
+  submitCode(accountId: AccountId, input: unknown): ChatSubscriptionCodeResult {
+    const state = this.accounts.get(accountId)
+    if (!state?.submit || state.controller?.signal.aborted) return { ok: false, error: 'not-waiting' }
+    if (typeof input !== 'string' || !state.submit(input)) return { ok: false, error: 'invalid-code' }
+    state.submit = undefined
+    return { ok: true }
+  }
+
   async logout(accountId: AccountId = null): Promise<ChatSubscriptionLogoutResult> {
     const state = this.state(accountId)
     state.generation++
     const manager = this.manager(accountId)
     // Signing out while the browser flow is open cancels it.
+    state.controller?.abort()
     manager.cancelLogin()
     await state.transition?.catch(() => undefined)
     try {
@@ -129,6 +153,8 @@ export class AntigravityServiceAuth {
   dispose(): void {
     this.disposed = true
     for (const [accountId, state] of this.accounts) {
+      state.generation++
+      state.controller?.abort()
       state.unsubscribe?.()
       if (state.transition) this.manager(accountId).cancelLogin()
     }
@@ -148,11 +174,19 @@ export class AntigravityServiceAuth {
     if (state && (state.transition === transition || state.transition === null)) {
       state.transition = null
       state.authUrl = undefined
+      state.controller = undefined
+      state.manualUrl = undefined
+      state.submit = undefined
     }
   }
 
   private signingIn(state: AccountState | undefined): ChatSubscriptionAuthStatus {
-    return { state: 'signing-in', authenticated: false, ...(state?.authUrl ? { authUrl: state.authUrl } : {}) }
+    return {
+      state: 'signing-in',
+      authenticated: false,
+      ...(state?.authUrl ? { authUrl: state.authUrl } : {}),
+      ...(state?.manualUrl ? { manualUrl: state.manualUrl } : {}),
+    }
   }
 
   private manager(accountId: AccountId): AntigravitySubscriptionManager {

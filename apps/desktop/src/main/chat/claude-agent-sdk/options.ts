@@ -9,6 +9,31 @@ export function resolveClaudeEffort(requested: string | undefined): Options['eff
   return requested as NonNullable<Options['effort']>
 }
 
+/** Tool-free calls prefer no thinking. Only opt out on models known to accept it. */
+export function buildClaudeAuxiliaryReasoning(
+  resolvedModelId: string,
+  requested?: string
+): Pick<Options, 'effort' | 'thinking'> {
+  const effort = resolveClaudeEffort(requested)
+  if (effort) return { effort }
+
+  const model = resolvedModelId
+    .trim()
+    .toLowerCase()
+    .replace(/\[\d+m\]$/, '')
+    .replace(/-fast$/, '')
+    .replace(/-\d{8}$/, '')
+  // Opus 5 and Haiku 5.5 allow disabled at their default effort, but not at xhigh or max.
+  const canDisable =
+    /^claude-(?:3-|(?:opus|sonnet|haiku)-4(?:-|$))/.test(model) ||
+    model === 'claude-opus-5' ||
+    model === 'claude-sonnet-5' ||
+    model === 'claude-haiku-5-5' ||
+    model === 'haiku'
+  // Fable 5.x, Opus 5.5 and Sonnet 5.5 reject disabled. Use the same safe default for unresolved aliases.
+  return canDisable ? { thinking: { type: 'disabled' } } : { effort: 'low' }
+}
+
 /** SDK settings required for Fast Mode to take effect per session. */
 export function buildClaudeFastModeSettings(fastMode: boolean): {
   fastMode: boolean

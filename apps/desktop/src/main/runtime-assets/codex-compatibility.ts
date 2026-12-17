@@ -7,7 +7,11 @@ import {
   CODEX_SUBSCRIPTION_UNSET_ENV,
   CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
 } from '../chat/codex-subscription/app-server-contract'
-import { CodexAppServerClient, type CodexAppServerConnectOptions } from '../chat/codex-subscription/client'
+import {
+  CodexAppServerClient,
+  probeCodexTurnControls,
+  type CodexAppServerConnectOptions,
+} from '../chat/codex-subscription/client'
 import {
   ensureNativeSubagentCatalogOverride,
   modelCatalogOverrideArgs,
@@ -24,12 +28,12 @@ import { CODEX_TARGET_LAYOUT, hostRuntimeTarget, type RuntimeAssetDefinition, ty
  * - the runtime's own bundled catalog turned into the neutralized `model_catalog_json` override exactly as the
  *   manager does, and native sub-agent tools absent from the rendered prompt;
  * - an `app-server` started with production arguments: handshake, `model/list`, and an ephemeral
- *   `thread/start` registering deferred namespaced dynamic tools.
+ *   `thread/start` registering deferred namespaced dynamic tools and probing both turn controls.
  *
- * Increase `CODEX_COMPATIBILITY_REVISION` whenever this contract changes so validations recorded by older builds
- * are repeated before the runtime is trusted again.
+ * Increase `CODEX_COMPATIBILITY_REVISION` when earlier validations no longer establish the required contracts.
+ * Revision 2 already required these contracts. Relaxing the optional controls needs no revalidation.
  */
-export const CODEX_COMPATIBILITY_REVISION = 1
+export const CODEX_COMPATIBILITY_REVISION = 2
 export const CODEX_VALIDATION_TIMEOUT_MS = 90_000
 const STEP_TIMEOUT_MS = 20_000
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
@@ -94,6 +98,7 @@ function isolatedEnvironment(codexHome: string): NodeJS.ProcessEnv {
     if (unset.has(upper) || CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) continue
     env[name] = value
   }
+  env.HOME = codexHome
   env.CODEX_HOME = codexHome
   return env
 }
@@ -214,7 +219,7 @@ export async function validateCodexRuntime(
         },
         capabilities: { experimentalApi: true },
         cwd: temporary,
-        env: { CODEX_HOME: codexHome },
+        env: { HOME: codexHome, CODEX_HOME: codexHome },
         unsetEnv: CODEX_SUBSCRIPTION_UNSET_ENV,
         unsetEnvPrefixes: CODEX_SUBSCRIPTION_UNSET_ENV_PREFIXES,
         signal: combined,
@@ -238,36 +243,26 @@ export async function validateCodexRuntime(
       }
     })
 
-    await step('Dynamic tool registration', async () => {
-      const started = await active.startThread(
+    await step('Dynamic tool registration and turn controls', async () => {
+      // A failed thread/start (including dynamic tool registration) still throws. The probe logs
+      // per-control evidence, but neither optional RPC is required to activate the runtime.
+      await probeCodexTurnControls(active, { cwd: temporary, version }, { signal: combined }, [
         {
-          cwd: temporary,
-          ephemeral: true,
-          environments: [],
-          dynamicTools: [
+          type: 'namespace',
+          name: 'maestrly_validation',
+          description: 'Maestrly compatibility probe.',
+          tools: [
             {
-              type: 'namespace',
-              name: 'maestrly_validation',
-              description: 'Maestrly compatibility probe.',
-              tools: [
-                {
-                  type: 'function',
-                  name: 'probe',
-                  description: 'Compatibility probe; never invoked.',
-                  inputSchema: { type: 'object', properties: {} },
-                  deferLoading: true,
-                },
-              ],
+              type: 'function',
+              name: 'probe',
+              description: 'Compatibility probe; never invoked.',
+              inputSchema: { type: 'object', properties: {} },
+              deferLoading: true,
             },
           ],
-        } as Parameters<CodexAppServerClient['startThread']>[0] & { environments: []; dynamicTools: unknown[] },
-        { signal: combined }
-      )
-      const threadId = isRecord(started) && isRecord(started.thread) ? started.thread.id : undefined
-      if (typeof threadId !== 'string' || !threadId) {
-        throw new CodexCompatibilityError('thread/start did not return a thread id')
-      }
-      await active.deleteThread({ threadId }, { signal: combined }).catch(() => undefined)
+        },
+      ])
+      combined.throwIfAborted()
     })
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error

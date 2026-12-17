@@ -16,22 +16,22 @@ const prompt = (appToolsEnabled: boolean, mode: ChatBehavior, hasNotesTab: boole
 
 /** Prompt baseline, including the Ask exception for handoffs and projects the person wants, and generated interfaces. */
 const LEGACY_PROMPT_HASHES = {
-  'agent:false:false': '73fa1b1f52bfa9b8caa12af779ac3032e90dd12bf1d56e33479902122a36fafe',
-  'agent:false:true': '9f66656381a9e52696e0144dfa58f07591d12f2847b4c603a33a933d67f1093e',
-  'agent:true:false': 'c8558c18207b403669feb1efa64edc917731bd61103a05a4900b30ec96208126',
-  'agent:true:true': 'f16d71082f9a0f25c335c41147fc94400cdd977b70bfa8e65f4c00e6ca0eacaf',
-  'ask:false:false': '32cdcdabdeea24bb692bb388dbed7919843ff15c90359ef6060cc9a216dd4654',
-  'ask:false:true': '708e06e505ae0ca27e2c19f7a3a0479903c2db2dd529e26a9d79b5cc9a196061',
-  'ask:true:false': '18d876077b69e4ab34f0c66cbdc05f9c13bab96fa41fc1f88bc4ffbc8a55f435',
-  'ask:true:true': '2037e7b50caa0f9dc6e11b6a7ffa328dff3b9c72a7fa2e34a88f4ed659964c40',
-  'plan:false:false': '3b7416ebe102ffd1f56230eaa14ac6741b3d567e80924ed9037ba68205afdabe',
-  'plan:false:true': 'b7e3f7998285fe9280d09d7be4be7925157655bef569b45536a24cba0de0ecc9',
-  'plan:true:false': '7d4f8733ccbe3a641f1ad330e394a1de98352ab5b50c9f9b1a3ceaf8ad372e31',
-  'plan:true:true': '5da73f443eb07c75073fd5e18e7b1d4dab28c481f03490c2eb1b48f8877314b1',
-  'maestro:false:false': '73fa1b1f52bfa9b8caa12af779ac3032e90dd12bf1d56e33479902122a36fafe',
-  'maestro:false:true': '9f66656381a9e52696e0144dfa58f07591d12f2847b4c603a33a933d67f1093e',
-  'maestro:true:false': 'c8558c18207b403669feb1efa64edc917731bd61103a05a4900b30ec96208126',
-  'maestro:true:true': 'f16d71082f9a0f25c335c41147fc94400cdd977b70bfa8e65f4c00e6ca0eacaf',
+  'agent:false:false': 'd9704207a7431c8cb1c9845c1aa998ca2fc09ae56dc770acb7a815fbc43916c8',
+  'agent:false:true': 'd9704207a7431c8cb1c9845c1aa998ca2fc09ae56dc770acb7a815fbc43916c8',
+  'agent:true:false': '12500d4678ceecee3b448192bded18941ce73769c2b69faa635f60c5e5c8d6e0',
+  'agent:true:true': 'd5b9485577f3cffa7b58789bb8f2648b65ebea0c66508a27106cf1e6c40ee31b',
+  'ask:false:false': 'd8d43712ff73c12a427b5be853363d2ea042140d2eeeb5590cb7f8eca7b3f6b4',
+  'ask:false:true': 'd8d43712ff73c12a427b5be853363d2ea042140d2eeeb5590cb7f8eca7b3f6b4',
+  'ask:true:false': '0bd88d9e9bf3ab28625847e18d2df72a3812dd7a80ce9efd0f8db2b395d9fabe',
+  'ask:true:true': '98fe9aa03848ae52122bf6c671b09dd68f28bff9daf613fe5c97925cbf3c9045',
+  'plan:false:false': '04f991ec111d20f0fced518a60ba2abefaf2c1c75e3d50a32d1fb0af930d710d',
+  'plan:false:true': '04f991ec111d20f0fced518a60ba2abefaf2c1c75e3d50a32d1fb0af930d710d',
+  'plan:true:false': '1040b8d0b46696371e4a90432e957cae8c66132b932369ef19f81a5e2e99069a',
+  'plan:true:true': '299fc2ceb09ef981d84759020a41c53dd2301875ddd64f6d8b1e1a01fe4adde9',
+  'maestro:false:false': 'd9704207a7431c8cb1c9845c1aa998ca2fc09ae56dc770acb7a815fbc43916c8',
+  'maestro:false:true': 'd9704207a7431c8cb1c9845c1aa998ca2fc09ae56dc770acb7a815fbc43916c8',
+  'maestro:true:false': '12500d4678ceecee3b448192bded18941ce73769c2b69faa635f60c5e5c8d6e0',
+  'maestro:true:true': 'd5b9485577f3cffa7b58789bb8f2648b65ebea0c66508a27106cf1e6c40ee31b',
 }
 
 describe('Fable 5.1 prompt fragments', () => {

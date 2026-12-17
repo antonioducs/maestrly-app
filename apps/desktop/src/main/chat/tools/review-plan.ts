@@ -18,10 +18,9 @@ const parameters = z.object({
 export const reviewPlanTool = defineTool<typeof parameters, { staged: boolean; target?: 'maestro' | 'user' }>({
   name: 'review_plan',
   description:
-    'Submit your implementation plan to the user for review in the "Plan" tab of this app, then STOP — this ' +
-    'turn ends immediately (do not keep writing or call other tools after it). The user reviews, edits and ' +
-    'approves/discards the plan there; approving starts a NEW turn that implements it. Use this before ' +
-    'implementing non-trivial changes to get the plan approved first.',
+    'Submit the final plan in Plan mode. In Agent, Design or Maestro mode, use only when the user asks to ' +
+    'review a plan before implementation. Submission ends this turn immediately. The user can edit, approve ' +
+    'or discard the plan in the Plan tab. Approval starts a new turn to implement it.',
   parameters,
   execute: async (args, ctx) => {
     if (isBotMode() || !ctx.submitPlan) return { staged: false }

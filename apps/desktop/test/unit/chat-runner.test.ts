@@ -181,7 +181,7 @@ describe('chat runner helpers', () => {
 
     expect(design.match(/# Maestrly Design mode — design-v2/g)).toHaveLength(1)
     expect(design).toContain('You are operating in Maestrly Design mode')
-    expect(design).toContain('ON — you receive them NATIVELY in your tool set')
+    expect(design).toContain('Deferred tools may require tool search or a wrapper call.')
     expect(design).toContain('terminal_*, browser_*, notes_*, memory_*, debug_*')
     expect(design).not.toContain("this mode's restricted catalog")
     expect(design).not.toContain('PLAN MODE')
@@ -1684,7 +1684,7 @@ describe('prompt cache in API-key turns', () => {
 
 type ModelMessageLike = { role: string; content: unknown }
 
-describe('automatic stops of a BYOK turn', () => {
+describe('BYOK tool steps and automatic stops', () => {
   const usage = {
     inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
     outputTokens: { total: 5, text: 5, reasoning: 0 },
@@ -1772,6 +1772,71 @@ describe('automatic stops of a BYOK turn', () => {
     })
     return { events, message: listChatMessages('c').find((m) => m.id === 'a1') }
   }
+
+  it('activates only requested app tools on the next step and resets them on the next turn', async () => {
+    const run = vi.fn(async () => 'ran')
+    const appTool = tool({
+      description: 'Run a command.\nFurther details.',
+      metadata: { deferLoading: true },
+      inputSchema: jsonSchema({ type: 'object', properties: { command: { type: 'string' } } }),
+      execute: run,
+    })
+    mocks.buildAppTools.mockResolvedValue({
+      tools: { terminal_run: appTool, terminal_send: appTool },
+      close: async () => {},
+    })
+    const stop: LanguageModelV4StreamPart[] = [
+      { type: 'stream-start', warnings: [] },
+      { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+    ]
+    const model = new MockLanguageModelV4({
+      doStream: [
+        toolStep('get_tool_schemas', '{"names":["terminal_run","browser_click"]}'),
+        [
+          ...toolStep('get_tool_schemas', '{"names":["terminal_run"]}').slice(0, 2),
+          ...toolStep('terminal_run', '{"command":"too early"}').slice(1),
+        ],
+        toolStep('terminal_run', '{"command":"ok"}'),
+        stop,
+        toolStep('terminal_run', '{"command":"stale"}'),
+        stop,
+      ].map((parts) => ({ stream: convertArrayToReadableStream(parts) })),
+    })
+    await runWith(model)
+    await runWith(model)
+    const initial = ['probe', 'get_tool_schemas']
+    const loaded = [...initial, 'terminal_run']
+    expect(model.doStreamCalls.map((call) => call.tools?.map((entry) => entry.name))).toEqual([
+      initial,
+      initial,
+      loaded,
+      loaded,
+      initial,
+      initial,
+    ])
+    expect(model.doStreamCalls[0].tools).toContainEqual(
+      expect.objectContaining({
+        name: 'get_tool_schemas',
+        description: expect.stringContaining('terminal_run: Run a command.'),
+      })
+    )
+    expect(JSON.stringify(model.doStreamCalls[0].tools)).not.toContain('browser_click')
+    expect(model.doStreamCalls[2].tools).toContainEqual(
+      expect.objectContaining({
+        name: 'terminal_run',
+        inputSchema: expect.objectContaining({ properties: { command: { type: 'string' } } }),
+      })
+    )
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls[0]).toContainEqual({ command: 'ok' })
+    // A direct call before loading points at the loader instead of calling the tool nonexistent.
+    const hint = 'The tool \\"terminal_run\\" is in the app tool index but not loaded yet'
+    for (const step of [2, 5]) {
+      const prompt = JSON.stringify(model.doStreamCalls[step].prompt)
+      expect(prompt).toContain(hint)
+      expect(prompt).not.toContain('No tool is named')
+    }
+  })
 
   it('stops a tool loop at the step boundary with a coded error and no continuation', async () => {
     const model = new MockLanguageModelV4({

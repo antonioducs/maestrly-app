@@ -36,10 +36,13 @@ const systemText = (messages) => messages.filter((entry) => entry.role === 'syst
 // A `name=value` field of an E2E message; values never contain spaces.
 const field = (text, name) => new RegExp('(?:^|\\s)' + name + '=(\\S+)').exec(text)?.[1] ?? null
 
+// BYOK loads optional app tools on demand. The loader's own result is not a step of any E2E flow.
+const isToolResult = (entry) => entry.role === 'tool' && !contentText(entry.content).includes('Loaded for this turn:')
+
 // The tool results of the turn that the last user message carrying `marker` started.
 function turn(messages, marker) {
   const start = messages.findLastIndex((entry) => entry.role === 'user' && contentText(entry.content).includes(marker))
-  const tools = start < 0 ? [] : messages.slice(start + 1).filter((entry) => entry.role === 'tool')
+  const tools = start < 0 ? [] : messages.slice(start + 1).filter((entry) => isToolResult(entry))
   return { tools, last: tools.length ? contentText(tools.at(-1).content) : '' }
 }
 
@@ -88,7 +91,20 @@ function toolName(tools, suffix) {
   return tool.function.name
 }
 
+// A deferred tool appears only in the loader's index until a get_tool_schemas call activates it for the turn.
+function loadCall(tools, suffix) {
+  if (tools.some((entry) => entry.type === 'function' && entry.function?.name?.endsWith(suffix))) return null
+  const loader = tools.find((entry) => entry.type === 'function' && entry.function?.name === 'get_tool_schemas')
+  const listed = (loader?.function?.description ?? '')
+    .split('\n')
+    .map((line) => /^([\w.-]+): /.exec(line)?.[1])
+    .find((name) => name?.endsWith(suffix))
+  return listed ? { name: 'get_tool_schemas', args: { names: [listed] } } : null
+}
+
 function validatedTool(req, suffix, args) {
+  const load = loadCall(req.tools ?? [], suffix)
+  if (load) return load
   const name = toolName(req.tools ?? [], suffix)
   const schema = req.tools.find((entry) => entry.function?.name === name)?.function?.parameters
   for (const required of schema?.required ?? []) {
@@ -109,7 +125,7 @@ async function reply(req) {
     return { text: summaryReply(++summaries) }
   const lastUser = messages.filter((entry) => entry.role === 'user').at(-1)
   const text = contentText(lastUser?.content)
-  const toolReturned = messages.slice(messages.lastIndexOf(lastUser) + 1).some((entry) => entry.role === 'tool')
+  const toolReturned = messages.slice(messages.lastIndexOf(lastUser) + 1).some((entry) => isToolResult(entry))
   if (text.includes('E2E-IMAGE')) {
     const images = Array.isArray(lastUser?.content) ? lastUser.content.filter((part) => part.type === 'image_url') : []
     const valid = images.some((part) => /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(part.image_url?.url ?? part.image_url ?? ''))
@@ -126,6 +142,8 @@ async function reply(req) {
   if (text.includes('E2E-ARTIFACT-CREATE')) {
     if (toolReturned) return { text: 'E2E-ARTIFACT-CREATED' }
     // Files are structured input; validate the tool declaration without treating arrays as primitive values.
+    const load = loadCall(req.tools ?? [], 'artifact_create')
+    if (load) return load
     return { name: toolName(req.tools ?? [], 'artifact_create'), args: {
       title: 'E2E bot page',
       files: [{ path: 'index.html', content: '<!doctype html><html><body><h1>E2E-BOT-ARTIFACT-CONTENT</h1></body></html>' }],
@@ -133,7 +151,7 @@ async function reply(req) {
   }
   if (text.includes('E2E-ROUTINE-CREATE')) {
     const userIndex = messages.lastIndexOf(lastUser)
-    if (messages.slice(userIndex + 1).some((entry) => entry.role === 'tool')) return { text: 'E2E-ROUTINE-CREATED' }
+    if (messages.slice(userIndex + 1).some((entry) => isToolResult(entry))) return { text: 'E2E-ROUTINE-CREATED' }
     return validatedTool(req, 'bot_routines_create', {
       title: 'E2E bot routine', prompt: 'E2E routine ping', everyMinutes: 15,
     })
@@ -160,7 +178,7 @@ async function reply(req) {
   if (text.includes('E2E-PROVISION')) {
     const context = systemText(messages)
     if (!context.includes('e2e-toolkit')) return { text: 'E2E-PROVISION-NO-SKILL' }
-    if (messages.slice(messages.lastIndexOf(lastUser) + 1).some((entry) => entry.role === 'tool' && contentText(entry.content).includes('E2E-ECHO:ping')))
+    if (messages.slice(messages.lastIndexOf(lastUser) + 1).some((entry) => isToolResult(entry) && contentText(entry.content).includes('E2E-ECHO:ping')))
       return { text: 'E2E-PROVISION-OK' }
     if (toolReturned) return { text: 'E2E-PROVISION-ECHO-FAILED' }
     if (req.tools?.some((entry) => entry.function?.name?.endsWith('__echo')))
@@ -274,7 +292,7 @@ async function reply(req) {
   }
   const start = messages.findLastIndex((entry) => entry.role === 'user' && JSON.stringify(entry.content).includes('E2E-START'))
   if (start < 0) return { text: 'E2E-IDLE' }
-  const completed = messages.slice(start + 1).filter((entry) => entry.role === 'tool').length
+  const completed = messages.slice(start + 1).filter((entry) => isToolResult(entry)).length
   const steps = ['computer_screenshot', 'computer_click', 'bot_peers_send', 'request_owner_help']
   if (completed >= steps.length) return { text: 'E2E-START-DONE' }
   const suffix = steps[completed]

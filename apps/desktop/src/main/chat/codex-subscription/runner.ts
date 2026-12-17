@@ -1,7 +1,20 @@
 import { hasPersonalMemoryTools, PERSONAL_MEMORY_TOOLS } from '../mcp'
-import { deferredLoadingToolNames } from '../tool-policy'
+import {
+  appToolDeferrable,
+  deferredLoadingToolNames,
+  CONVERSATION_DISPATCH_TOOL_NAMES,
+  CONVERSATION_LINK_TOOL_NAMES,
+  MAESTRO_SWARM_TOOL_NAMES,
+  ASSISTANT_TOOL_NAMES,
+} from '../tool-policy'
 import { isBotMode } from '../../fleet/instance/config'
-import { buildMaestrlyBasePrompt, HOST_ASK_DISPATCH_GUIDANCE, hostGenUiSection } from '../harness/host-contracts'
+import {
+  type MaestrlyBasePromptInput,
+  type HostTurnGuidanceInput,
+  buildHostSessionInstructions,
+  buildHostTurnGuidance,
+  hostGenUiSection,
+} from '../harness/host-contracts'
 import type { PermissionScope } from '../../../shared/conversation-scope'
 import { autonomousPolicy, interactiveTool, AUTONOMOUS_INSTRUCTIONS, withAutonomousPolicy } from '../autonomous'
 import { remoteChatPolicy, withRemoteChatPolicy } from '../remote-policy'
@@ -53,7 +66,6 @@ import {
   type CodexToolContentItem,
 } from '../tool-output'
 import { chatDiag } from '../diag-log'
-import { MEMORY_TOOL_GUIDANCE } from '../memory-tool-guidance'
 import {
   clipPersistedToolOutput,
   droppedImageText,
@@ -94,7 +106,7 @@ import { createSubagentSessionRecorder } from '../subagent-session'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
 import { buildSubagentSupervisionTools } from '../maestro-supervision-tools'
 import { recordModelCallUsage } from '../usage-diagnostics'
-import { renderDesignModePrompt, renderDesignUltraGuidance } from '../design-mode-prompt'
+import { renderDesignUltraGuidance } from '../design-mode-prompt'
 import {
   getProvider,
   isAntigravitySubscriptionProvider,
@@ -130,9 +142,9 @@ import { conversationShellEnv } from '../conversation-env'
 import { buildTools, isSubagentReadOnly, selectSubagentToolNames } from '../tools'
 import { enableConversationDispatchTools } from '../tools/conversation-dispatch'
 import { enableConversationLinkTools, isParentOnlyConversationToolName } from '../tools/conversation-link'
-import { enableAssistantTools } from '../tools/assistant'
+import { enableAssistantTools, assistantToolsOffered } from '../tools/assistant'
 import { enableRoutineTools } from '../tools/routine-propose'
-import { getWebSearchProvider, webSearchToolEnabled } from '../web-search/settings'
+import { webSearchToolEnabled } from '../web-search/settings'
 import { WEB_SEARCH_TOOL_NAME } from '../../../shared/web-search'
 import type { GeneratedImageEmission, GeneratedImageUsage, ToolContext } from '../tools/util'
 import { reviewPlanTool } from '../tools/review-plan'
@@ -153,6 +165,12 @@ import {
   normalizeGeneratedImageUsage,
 } from '../image-gen'
 import type { CodexAppServerClient } from './client'
+import {
+  nativeToolConfig,
+  supportsIncrementalExecTools,
+  rememberNativeTools,
+  unsubscribeIfNativeToolsChanged,
+} from './thread-config'
 import { getCodexSubscriptionManager, type CodexSubscriptionModel } from './manager'
 import { buildCodexThreadHarness, type CodexThreadHarness } from '../harness/adapters/codex'
 import { buildHarnessDeveloperInstructions } from '../harness/prompt-builder'
@@ -167,7 +185,11 @@ import {
   type DynamicToolFunctionSpec,
   type DynamicToolRegistrationSpec,
 } from './dynamic-tools'
-import { CODEX_NATIVE_INTEGRATIONS_OFF } from './app-server-contract'
+import {
+  CODEX_LIVE_SETTINGS_CONFIG,
+  CODEX_NATIVE_INTEGRATIONS_OFF,
+  CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS,
+} from './app-server-contract'
 import {
   CODEX_HOST_MCP_SERVER_NAME,
   CODEX_HOST_MCP_TOOL_NAMES,
@@ -177,9 +199,10 @@ import {
   setCodexHostMcpCallHandler,
 } from './host-mcp'
 import {
+  codexApplicationContext,
   codexModelSupportsAudio,
   codexTextInput,
-  type CodexCollaborationMode,
+  codexTurnSettings,
   type CodexNotification,
   type CodexSandboxPolicy,
   type CodexServerRequest,
@@ -709,12 +732,83 @@ function subagentCatalog(agents: readonly ChatAgent[], conversationId: string, f
   return (
     '\n\nMaestrly subagents are available through the dynamic `task` tool (agent="<name>", prompt="<the full ' +
     'task, with ALL context it needs — it does NOT see this conversation>"). Each run is isolated and returns ' +
-    'only its result. Use it to (1) offload broad searches or deep investigation that would flood your context ' +
-    'with file dumps, and (2) decompose a LARGE task into self-contained slices delegated to worker agents; ' +
-    'independent `task` calls may run in parallel. Keep yourself as the orchestrator: delegate, then integrate ' +
+    'only its result. Use it for broad searches or deep investigation. ' +
+    (forceReadOnly ? 'Delegation is read-only. ' : 'Delegate self-contained slices of large tasks to worker agents. ') +
+    'Independent `task` calls may run in parallel. Keep yourself as the orchestrator: delegate, then integrate ' +
     'and verify the results. Skip delegation for trivial work.\n' +
     catalog +
     '\n'
+  )
+}
+
+interface CodexPromptOptions {
+  conversationId?: string
+  maestro?: MaestroTurnSnapshotV1
+  generatedInterfaces?: boolean
+  memoryToolsEnabled?: boolean
+  appToolsEnabled?: boolean
+  disabledAppToolGroups?: MaestrlyBasePromptInput['disabledAppToolGroups']
+}
+
+type HostInput = HostTurnGuidanceInput & { conversationId: string }
+
+function turnSections(
+  input: HostInput,
+  skills: readonly ChatSkill[],
+  agents: readonly ChatAgent[],
+  maestro?: MaestroTurnSnapshotV1
+) {
+  return {
+    maestrly_mode: buildHostTurnGuidance(input, { separateInterfaces: true }),
+    // Keep the long interface guide cached across modes. Only preview availability varies.
+    maestrly_interfaces: hostGenUiSection(input.generatedInterfaces, false) || 'Generated interfaces are disabled.',
+    maestrly_preview:
+      input.generatedInterfaces !== false && input.appToolsEnabled
+        ? hostGenUiSection(true, true).slice(hostGenUiSection(true, false).length).trimStart()
+        : 'Interface preview is unavailable.',
+    maestrly_skills: maestrlySkillCatalog(skills, input.scope !== 'standalone') || 'No skills enabled.',
+    maestrly_agents:
+      subagentCatalog(agents, input.conversationId, capabilityBehaviorFor(input.mode) !== 'agent') ||
+      'No subagents enabled.',
+    maestrly_swarm: input.mode === 'maestro' && maestro ? renderMaestroSwarmSection(maestro) : '',
+    // Worker provenance is per turn. Other turns omit it, like the swarm section.
+    maestrly_worker:
+      input.conversationId && currentMaestroWorkerTurn(input.conversationId)
+        ? 'This turn runs on behalf of the Maestro orchestrator. Do not ask the user questions; report missing ' +
+          'decisions or blockers in your final answer.' +
+          (input.mode === 'plan'
+            ? ' The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a ' +
+              'new turn to implement it.'
+            : '')
+        : '',
+  }
+}
+
+function combinedInstructions(
+  input: HostInput,
+  skills: readonly ChatSkill[],
+  agents: readonly ChatAgent[],
+  maestro?: MaestroTurnSnapshotV1
+) {
+  return [buildHostSessionInstructions(input), ...Object.values(turnSections(input, skills, agents, maestro))]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export function codexStandaloneInstructions(
+  input: MaestrlyBasePromptInput & { conversationId: string },
+  skills: readonly ChatSkill[],
+  agents: readonly ChatAgent[]
+): string {
+  return combinedInstructions(
+    {
+      ...input,
+      scope: 'standalone',
+      nativeOperatingPrompt: Boolean(input.harness.prompts.developerPrefix),
+      memoryToolsEnabled: input.appToolsEnabled || hasPersonalMemoryTools(input.conversationId),
+    },
+    skills,
+    agents
   )
 }
 
@@ -722,49 +816,25 @@ export function maestrlyDeveloperInstructions(
   mode: ChatBehavior,
   skills: readonly ChatSkill[],
   agents: readonly ChatAgent[],
-  options: { conversationId?: string; maestro?: MaestroTurnSnapshotV1; generatedInterfaces?: boolean } = {}
+  options: CodexPromptOptions = {},
+  nativeOperatingPrompt = false
 ): string {
-  const conversationId = options.conversationId ?? ''
-  const maestroWorker = Boolean(conversationId && currentMaestroWorkerTurn(conversationId))
-  const designPrompt = renderDesignModePrompt(mode)
-  const common =
-    'You are running inside Maestrly through the official Codex runtime. Keep your native Codex operating ' +
-    'instructions and tool discipline. Maestrly renders GitHub-flavored Markdown and fenced `mermaid` diagrams. ' +
-    'Dynamic tools supplied by the host are real Maestrly app/MCP tools; use them when relevant.' +
-    (maestroWorker
-      ? ''
-      : ' Use the native request_user_input interaction when a decision from the user is genuinely required.') +
-    hostGenUiSection(options.generatedInterfaces) +
-    maestrlySkillCatalog(skills) +
-    subagentCatalog(agents, conversationId, mode === 'plan' || mode === 'ask') +
-    (mode === 'maestro' && options.maestro ? `\n\n${renderMaestroSwarmSection(options.maestro)}` : '') +
-    `\n\n${MEMORY_TOOL_GUIDANCE}` +
-    (designPrompt ? `\n\n${designPrompt}` : '')
-  if (mode === 'plan') {
-    return (
-      common +
-      (maestroWorker
-        ? ' This turn is Plan mode for a Maestro worker: investigate read-only, produce a concrete implementation ' +
-          'plan, submit the final plan to the Maestro orchestrator with the `review_plan` dynamic tool, and stop. ' +
-          'Do not modify files or execute mutating commands.'
-        : ' This turn is Plan mode: investigate read-only, produce a concrete implementation plan, submit the final ' +
-          'plan with the `review_plan` dynamic tool, and stop. Do not modify files or execute mutating commands.')
-    )
-  }
-  if (mode === 'ask') {
-    return (
-      common +
-      ' This turn is Ask mode: investigate with the supplied read-only Maestrly readers when useful and answer ' +
-      'from the real project. Do not modify files, run commands, or call mutating app, MCP, or skill tools.' +
-      (maestroWorker ? ' ' : ' You may use request_user_input only when the answer truly requires a decision from the user. ') +
-      HOST_ASK_DISPATCH_GUIDANCE
-    )
-  }
-  if (mode === 'design') {
-    return common + ' This turn is Design mode with Agent-equivalent capabilities under the selected permissions.'
-  }
-  return (
-    common + ' This turn is Agent mode: carry the task through to a verified result within the selected permissions.'
+  return combinedInstructions(
+    {
+      ...options,
+      mode,
+      scope: 'project',
+      nativeOperatingPrompt,
+      conversationId: options.conversationId ?? '',
+      cwd: '',
+      hasNotesTab: true,
+      harness: harnessFor('codex-subscription', nativeOperatingPrompt ? 'gpt-6.3-astra' : 'gpt-5.6-sol'),
+      appToolsEnabled: options.appToolsEnabled ?? true,
+      memoryToolsEnabled: options.memoryToolsEnabled ?? true,
+    },
+    skills,
+    agents,
+    options.maestro
   )
 }
 
@@ -772,67 +842,35 @@ export function maestrlyAstraHostInstructions(
   mode: ChatBehavior,
   skills: readonly ChatSkill[],
   agents: readonly ChatAgent[],
-  options: { conversationId: string; maestro?: MaestroTurnSnapshotV1; generatedInterfaces?: boolean }
+  options: CodexPromptOptions & { conversationId: string }
 ): string {
-  const maestroWorker = Boolean(currentMaestroWorkerTurn(options.conversationId))
-  const modeBoundary =
-    mode === 'plan'
-      ? maestroWorker
-        ? 'Plan mode for a Maestro worker is read-only: investigate, submit the final plan to the Maestro orchestrator with review_plan, and stop.'
-        : 'Plan mode is read-only: investigate, submit the final plan with review_plan, and stop.'
-      : mode === 'ask'
-        ? 'Ask mode is read-only unless the user explicitly changes the task.'
-        : mode === 'design'
-          ? `Design mode has Agent-equivalent capabilities under the selected permissions.\n\n${renderDesignModePrompt(mode)}`
-          : 'Agent mode: carry authorized work through a verified result within the selected permissions.'
-  return (
-    modeBoundary +
-    hostGenUiSection(options.generatedInterfaces) +
-    maestrlySkillCatalog(skills) +
-    subagentCatalog(agents, options.conversationId, mode === 'plan' || mode === 'ask') +
-    (mode === 'maestro' && options.maestro ? `\n\n${renderMaestroSwarmSection(options.maestro)}` : '') +
-    `\n\n${MEMORY_TOOL_GUIDANCE}`
-  )
+  return maestrlyDeveloperInstructions(mode, skills, agents, options, true)
 }
 
-/**
- * `collaborationMode` persists in the app-server thread. Explicitly send `default` in other modes so conversations
- * leaving Plan do not retain native planning instructions.
- */
-function collaborationModeFor(
-  args: RunCodexSubscriptionChatArgs,
-  reasoningEffort: string | undefined = args.reasoningEffort
-): CodexCollaborationMode {
-  const ultraInstructions = args.maestrlyUltra
+function ultraInstructionsFor(args: RunCodexSubscriptionChatArgs, hasAgents: boolean): string | null {
+  return args.maestrlyUltra
     ? args.mode === 'design'
       ? renderDesignUltraGuidance(args.mode)
-      : capabilityBehaviorFor(args.mode) === 'agent'
-        ? 'Maestrly Ultra mode is active for this turn. Use maximum rigor. For every non-trivial task, actively ' +
-          'look for independent slices before starting. When useful independent slices exist, DELEGATE them through ' +
-          'the Maestrly `task` tool and emit multiple independent `task` calls in the same response so they run in ' +
-          'parallel. Use `explore` for broad investigation and worker agents for self-contained implementation ' +
-          'slices. Keep yourself as the orchestrator: integrate the results, verify the implementation, and ' +
-          'critically review the outcome before finishing. Delegation is encouraged, not mandatory when there is no ' +
-          'meaningful independent slice.'
-        : args.mode === 'plan'
-          ? 'Maestrly Ultra mode is active for this Plan turn. Stay read-only, investigate deeply, and actively look ' +
-            'for independent research lines. When useful, delegate them through the Maestrly `task` tool and emit ' +
-            'multiple independent `task` calls in the same response so they run in parallel. Synthesize and ' +
-            'cross-check the results into a concrete plan, submit it through review_plan, and stop.'
-          : 'Maestrly Ultra mode is active for this Ask turn. Stay read-only, investigate deeply, and actively look ' +
-            'for broad or independent investigation lines. When useful, delegate them through the Maestrly `task` ' +
-            'tool and emit multiple independent `task` calls in the same response so they run in parallel. ' +
-            'Cross-check the findings, verify assumptions, and answer with maximum rigor.'
+      : !hasAgents
+        ? 'Maestrly Ultra mode is active. Investigate deeply and critically verify the result.'
+        : capabilityBehaviorFor(args.mode) === 'agent'
+          ? 'Maestrly Ultra mode is active for this turn. Use maximum rigor. For every non-trivial task, actively ' +
+            'look for independent slices before starting. When useful independent slices exist, DELEGATE them through ' +
+            'the Maestrly `task` tool and emit multiple independent `task` calls in the same response so they run in ' +
+            'parallel. Use `explore` for broad investigation and worker agents for self-contained implementation ' +
+            'slices. Keep yourself as the orchestrator: integrate the results, verify the implementation, and ' +
+            'critically review the outcome before finishing. Delegation is encouraged, not mandatory when there is no ' +
+            'meaningful independent slice.'
+          : args.mode === 'plan'
+            ? 'Maestrly Ultra mode is active for this Plan turn. Stay read-only, investigate deeply, and actively look ' +
+              'for independent research lines. When useful, delegate them through the Maestrly `task` tool and emit ' +
+              'multiple independent `task` calls in the same response so they run in parallel. Synthesize and ' +
+              'cross-check the results into a concrete plan.'
+            : 'Maestrly Ultra mode is active for this Ask turn. Stay read-only, investigate deeply, and actively look ' +
+              'for broad or independent investigation lines. When useful, delegate them through the Maestrly `task` ' +
+              'tool and emit multiple independent `task` calls in the same response so they run in parallel. ' +
+              'Cross-check the findings, verify assumptions, and answer with maximum rigor.'
     : null
-  return {
-    mode: args.mode === 'plan' ? 'plan' : 'default',
-    settings: {
-      model: args.selection.modelId,
-      reasoning_effort: reasoningEffort && reasoningEffort !== 'off' ? reasoningEffort : null,
-      // `null` restores the official preset after a Maestrly Ultra turn; the app-server field is sticky.
-      developer_instructions: ultraInstructions,
-    },
-  }
 }
 
 export function mergeDynamicToolSets(
@@ -903,8 +941,8 @@ export async function toolSetRuntimes(
   return out
 }
 
-export function profileDynamicTools(specs: readonly DynamicToolSpec[]): DynamicToolCatalogProfile {
-  const registrations = dynamicToolRegistrations(specs)
+export function profileDynamicTools(specs: readonly DynamicToolSpec[], root = false): DynamicToolCatalogProfile {
+  const registrations = dynamicToolRegistrations(specs, root)
   let deferred = 0
   let schemaBytes = 0
   let descriptionBytes = 0
@@ -1149,6 +1187,8 @@ interface RequestRoute {
   messageId: string
   /** Only requests from this thread become visible/persisted parts; descendants stay inside their task card. */
   rootThreadId: string
+  /** An empty ID marks the gap before a root turn starts. */
+  activeRootTurn?: string
   closed: boolean
   broker: PermissionBroker
   questionBroker: QuestionBroker
@@ -1376,7 +1416,11 @@ async function runRoutedTool(args: {
   input: unknown
 }): Promise<{ contentItems: CodexToolContentItem[]; success: boolean }> {
   const { route, threadId, toolName, callId } = args
-  const runtime = route.threadTools.get(threadId)?.get(toolName) ?? route.tools.get(toolName)
+  if (route.closed || route.signal.aborted || (route.rootThreadId === threadId && route.activeRootTurn === '')) {
+    throw new Error('No active Maestrly turn for this tool call')
+  }
+  // A restricted child map is authoritative, even if the parent has the requested tool.
+  const runtime = (route.threadTools.get(threadId) ?? route.tools).get(toolName)
   if (!runtime) throw new Error(`Dynamic tool "${toolName}" is not available in this turn`)
   const emit = routeEmitter(route, threadId)
   const visibleItemId = routeToolCallId(route, args.itemId)
@@ -1485,6 +1529,14 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
   const visibleItemId = namespaceToolCallId(itemId)
 
   if (request.method === 'item/tool/call') {
+    if (
+      threadId === route.rootThreadId &&
+      route.activeRootTurn &&
+      typeof params.turnId === 'string' &&
+      params.turnId !== route.activeRootTurn
+    ) {
+      throw new Error('Stale Codex tool call')
+    }
     return runRoutedTool({
       route,
       threadId,
@@ -1584,8 +1636,8 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
   }
 
   if (request.method === 'item/commandExecution/requestApproval') {
-    // Ask is pure conversation in Maestrly's contract. A read-only sandbox alone would still allow read commands.
-    if (route.mode === 'ask') return { decision: 'decline' }
+    // Ask and Plan have no native execution environment. A read-only sandbox alone would still allow read commands.
+    if (capabilityBehaviorFor(route.mode) !== 'agent') return { decision: 'decline' }
     const pendingRequest = beginPendingServerRequest(route, threadId, request.id, {
       preserveOnAccountFailover: threadId !== route.rootThreadId,
     })
@@ -1628,7 +1680,7 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
   }
 
   if (request.method === 'item/fileChange/requestApproval') {
-    if (route.mode === 'ask') return { decision: 'decline' }
+    if (capabilityBehaviorFor(route.mode) !== 'agent') return { decision: 'decline' }
     const pendingRequest = beginPendingServerRequest(route, threadId, request.id, {
       preserveOnAccountFailover: threadId !== route.rootThreadId,
     })
@@ -1655,7 +1707,7 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
   }
 
   if (request.method === 'item/permissions/requestApproval') {
-    if (route.mode === 'ask') return { permissions: {}, scope: 'turn' }
+    if (capabilityBehaviorFor(route.mode) !== 'agent') return { permissions: {}, scope: 'turn' }
     const pendingRequest = beginPendingServerRequest(route, threadId, request.id, {
       preserveOnAccountFailover: threadId !== route.rootThreadId,
     })
@@ -1806,27 +1858,20 @@ export function registerCodexSubagentRequestRoute(args: {
   return registerRequestRoute(args.client, '', route)
 }
 
-/**
- * Codex native search never asks for approval; where it is off, the gated host tool replaces it.
- * Both use the name web_search, so a thread never receives the two together.
- */
-function codexNativeWebSearchEnabled(
-  args: Pick<RunCodexSubscriptionChatArgs, 'conversationId' | 'mode' | 'permMode'>
-): boolean {
-  return (
-    getWebSearchProvider() !== 'off' &&
-    !remoteChatPolicy(args.conversationId) &&
-    args.mode !== 'ask' &&
-    args.permMode !== 'ask' &&
-    // Plugin tool hooks must see every search: the host web_search runs through them instead.
-    !hasToolHooks(args.conversationId, args.mode)
-  )
-}
-
 async function buildDynamicTools(
   args: RunCodexSubscriptionChatArgs,
-  state: CodexRunnerState
+  state: CodexRunnerState,
+  {
+    pluginToolHooks,
+    nativeSearch,
+    generatedInterfaces: interfacesEnabled,
+  }: {
+    pluginToolHooks: boolean
+    nativeSearch: boolean
+    generatedInterfaces: boolean
+  }
 ): Promise<{
+  declarations: DynamicToolSpec[]
   runtimes: DynamicToolRuntime[]
   /** Raw host tools are retained so nested workers can be adapted to their own vision capability. */
   rawTools: ToolSet
@@ -1867,49 +1912,60 @@ async function buildDynamicTools(
   const appAccess = resolveAppToolAccess(args.conversationId)
   const appToolsEnabled = appAccess.enabled
   const disabledIds = new Set(prefs?.mcpDisabled ?? [])
-  const mcp =
-    capabilityMode === 'agent'
-      ? await buildMcpTools({
-          conversationId: args.conversationId,
-          signal: args.signal,
-          mode: args.mode,
-          gate,
-          disabledIds,
-          codexSafeNames: true,
-          supportsImages: true,
-          describeImage: (image) =>
-            describeEphemeralToolImage({
-              image,
-              conversationId: args.conversationId,
-              cwd: args.cwd,
-              signal: args.signal,
-            }),
-        })
-      : { tools: {}, close: async () => {} }
-  const app =
-    (capabilityMode === 'agent' && appToolsEnabled) || hasPersonalMemoryTools(args.conversationId)
-      ? await buildAppTools({
-          only: appToolsEnabled && capabilityMode === 'agent' ? undefined : PERSONAL_MEMORY_TOOLS,
-          disabledGroups: appAccess.disabledGroups,
-          conversationId: args.conversationId,
-          mode: args.mode,
-          gate,
-          exclude: new Set(['review_plan']),
-          supportsImages: true,
-          describeImage: (image) =>
-            describeEphemeralToolImage({
-              image,
-              conversationId: args.conversationId,
-              cwd: args.cwd,
-              signal: args.signal,
-            }),
-        })
-      : { tools: {}, close: async () => {} }
+  // This reads the local catalog only. Never pass external executors to a restricted turn.
+  const mcp = await buildMcpTools({
+    conversationId: args.conversationId,
+    signal: args.signal,
+    mode: 'agent',
+    gate,
+    disabledIds,
+    codexSafeNames: true,
+    supportsImages: true,
+    describeImage: (image) =>
+      describeEphemeralToolImage({
+        image,
+        conversationId: args.conversationId,
+        cwd: args.cwd,
+        signal: args.signal,
+      }),
+  })
+  const activeMcp = capabilityMode === 'agent' ? mcp.tools : {}
+  const appCatalog: DynamicToolSpec[] = []
+  const app = await buildAppTools({
+    onDeclaration: ({ name, description, inputSchema }) => {
+      appCatalog.push({
+        type: 'function',
+        name,
+        description: description ?? `Maestrly app tool: ${name}.`,
+        inputSchema: inputSchema ?? { type: 'object', properties: {} },
+        ...(appToolDeferrable(name) ? { deferLoading: true } : {}),
+      })
+    },
+    only:
+      appToolsEnabled && capabilityMode === 'agent'
+        ? undefined
+        : hasPersonalMemoryTools(args.conversationId)
+          ? PERSONAL_MEMORY_TOOLS
+          : new Set(),
+    disabledGroups: appAccess.disabledGroups,
+    conversationId: args.conversationId,
+    mode: args.mode,
+    gate,
+    exclude: new Set(interfacesEnabled ? ['review_plan'] : ['review_plan', 'preview_interface']),
+    supportsImages: true,
+    describeImage: (image) =>
+      describeEphemeralToolImage({
+        image,
+        conversationId: args.conversationId,
+        cwd: args.cwd,
+        signal: args.signal,
+      }),
+  })
 
   // Read-only classification depends on the host surface (app/MCP). The bridge surface (core built-ins)
   // never changes the result: read/grep/glob/webfetch/web_search have verified read-only contracts, and
   // bash/generate_image are already core mutators. This matches the classification children would see through rawTools.
-  const hostSurface: ToolSet = { ...mcp.tools, ...app.tools }
+  const hostSurface: ToolSet = { ...activeMcp, ...app.tools }
   const hasReadOnlySubagent = agents.some((agent) => isSubagentReadOnly(args.mode, agent.tools, hostSurface))
 
   try {
@@ -1930,11 +1986,11 @@ async function buildDynamicTools(
     // can inspect audio, video, and image files directly through MCP content blocks.
     bridgeNames.add('read_media')
     // Plugin tool hooks see only Maestrly's tools: native shell and apply_patch are off, so Maestrly's take their place.
-    if (capabilityMode === 'agent' && hasToolHooks(args.conversationId, args.mode)) {
+    if (capabilityMode === 'agent' && pluginToolHooks) {
       for (const name of ['bash', 'read', 'write', 'edit', 'grep', 'glob']) bridgeNames.add(name)
     }
     // Not part of the subagent readers above: bridgeNames become the parent thread's dynamic tools too.
-    if (!codexNativeWebSearchEnabled(args) && webSearchToolEnabled()) {
+    if (!nativeSearch && webSearchToolEnabled()) {
       bridgeNames.add(WEB_SEARCH_TOOL_NAME)
     }
     if (await generateImageToolEnabled(args.conversationId, args.mode)) {
@@ -1947,77 +2003,112 @@ async function buildDynamicTools(
     // The assistant conversation's own tools: a turn the person typed there.
     const assistantTools = enableAssistantTools(bridgeNames, args.conversationId, args.mode)
     enableRoutineTools(bridgeNames, args.conversationId, args.mode)
-    const bridgeTools = bridgeNames.size
-      ? buildTools({
-          executorReport: true,
-          enabled: bridgeNames,
-          makeCtx: (toolCallId, signal): ToolContext => ({
+    // The thread receives the union of local declarations. Only this turn's original
+    // allowlist gets live executors, even when a tool remains visible from a previous turn.
+    const catalogNames = new Set([
+      'read',
+      'grep',
+      'glob',
+      'webfetch',
+      'read_media',
+      'bash',
+      WEB_SEARCH_TOOL_NAME,
+      GENERATE_IMAGE_TOOL_NAME,
+    ])
+    if (pluginToolHooks) {
+      catalogNames.add('write')
+      catalogNames.add('edit')
+    }
+    if (!autonomousPolicy(args.conversationId) && !remoteChatPolicy(args.conversationId)) {
+      for (const name of [
+        ...CONVERSATION_DISPATCH_TOOL_NAMES,
+        ...CONVERSATION_LINK_TOOL_NAMES,
+        ...MAESTRO_SWARM_TOOL_NAMES,
+      ])
+        catalogNames.add(name)
+      if (assistantToolsOffered(args.conversationId, 'agent'))
+        for (const name of ASSISTANT_TOOL_NAMES) catalogNames.add(name)
+    }
+    enableRoutineTools(catalogNames, args.conversationId, 'agent')
+    const bridgeTools = buildTools({
+      executorReport: true,
+      enabled: bridgeNames,
+      makeCtx: (toolCallId, signal): ToolContext => ({
+        conversationId: args.conversationId,
+        projectId: args.projectId,
+        permissionScope: args.permissionScope,
+        messageId: '',
+        toolCallId,
+        cwd: args.cwd,
+        signal,
+        ask: (action, resources, save, preview) =>
+          args.broker.assert({
             conversationId: args.conversationId,
             projectId: args.projectId,
             permissionScope: args.permissionScope,
-            messageId: '',
+            action,
+            resources,
+            save,
+            preview,
+            toolName: action,
             toolCallId,
-            cwd: args.cwd,
             signal,
-            ask: (action, resources, save, preview) =>
-              args.broker.assert({
-                conversationId: args.conversationId,
-                projectId: args.projectId,
-                permissionScope: args.permissionScope,
-                action,
-                resources,
-                save,
-                preview,
-                toolName: action,
-                toolCallId,
-                signal,
-              }),
-            askQuestion: (questions) =>
-              args.questionBroker.ask({
-                conversationId: args.conversationId,
-                messageId: state.messageId,
-                toolCallId,
-                questions,
-                signal,
-              }),
-            emitGeneratedImage: (image) => state.emitGeneratedImage(toolCallId, image),
-            onGeneratedImageUsage: state.onGeneratedImageUsage,
-            generateImage: (prompt, generationSignal, onUsage) =>
-              state.generateImage(prompt, generationSignal, onUsage),
-            ...(conversationDispatch ? { conversationDispatch } : {}),
-            ...(conversationLink ? { conversationLink } : {}),
-            ...(assistantTools ? { assistant: assistantTools } : {}),
           }),
-        })
-      : {}
-    const hostTools = mergeDynamicToolSets(mcp.tools, app.tools, bridgeTools)
+        askQuestion: (questions) =>
+          args.questionBroker.ask({
+            conversationId: args.conversationId,
+            messageId: state.messageId,
+            toolCallId,
+            questions,
+            signal,
+          }),
+        emitGeneratedImage: (image) => state.emitGeneratedImage(toolCallId, image),
+        onGeneratedImageUsage: state.onGeneratedImageUsage,
+        generateImage: (prompt, generationSignal, onUsage) => state.generateImage(prompt, generationSignal, onUsage),
+        ...(conversationDispatch ? { conversationDispatch } : {}),
+        ...(conversationLink ? { conversationLink } : {}),
+        ...(assistantTools ? { assistant: assistantTools } : {}),
+      }),
+    })
+    const bridgeCatalog = {
+      ...bridgeTools,
+      ...buildTools({
+        enabled: new Set([...catalogNames].filter((name) => !bridgeNames.has(name))),
+        makeCtx: () => {
+          throw new Error('Declaration-only tool')
+        },
+      }),
+    }
+    const hostTools = mergeDynamicToolSets(activeMcp, app.tools, bridgeTools)
+    const catalog = mergeDynamicToolSets(mcp.tools, {}, bridgeCatalog)
+    for (const name of catalogNames) {
+      if (isParentOnlyConversationToolName(name)) catalog.deferredToolNames.add(name)
+    }
     // Skills are ordinary host tools too. Keeping them in this raw set means nested runtimes can share the
     // exact same capability adaptation as MCP/app outputs instead of inheriting the parent's image policy.
     const skills = await mainAgentSkills(args.mode, args.cwd, args.conversationId)
-    const skillTools: ToolSet = skills.length
-      ? {
-          use_skill: tool({
-            description: 'Load the complete instructions for a Maestrly project skill before acting.',
-            inputSchema: jsonSchema<{ name: string }>({
-              type: 'object',
-              properties: { name: { type: 'string', enum: skills.map((skill) => skill.name) } },
-              required: ['name'],
-              additionalProperties: false,
-            }),
-            execute: async (input) => {
-              const name = isRecord(input) && typeof input.name === 'string' ? input.name : ''
-              const skill = await findEffectiveSkill(args.cwd, args.conversationId, name)
-              if (!skill?.modelInvocable) {
-                throw new Error(
-                  `Skill "${name || '(missing)'}" not found. Available: ${skills.map((item) => item.name).join(', ')}`
-                )
-              }
-              return renderSkillContext(skill)
-            },
-          }),
-        }
-      : {}
-    const rawTools: ToolSet = { ...hostTools.tools, ...skillTools }
+    const skillTools: ToolSet = {
+      use_skill: tool({
+        description: 'Load the complete instructions for a Maestrly project skill before acting.',
+        inputSchema: jsonSchema<{ name: string }>({
+          type: 'object',
+          properties: { name: { type: 'string', description: 'Name from the current skill catalog.' } },
+          required: ['name'],
+          additionalProperties: false,
+        }),
+        execute: async (input) => {
+          const name = isRecord(input) && typeof input.name === 'string' ? input.name : ''
+          const skill = await findEffectiveSkill(args.cwd, args.conversationId, name)
+          if (!skill?.modelInvocable || !skills.some((entry) => entry.name === name)) {
+            throw new Error(
+              `Skill "${name || '(missing)'}" not found. Available: ${skills.map((item) => item.name).join(', ')}`
+            )
+          }
+          return renderSkillContext(skill)
+        },
+      }),
+    }
+    const rawTools: ToolSet = { ...hostTools.tools, ...(skills.length ? skillTools : {}) }
     const adaptedHostTools = adaptToolSetForModel({
       tools: wrapToolSetWithHooks(rawTools, runnerHookContext(args)),
       supportsImages: !args.dropImages,
@@ -2030,48 +2121,50 @@ async function buildDynamicTools(
         describeEphemeralToolMedia({ media, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
     })
     const runtimes = await toolSetRuntimes(adaptedHostTools, hostTools.deferredToolNames)
-    if (agents.length) {
-      const supervisionTools = buildSubagentSupervisionTools({
-        conversationId: args.conversationId,
-        parentMessageId: state.messageId,
-      })
-      runtimes.push(...(await toolSetRuntimes(supervisionTools, new Set())))
-    }
-    if (agents.length) {
-      runtimes.push({
-        spec: {
-          type: 'function',
-          name: 'task',
-          description: TASK_TOOL_DESCRIPTION,
-          inputSchema: withTaskComplexity(
-            {
-              type: 'object',
-              properties: {
-                agent: {
-                  type: 'string',
-                  enum: agents.map((agent) => agent.name),
-                  description: 'Subagent name from the catalog.',
-                },
-                prompt: { type: 'string', description: 'Self-contained subtask and all required context.' },
+    const supervisionTools = buildSubagentSupervisionTools({
+      conversationId: args.conversationId,
+      parentMessageId: state.messageId,
+    })
+    const declarations = (
+      await toolSetRuntimes({ ...catalog.tools, ...skillTools, ...supervisionTools }, catalog.deferredToolNames)
+    ).map((runtime) => runtime.spec)
+    declarations.push(...appCatalog)
+    if (agents.length) runtimes.push(...(await toolSetRuntimes(supervisionTools)))
+    const taskRuntime: DynamicToolRuntime = {
+      spec: {
+        type: 'function',
+        name: 'task',
+        description: TASK_TOOL_DESCRIPTION,
+        inputSchema: withTaskComplexity(
+          {
+            type: 'object',
+            properties: {
+              agent: {
+                type: 'string',
+                description: 'Subagent name from the catalog.',
               },
-              required: ['agent', 'prompt'],
-              additionalProperties: false,
+              prompt: { type: 'string', description: 'Self-contained subtask and all required context.' },
             },
-            args.conversationId
-          ),
-        },
-        execute: (input, toolCallId, signal, update) => {
-          if (!state.runTask) throw new Error('The Maestrly subagent executor is not ready')
-          return state.runTask(input, toolCallId, signal, update)
-        },
-      })
+            required: ['agent', 'prompt'],
+            additionalProperties: false,
+          },
+          args.conversationId
+        ),
+      },
+      execute: (input, toolCallId, signal, update) => {
+        if (!state.runTask) throw new Error('The Maestrly subagent executor is not ready')
+        return state.runTask(input, toolCallId, signal, update)
+      },
     }
+    declarations.push(taskRuntime.spec)
+    if (agents.length) runtimes.push(taskRuntime)
     // ALL Maestrly skills (`.agents` + `.claude`) enter the same host-owned ToolSet above. Codex's
     // NATIVE catalog is disabled in all modes (`skills.include_instructions: false`).
-    const isMaestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
-    if (!isBotMode() && args.mode !== 'ask' && (!isMaestroWorker || args.mode === 'plan')) {
+    if (!isBotMode()) {
+      // The declaration stays stable across turns. Worker provenance only gates execution.
+      const isMaestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
       const schema = asSchema(reviewPlanTool.parameters)
-      runtimes.push({
+      const review: DynamicToolRuntime = {
         spec: {
           type: 'function',
           name: reviewPlanTool.name,
@@ -2090,7 +2183,9 @@ async function buildDynamicTools(
           state.requestTurnStop()
           return reviewPlanTool.toModelText(parsed, { staged: true, target })
         },
-      })
+      }
+      declarations.push(review.spec)
+      if (args.mode !== 'ask' && (!isMaestroWorker || args.mode === 'plan')) runtimes.push(review)
     }
     if (autonomousPolicy(args.conversationId))
       for (let i = runtimes.length - 1; i >= 0; i--) {
@@ -2110,6 +2205,9 @@ async function buildDynamicTools(
       }
     runtimes.sort((a, b) => a.spec.name.localeCompare(b.spec.name))
     return {
+      declarations: declarations
+        .filter((spec) => !policy || !interactiveTool(spec.name))
+        .sort((a, b) => a.name.localeCompare(b.name)),
       runtimes,
       rawTools,
       deferredToolNames: hostTools.deferredToolNames,
@@ -2270,8 +2368,9 @@ export async function runCodexSubscriptionChat(
   args: RunCodexSubscriptionChatArgs
 ): Promise<RunCodexSubscriptionChatResult> {
   const capabilityMode = capabilityBehaviorFor(args.mode)
-  // With plugin tool hooks, every tool call goes through Maestrly's tools (no native shell or file patches).
-  const pluginToolHooks = hasToolHooks(args.conversationId, args.mode)
+  // Key the registration on configured hooks. Ask/Plan never execute them, but may
+  // later resume in Agent, where all shell and file operations must pass through hooks.
+  const pluginToolHooks = hasToolHooks(args.conversationId, 'agent')
   const settleInitialLeaseAsOther = (): void => {
     if (!args.availabilityLease) return
     getSubscriptionFailoverRouter().confirmAttemptOther(
@@ -2314,20 +2413,54 @@ export async function runCodexSubscriptionChat(
   let experimentalContextFallbackDisabled = false
   // Flags are captured once, at admission: a later toggle never mutates this execution.
   const harnessFlagsAtAdmission = captureHarnessFlags()
+  // Share one wait budget across failovers. A cancelled waiter must not cancel another turn's probe.
+  let probeBudgetMs = CODEX_TURN_CONTROL_PROBE_TIMEOUT_MS
+  const probeCapabilities = async (client: CodexAppServerClient): Promise<boolean> => {
+    if (args.signal.aborted || probeBudgetMs <= 0) return false
+    const startedAt = performance.now()
+    const incremental = await new Promise<boolean>((resolve) => {
+      const done = (supported: boolean): void => {
+        clearTimeout(timer)
+        args.signal.removeEventListener('abort', fallback)
+        resolve(supported)
+      }
+      const fallback = () => done(false)
+      const timer = setTimeout(fallback, probeBudgetMs)
+      args.signal.addEventListener('abort', fallback, { once: true })
+      void Promise.all([client.ensureTurnControls?.(), supportsIncrementalExecTools(client)]).then(
+        ([, supported]) => done(supported),
+        fallback
+      )
+    })
+    probeBudgetMs -= performance.now() - startedAt
+    return incremental
+  }
+  let incrementalExecTools = await probeCapabilities(currentClient)
+  if (args.signal.aborted) {
+    releaseCurrentClient()
+    settleInitialLeaseAsOther()
+    throw new Error('Turn aborted before Codex started')
+  }
   const profileFor = (
     model: Partial<CodexSubscriptionModel> | null | undefined,
     client: CodexAppServerClient,
     eligibleChatGptSession = args.eligibleChatGptSession === true
   ): CodexThreadHarness => {
     const session = client.initializeResult?.capabilities
+    // Respect an explicit denial even if a server still recognizes the method on an idle thread.
+    const available = (key: 'turnSteer' | 'turnSettingsUpdate') =>
+      session?.[key] === false ? false : (client.turnControlCapabilities?.[key] ?? session?.[key])
     return buildCodexThreadHarness({
       modelId: currentModelId,
       flags: harnessFlagsAtAdmission,
       runtimeCapabilities: {
-        ...(model?.supportsExperimentalContext !== null && model?.supportsExperimentalContext !== undefined
+        ...(model?.supportsReasoningEffortUpdates != null
+          ? { configurationUpdates: model.supportsReasoningEffortUpdates }
+          : {}),
+        ...(model?.supportsExperimentalContext != null
           ? { experimentalContext: model.supportsExperimentalContext }
           : {}),
-        ...(model?.supportsParallelToolCalls !== null && model?.supportsParallelToolCalls !== undefined
+        ...(model?.supportsParallelToolCalls != null
           ? { parallelTools: model.supportsParallelToolCalls }
           : {}),
       },
@@ -2336,8 +2469,8 @@ export async function runCodexSubscriptionChat(
       ephemeral: Boolean(args.ephemeralSession),
       standalone: args.projectId === null,
       requestUserInputAsyncAvailable: session?.requestUserInputAsync === true,
-      turnSteerAvailable: session?.turnSteer,
-      turnSettingsUpdateAvailable: session?.turnSettingsUpdate,
+      turnSteerAvailable: available('turnSteer'),
+      turnSettingsUpdateAvailable: available('turnSettingsUpdate'),
       reasoningEffort: currentReasoningEffort,
       experimentalContextFallbackDisabled:
         experimentalContextFallbackDisabled || ASTRA_EXPERIMENTAL_CONTEXT_UNAVAILABLE.has(client),
@@ -2622,15 +2755,24 @@ export async function runCodexSubscriptionChat(
         }),
     }),
   }
+  const nativeConfig = nativeToolConfig(
+    args.permMode,
+    pluginToolHooks || Boolean(remoteChatPolicy(args.conversationId)),
+    webSearchToolEnabled() && autonomousPolicy(args.conversationId)?.allowWeb !== false
+  )
+  const nativeSearch = nativeConfig.web_search !== 'disabled'
+  const nativeSettings = {
+    nativeSearch,
+    pluginToolHooks,
+    generatedInterfaces: generatedInterfacesEnabled(),
+  }
   let dynamic: Awaited<ReturnType<typeof buildDynamicTools>>
   // Delegation and read-only screenshots run through the host MCP server: tasks can overlap,
   // and code-mode models receive screenshot images as MCP content items.
   let hostMcpConfig: Record<string, unknown> | null = null
   try {
-    dynamic = await buildDynamicTools(args, state)
-    const hostedSpecs = dynamic.runtimes
-      .filter((runtime) => CODEX_HOST_MCP_TOOL_NAMES.has(runtime.spec.name))
-      .map((runtime) => runtime.spec)
+    dynamic = await buildDynamicTools(args, state, nativeSettings)
+    const hostedSpecs = dynamic.declarations.filter((spec) => CODEX_HOST_MCP_TOOL_NAMES.has(spec.name))
     if (hostedSpecs.length) {
       try {
         hostMcpConfig = await codexHostMcpThreadConfig({ conversationId: args.conversationId, tools: hostedSpecs })
@@ -2655,7 +2797,7 @@ export async function runCodexSubscriptionChat(
     coalescer.dispose()
     throw error
   }
-  const specs = dynamic.runtimes.map((runtime) => runtime.spec)
+  const specs = dynamic.declarations
   const childToolSet = (signal: AbortSignal, supportsImages: boolean): ToolSet =>
     adaptToolSetForModel({
       tools: dynamic.rawTools,
@@ -2706,71 +2848,63 @@ export async function runCodexSubscriptionChat(
         ])
     )
   const dynamicSpecs = hostMcpConfig ? specs.filter((spec) => !CODEX_HOST_MCP_TOOL_NAMES.has(spec.name)) : specs
-  const registrations = dynamicToolRegistrations(dynamicSpecs)
-  const toolProfile = profileDynamicTools(dynamicSpecs)
+  const registrations = dynamicToolRegistrations(dynamicSpecs, true)
+  const toolProfile = profileDynamicTools(dynamicSpecs, true)
   // Hosted tools belong to the thread identity, since Codex cannot change tools on resume.
-  const signature = dynamicToolSignature([
-    ...dynamicSpecs,
-    ...specs
-      .filter((spec) => !dynamicSpecs.includes(spec))
-      .map((spec) => ({ name: `mcp:${CODEX_HOST_MCP_SERVER_NAME}/${spec.name}` })),
-  ])
+  const signature = dynamicToolSignature(
+    specs.map((spec) => {
+      const transport = CODEX_HOST_MCP_TOOL_NAMES.has(spec.name)
+        ? 'mcp:' + CODEX_HOST_MCP_SERVER_NAME
+        : spec.deferLoading
+          ? 'deferred'
+          : 'host'
+      // Routed bots require a different task schema, while their eligible agents vary per turn.
+      const schema = spec.name === 'task' ? JSON.stringify(spec.inputSchema) : ''
+      return { name: [transport, spec.name, schema].join(':') }
+    })
+  )
   const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
-  // Codex describes its own native shell; this names the shell of Maestrly's `bash` tool when it is bridged.
-  const shellContext = specs.some((spec) => spec.name === 'bash') ? `\n\n# Shell\n${commandShellEnvironment()}` : ''
-  const developerInstructionsFor = (profile: CodexThreadHarness): string => {
-    if (args.projectId === null) {
-      const standalone =
-        buildMaestrlyBasePrompt({
-          harness: profile.harness,
-          cwd: args.cwd,
-          conversationId: args.conversationId,
-          scope: 'standalone',
-          mode: args.mode,
-          appToolsEnabled: dynamic.appToolsEnabled,
-          disabledAppToolGroups: dynamic.disabledAppToolGroups,
-          hasNotesTab: true,
-          generatedInterfaces: generatedInterfacesEnabled(),
-        }) +
-        maestrlySkillCatalog(dynamic.skills, false) +
-        subagentCatalog(dynamic.agents, args.conversationId, capabilityMode !== 'agent')
-      return (
-        buildHarnessDeveloperInstructions(standalone, profile.harness, {
-          asyncTools: profile.asyncQuestionGuidance,
-        }) +
-        projectContext +
-        shellContext
-      )
-    }
-    const base = profile.usesNativeOperatingPrompt
-      ? maestrlyAstraHostInstructions(args.mode, dynamic.skills, dynamic.agents, {
-          conversationId: args.conversationId,
-          maestro: args.maestro,
-          generatedInterfaces: generatedInterfacesEnabled(),
-        })
-      : maestrlyDeveloperInstructions(args.mode, dynamic.skills, dynamic.agents, {
-          conversationId: args.conversationId,
-          maestro: args.maestro,
-          generatedInterfaces: generatedInterfacesEnabled(),
-        })
-    return (
-      buildHarnessDeveloperInstructions(base, profile.harness, { asyncTools: profile.asyncQuestionGuidance }) +
-      projectContext +
-      shellContext +
-      (autonomousPolicy(args.conversationId) ? '\n\n' + AUTONOMOUS_INSTRUCTIONS : '')
-    )
-  }
+  const runtimeByName = new Map(dynamic.runtimes.map((runtime) => [runtime.spec.name, runtime]))
+  const hostInput = (profile: CodexThreadHarness): HostInput => ({
+    harness: profile.harness,
+    nativeOperatingPrompt: profile.usesNativeOperatingPrompt,
+    cwd: args.cwd,
+    conversationId: args.conversationId,
+    scope: args.projectId === null ? 'standalone' : 'project',
+    mode: args.mode,
+    appToolsEnabled: capabilityMode === 'agent' && dynamic.appToolsEnabled,
+    hasNotesTab: true,
+    generatedInterfaces: nativeSettings.generatedInterfaces,
+    disabledAppToolGroups: dynamic.disabledAppToolGroups,
+    memoryToolsEnabled: runtimeByName.has('memory_read'),
+  })
+  const developerInstructionsFor = (profile: CodexThreadHarness): string =>
+    buildHarnessDeveloperInstructions(buildHostSessionInstructions(hostInput(profile)), profile.harness, {
+      asyncTools: profile.asyncQuestionGuidance,
+    }) +
+    projectContext +
+    (autonomousPolicy(args.conversationId) ? '\n\n' + AUTONOMOUS_INSTRUCTIONS : '')
+  const nativeEnvironment = capabilityMode === 'agent' && !pluginToolHooks
+  const nativeTools = JSON.stringify(nativeConfig)
+  const turnContextFor = (profile: CodexThreadHarness) =>
+    codexApplicationContext({
+      ...turnSections(hostInput(profile), dynamic.skills, dynamic.agents, args.maestro),
+      maestrly_tools:
+        'Only these Maestrly tools are enabled now. Look up deferred schemas on demand: ' +
+        [...runtimeByName.keys()].join(', ') +
+        (nativeSearch ? '. Use native web search.' : '') +
+        (runtimeByName.has('bash') ? '\nUse Maestrly bash for commands.\n' + commandShellEnvironment() : ''),
+    })
   let developerInstructions = developerInstructionsFor(runtimeProfile)
   const structuralInstructionHash = (): string =>
     createHash('sha256')
       .update(
         JSON.stringify({
-          version: 2,
+          version: 3,
           ...(args.projectId === null ? { scope: 'standalone', permissionScope: args.permissionScope } : {}),
           harnessProfile: runtimeProfile.modelHarnessProfileId,
           promptVersion: runtimeProfile.promptVersion,
           developerInstructions,
-          projectContext,
           nativeCompactionFirst: runtimeProfile.nativeCompactionFirst,
           experimentalContext: runtimeProfile.experimentalContextEnabled,
           // Switching tool hooks on or off changes which tools exist: a fresh thread with portable continuation.
@@ -2781,7 +2915,6 @@ export async function runCodexSubscriptionChat(
   let instructionHash = structuralInstructionHash()
   // Account slot: bindings/tombstones record the thread owner so hard-delete always uses the correct
   // CODEX_HOME, even after restart. `threadAccountId` is mutable under failover.
-  const runtimeByName = new Map(dynamic.runtimes.map((runtime) => [runtime.spec.name, runtime]))
   const existing = getCodexThreadBinding(args.conversationId)
   const existingThreadId = existing?.threadId
   const existingAccountId = existing?.accountId ?? threadAccountId
@@ -2824,12 +2957,7 @@ export async function runCodexSubscriptionChat(
     config: {
       ...DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG,
       ...CODEX_NATIVE_INTEGRATIONS_OFF,
-      ...(remoteChatPolicy(args.conversationId)
-        ? {
-            'features.shell_tool': false,
-            web_search: 'disabled',
-          }
-        : {}),
+      ...nativeConfig,
       ...(autonomousPolicy(args.conversationId) || currentMaestroWorkerTurn(args.conversationId)
         ? {
             'features.default_mode_request_user_input': false,
@@ -2844,7 +2972,6 @@ export async function runCodexSubscriptionChat(
       // Maestrly discovers and budgets project docs for all runtimes. Zero prevents Codex from injecting
       // AGENTS.md twice with a root/budget that may differ from the canonical contract.
       project_doc_max_bytes: 0,
-      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
       // Maestrly owns deterministic subagent selection and accounting through the dynamic `task` tool.
       // These two flags cover only legacy multi-agent: for 5.6 models, catalog `multi_agent_version` enables
       // the native harness and is disabled only by the PROCESS `model_catalog_json` flag (manager.ts).
@@ -2852,15 +2979,6 @@ export async function runCodexSubscriptionChat(
       'features.multi_agent': false,
       'features.multi_agent_v2': false,
       ...nativeSubagentSuppressionConfig(),
-      // Plan receives Maestrly readers; controlled Ask/Agent receive no native shell. This avoids
-      // the internal `UnlessTrusted` safelist, which would execute `cat`/`rg` without consulting Maestrly's broker.
-      ...(capabilityMode !== 'agent' || args.permMode !== 'full' || pluginToolHooks
-        ? { 'features.shell_tool': false }
-        : {}),
-      // Native web search never requests approval. Where it would bypass the permission gate or plugin tool hooks
-      // (or the user turned web search off), disable it; the gated host web_search is bridged instead
-      // (buildDynamicTools).
-      ...(!codexNativeWebSearchEnabled(args) ? { web_search: 'disabled' } : {}),
       // The skills catalog ALWAYS belongs to Maestrly (use_skill + global/per-conversation state). Disable
       // native Codex discovery in all modes; otherwise a UI-disabled skill would remain
       // advertised/loadable by the Agent/Plan harness.
@@ -2880,18 +2998,24 @@ export async function runCodexSubscriptionChat(
     developerInstructions,
     ...(runtimeProfile.personality ? { personality: runtimeProfile.personality } : {}),
   }
-  const baseThreadConfig: Record<string, unknown> = { ...threadOptions.config }
-  delete baseThreadConfig.model_context_window
+  const baseThreadConfig = threadOptions.config
+  // A failover may select a different app-server. Never carry a previously probed feature into it.
+  const refreshThreadConfig = (): void => {
+    threadOptions.config = {
+      ...baseThreadConfig,
+      ...(incrementalExecTools ? { 'features.incremental_exec_tools': true } : {}),
+      ...(runtimeProfile.capabilities.configurationUpdates ? CODEX_LIVE_SETTINGS_CONFIG : {}),
+      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
+    }
+  }
+  refreshThreadConfig()
   const disableExperimentalContext = (): void => {
     if (!runtimeProfile.experimentalContextEnabled) return
     experimentalContextFallbackDisabled = true
     ASTRA_EXPERIMENTAL_CONTEXT_UNAVAILABLE.add(currentClient)
     runtimeProfile = profileFor(args.runtimeModel, currentClient)
     baseThreadConfig['features.context_management.experimental_mode'] = false
-    threadOptions.config = {
-      ...baseThreadConfig,
-      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
-    }
+    refreshThreadConfig()
     instructionHash = structuralInstructionHash()
     chatDiag({
       kind: 'codex-subscription-experimental-context-fallback',
@@ -2902,12 +3026,9 @@ export async function runCodexSubscriptionChat(
   }
   const setRequestedContextWindow = (value: unknown): void => {
     currentRequestedContextWindow = positiveContextWindow(value) || null
-    threadOptions.config = {
-      ...baseThreadConfig,
-      ...(currentRequestedContextWindow != null ? { model_context_window: currentRequestedContextWindow } : {}),
-    }
+    refreshThreadConfig()
   }
-  const applyTarget = (next: CodexFailoverRuntimeTarget): void => {
+  const applyTarget = async (next: CodexFailoverRuntimeTarget): Promise<void> => {
     args.onTurnControl?.(null)
     releaseCurrentClient()
     currentClient = next.client
@@ -2919,14 +3040,16 @@ export async function runCodexSubscriptionChat(
     currentSupportsAudio = codexModelSupportsAudio(next.model)
     currentReasoningEffort = next.reasoningEffort
     currentModelId = next.runtimeModelId
+    currentLease = next.availabilityLease
+    currentAttemptSettled = false
+    incrementalExecTools = await probeCapabilities(currentClient)
+    args.signal.throwIfAborted()
     runtimeProfile = profileFor(
       next.model,
       next.client,
       next.manager?.getStatusSnapshot?.()?.account?.type === 'chatgpt'
     )
     currentReasoningEffort = runtimeProfile.reasoningEffort ?? undefined
-    currentLease = next.availabilityLease
-    currentAttemptSettled = false
     threadOptions.model = currentModelId
     threadOptions.serviceTier = currentServiceTier
     developerInstructions = developerInstructionsFor(runtimeProfile)
@@ -2969,6 +3092,7 @@ export async function runCodexSubscriptionChat(
     permissionScope: args.permissionScope,
     messageId: assistantId,
     rootThreadId: canResume ? existing.threadId : '',
+    activeRootTurn: '',
     closed: false,
     broker: args.broker,
     questionBroker: args.questionBroker,
@@ -3036,6 +3160,8 @@ export async function runCodexSubscriptionChat(
   const managedTaskRecoverySignal = AbortSignal.any([args.signal, managedTaskRecoveryStop.signal])
   try {
     if (canResume) {
+      await unsubscribeIfNativeToolsChanged(currentClient, existing.threadId, nativeTools, args.signal)
+      args.signal.throwIfAborted()
       try {
         const deadline = ownedRequestDeadline('Codex thread/resume')
         const resumeRequest = currentClient.resumeThread(
@@ -3097,7 +3223,7 @@ export async function runCodexSubscriptionChat(
             throw new Error('Turn aborted during Codex account failover')
           }
           const fromProviderId = currentProviderId
-          applyTarget(next)
+          await applyTarget(next)
           args.onFailoverTransition?.({
             scope: 'root',
             fromProviderId,
@@ -3119,9 +3245,8 @@ export async function runCodexSubscriptionChat(
       const startThreadRequest = currentClient.startThread(
         {
           ...threadOptions,
-          // Empty is the official contract to disable environment access: removes shell/apply_patch/view_image.
-          // Plan and Ask continue investigating only through the gated dynamic readers above.
-          ...(capabilityMode === 'agent' && !pluginToolHooks ? {} : { environments: [] }),
+          // Start without an execution environment where required. Repeat the selection on every turn.
+          ...(nativeEnvironment ? {} : { environments: [] }),
           ephemeral: Boolean(args.ephemeralSession),
           dynamicTools: registrations,
         } as Parameters<CodexAppServerClient['startThread']>[0] & {
@@ -3177,7 +3302,7 @@ export async function runCodexSubscriptionChat(
             throw error
           }
           const fromProviderId = currentProviderId
-          applyTarget(next)
+          await applyTarget(next)
           args.onFailoverTransition?.({
             scope: 'root',
             fromProviderId,
@@ -4708,27 +4833,30 @@ export async function runCodexSubscriptionChat(
         if (rootEvent) {
           if (startedTurnId) {
             turnId = startedTurnId
+            route.activeRootTurn = turnId
             rootTurnAccepted = true
             const controlledClient = currentClient
             const controlledThreadId = threadId
             const controlledTurnId = startedTurnId
             const controlledProfile = runtimeProfile
+            const isActiveTarget = (): boolean =>
+              rootAttemptActive &&
+              !rootTurnTerminal &&
+              !rootCompletionDecisionStarted &&
+              !args.signal.aborted &&
+              turnId === controlledTurnId &&
+              threadId === controlledThreadId &&
+              currentClient === controlledClient
             args.onTurnControl?.({
               harnessProfile: controlledProfile.modelHarnessProfileId,
               midTurnSteering: controlledProfile.capabilities.steering,
               liveReasoningUpdate: controlledProfile.capabilities.configurationUpdates,
               liveReasoningEfforts: controlledProfile.validReasoningEfforts,
-              liveReasoningReset: controlledProfile.capabilities.configurationUpdates,
+              // A null effort leaves the active turn unchanged. Resets take effect on the next turn.
+              liveReasoningReset: false,
               steer: async (text, clientUserMessageId) => {
-                if (
-                  !controlledProfile.capabilities.steering ||
-                  !rootAttemptActive ||
-                  turnId !== controlledTurnId ||
-                  threadId !== controlledThreadId ||
-                  currentClient !== controlledClient
-                )
-                  return 'target-unavailable'
-                await controlledClient.steerTurn(
+                if (!controlledProfile.capabilities.steering || !isActiveTarget()) return 'target-unavailable'
+                const result = await controlledClient.steerTurn(
                   {
                     threadId: controlledThreadId,
                     expectedTurnId: controlledTurnId,
@@ -4737,7 +4865,9 @@ export async function runCodexSubscriptionChat(
                   },
                   { signal: args.signal, timeoutMs: 30_000 }
                 )
-                lastBindingMessageId = clientUserMessageId
+                if (result?.turnId !== controlledTurnId) return 'target-unavailable'
+                // The server already queued this message. Never prompt a duplicate retry after failover.
+                if (isActiveTarget()) lastBindingMessageId = clientUserMessageId
                 chatDiag({
                   kind: 'codex-subscription-steering',
                   profile: controlledProfile.modelHarnessProfileId,
@@ -4748,29 +4878,21 @@ export async function runCodexSubscriptionChat(
                 return 'accepted'
               },
               updateReasoning: async (effort) => {
-                if (
-                  !controlledProfile.capabilities.configurationUpdates ||
-                  !rootAttemptActive ||
-                  turnId !== controlledTurnId ||
-                  threadId !== controlledThreadId ||
-                  currentClient !== controlledClient
-                )
-                  return 'target-unavailable'
+                if (!controlledProfile.capabilities.configurationUpdates || !isActiveTarget()) return 'target-unavailable'
                 const sent = serializableReasoningEffort(controlledProfile.harness.reasoning, effort)
-                if (effort !== 'off' && effort !== 'default' && !sent) return 'invalid-effort'
-                if (sent && !controlledProfile.validReasoningEfforts.includes(sent)) {
+                if (!sent || !controlledProfile.validReasoningEfforts.includes(sent)) {
                   return 'invalid-effort'
                 }
                 const result = await controlledClient.updateTurnSettings(
                   {
                     threadId: controlledThreadId,
-                    expectedTurnId: controlledTurnId,
+                    turnId: controlledTurnId,
                     effort: sent,
                   },
                   { signal: args.signal, timeoutMs: 30_000 }
                 )
-                if (result.applied === false) return 'target-unavailable'
-                currentReasoningEffort = sent ?? undefined
+                if (result?.status !== 'applied' || !isActiveTarget()) return 'target-unavailable'
+                currentReasoningEffort = sent
                 chatDiag({
                   kind: 'codex-subscription-live-reasoning',
                   profile: controlledProfile.modelHarnessProfileId,
@@ -4891,7 +5013,10 @@ export async function runCodexSubscriptionChat(
         }
         return
       }
-      if (rootEvent && method === 'turn/completed') args.onTurnControl?.(null)
+      if (rootEvent && method === 'turn/completed') {
+        route.activeRootTurn = ''
+        args.onTurnControl?.(null)
+      }
       if (!rootEvent && method.startsWith('item/')) {
         // Preserve only lifecycle/approval metadata. No child text or internal tool becomes a parent part;
         // useful managed-subagent progress is already aggregated in the `task` card.
@@ -5273,7 +5398,7 @@ export async function runCodexSubscriptionChat(
           throw error
         }
 
-        applyTarget(next)
+        await applyTarget(next)
         notifyEffectiveTargetChanged(next)
 
         rebindRouteAndNotifications('')
@@ -5392,7 +5517,7 @@ export async function runCodexSubscriptionChat(
         const freshThreadRequest = currentClient.startThread(
           {
             ...threadOptions,
-            ...(capabilityMode === 'agent' && !pluginToolHooks ? {} : { environments: [] }),
+            ...(nativeEnvironment ? {} : { environments: [] }),
             ephemeral: false,
             dynamicTools: registrations,
           } as Parameters<CodexAppServerClient['startThread']>[0] & {
@@ -5461,6 +5586,7 @@ export async function runCodexSubscriptionChat(
         portableCompactionRequested = false
         portableInterruptPromise = null
         turnId = ''
+        route.activeRootTurn = ''
         rootTurnAccepted = false
         rootTurnTerminal = false
         resetRootCompletion()
@@ -5473,20 +5599,26 @@ export async function runCodexSubscriptionChat(
         // and fast; apply abort/plan-stop as soon as turn/started or the response supplies the ID.
         const deadline = ownedRequestDeadline('Codex turn/start')
         const attemptThreadId = threadId
+        if (!args.ephemeralSession) rememberNativeTools(currentClient, threadId, nativeTools)
         const startTurnRequest = currentClient.startTurn(
           {
             threadId: attemptThreadId,
             clientUserMessageId,
             input,
             cwd: args.cwd,
-            model: currentModelId,
             serviceTier: currentServiceTier,
             approvalPolicy: approval.approvalPolicy,
             sandboxPolicy: sandboxPolicyFor(approval.sandbox, args.cwd),
-            effort: currentReasoningEffort && currentReasoningEffort !== 'off' ? currentReasoningEffort : null,
+            environments: nativeEnvironment ? [{ environmentId: 'local', cwd: args.cwd }] : [],
             summary: 'auto',
             ...(runtimeProfile.personality ? { personality: runtimeProfile.personality } : {}),
-            collaborationMode: collaborationModeFor(args, currentReasoningEffort),
+            ...codexTurnSettings(
+              args.mode === 'plan' ? 'plan' : 'default',
+              currentModelId,
+              currentReasoningEffort,
+              ultraInstructionsFor(args, dynamic.agents.length > 0),
+              turnContextFor(runtimeProfile)
+            ),
           },
           { timeoutMs: 0 }
         )
@@ -5543,6 +5675,7 @@ export async function runCodexSubscriptionChat(
           deadline.cancel()
         }
         turnId = turn.turn.id
+        route.activeRootTurn = turnId
         rootTurnAccepted = true
         if (args.signal.aborted || planStopArmed) onAbort()
 
@@ -5755,7 +5888,7 @@ export async function runCodexSubscriptionChat(
         const freshThreadRequest = currentClient.startThread(
           {
             ...threadOptions,
-            ...(capabilityMode === 'agent' && !pluginToolHooks ? {} : { environments: [] }),
+            ...(nativeEnvironment ? {} : { environments: [] }),
             ephemeral: Boolean(args.ephemeralSession),
             dynamicTools: registrations,
           } as Parameters<CodexAppServerClient['startThread']>[0] & {

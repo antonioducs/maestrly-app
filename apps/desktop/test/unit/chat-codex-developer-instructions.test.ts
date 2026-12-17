@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatAgent } from '../../src/main/chat/agents'
 import {
+  maestrlyAstraHostInstructions,
   maestrlyDeveloperInstructions,
   SUBAGENT_CATALOG_DESCRIPTION_MAX_CHARS,
 } from '../../src/main/chat/codex-subscription/runner'
@@ -62,6 +63,19 @@ describe('developer instructions subagent catalog', () => {
     expect(out).not.toContain('This turn is Plan mode')
     expect(out).not.toContain('This turn is Ask mode')
     expect(maestrlyDeveloperInstructions('agent', [], agents)).not.toContain('# Maestrly Design mode')
+  })
+
+  it.each(['plan', 'ask'] as const)('keeps %s read-only even with Ultra exploration', (mode) => {
+    const readers = agents.slice(0, 1)
+    for (const prompt of [
+      maestrlyDeveloperInstructions(mode, [], readers),
+      maestrlyAstraHostInstructions(mode, [], readers, { conversationId: '' }),
+    ]) {
+      expect(prompt).toContain('`task`')
+      expect(prompt).not.toContain('worker agents')
+      expect(prompt).not.toContain('unless the user explicitly changes the task')
+      expect(prompt.includes('review_plan')).toBe(mode === 'plan')
+    }
   })
 
   it('omits agent blocks when no agents exist', () => {

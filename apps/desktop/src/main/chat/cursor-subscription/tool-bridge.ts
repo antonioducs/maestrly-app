@@ -1,11 +1,12 @@
 export const CURSOR_TOOL_BRIDGE_SIGNATURE_VERSION = 3
 
-export function hashCursorToolSignature(toolNames: readonly string[]): string {
+export function hashCursorToolSignature(toolNames: readonly string[], deferred: readonly string[] = []): string {
   return createHash('sha256')
     .update(
       JSON.stringify({
         version: CURSOR_TOOL_BRIDGE_SIGNATURE_VERSION,
         tools: [...toolNames].sort(),
+        ...(deferred.length ? { deferred: [...deferred].sort() } : {}),
       })
     )
     .digest('hex')
@@ -16,6 +17,8 @@ import type { SDKCustomTool, SDKCustomToolResult, SDKJsonValue } from '@cursor/s
 import type { Tool, ToolSet } from 'ai'
 import type { ChatStreamEvent, ToolOutput, ToolState } from '../../../shared/chat'
 import { unwrapCursorMcpToolCall } from '../../../shared/cursor-mcp-tool'
+import { APP_TOOL_SCHEMAS, appSchemaRequest, appToolIndex } from '../app-tool-loading'
+import { isDeferredLoadingTool } from '../tool-policy'
 import type { PermissionBroker } from '../permission'
 import type { QuestionBroker } from '../question-broker'
 import type { GeneratedImageEmission, ToolContext } from '../tools/util'
@@ -69,7 +72,8 @@ export function cursorNameFromSdk(name: string, knownNames: ReadonlySet<string>)
 export function normalizeCursorToolEvent(
   event: ChatStreamEvent,
   nameFromSdk: (name: string) => string,
-  taskTerminalStates?: ReadonlyMap<string, ToolState>
+  taskTerminalStates?: ReadonlyMap<string, ToolState>,
+  deferred?: ReadonlySet<string>
 ): ChatStreamEvent {
   if (event.kind === 'tool-input-start') {
     const normalized = nameFromSdk(unwrapCursorMcpToolCall(event.toolName, undefined).toolName)
@@ -78,6 +82,12 @@ export function normalizeCursorToolEvent(
   if (event.kind === 'tool-call') {
     const unwrapped = unwrapCursorMcpToolCall(event.toolName, event.input)
     const normalized = nameFromSdk(unwrapped.toolName)
+    if (normalized === 'call_tool' && deferred) {
+      const input = unwrapped.input as { name?: unknown; arguments?: unknown } | null
+      if (typeof input?.name === 'string' && deferred.has(input.name)) {
+        return { ...event, toolName: input.name, input: input.arguments }
+      }
+    }
     if (normalized === event.toolName && unwrapped.input === event.input) return event
     return { ...event, toolName: normalized, input: unwrapped.input }
   }
@@ -93,6 +103,7 @@ export interface CursorToolBridge {
 
   toolSignature: string
   toolNames: string[]
+  deferred: ReadonlySet<string>
   nameFromSdk: (name: string) => string
 
   takeToolOutput: (toolCallId: string) => ToolOutput | undefined
@@ -194,7 +205,14 @@ export async function buildCursorToolBridge(args: BuildCursorToolBridgeArgs): Pr
   const { tools, signal } = args
   const customTools: Record<string, SDKCustomTool> = {}
   const toolNames: string[] = []
+  const deferred = new Map<string, SDKCustomTool>()
   const canonicalOutputs = new Map<string, ToolOutput>()
+
+  // The SDK reports a refused call as completed. Retain the error for the mapper to close the card.
+  function refuse(toolCallId: string | undefined, text: string): SDKCustomToolResult {
+    if (toolCallId) canonicalOutputs.set(toolCallId, { text, isError: true })
+    return { content: [{ type: 'text', text }], isError: true }
+  }
 
   for (const [name, definition] of Object.entries(tools)) {
     const aiTool = definition as Tool
@@ -206,7 +224,7 @@ export async function buildCursorToolBridge(args: BuildCursorToolBridgeArgs): Pr
     const jsonSchema = (await schema.jsonSchema) as Record<string, SDKJsonValue>
     toolNames.push(name)
 
-    customTools[name] = {
+    const callback: SDKCustomTool = {
       description,
       inputSchema: jsonSchema,
       execute: async (rawArgs, context) => {
@@ -219,13 +237,7 @@ export async function buildCursorToolBridge(args: BuildCursorToolBridgeArgs): Pr
           const validation = await schema.validate(args)
           if (!validation.success) {
             const message = validation.error instanceof Error ? validation.error.message : String(validation.error)
-            const text = `Invalid arguments for "${name}": ${message}`
-            // The SDK reports a refused call as completed, so the mapper needs the canonical error to close the card.
-            canonicalOutputs.set(toolCallId, { text, isError: true })
-            return {
-              content: [{ type: 'text', text }],
-              isError: true,
-            }
+            return refuse(toolCallId, `Invalid arguments for "${name}": ${message}`)
           }
           parsed = validation.value as Record<string, SDKJsonValue>
         }
@@ -261,15 +273,61 @@ export async function buildCursorToolBridge(args: BuildCursorToolBridgeArgs): Pr
         return applyCursorErrorStatus(toSdkResult(stripToolOutputMetadata(modelOutput)), toolOutputIsError(canonical))
       },
     }
+    if (isDeferredLoadingTool(aiTool.metadata)) deferred.set(name, callback)
+    else customTools[name] = callback
   }
 
-  const toolSignature = hashCursorToolSignature(toolNames)
+  // Cursor fixes custom-user-tools for the entire send. Keep the actual callbacks private and
+  // forward only to ones whose schemas were requested on this run, including on resumed agents.
+  if (deferred.size) {
+    const loaded = new Set<string>()
+    customTools[APP_TOOL_SCHEMAS] = {
+      description:
+        'Read app tool schemas by exact name before using call_tool. Load again each turn.\n' +
+        appToolIndex(tools, deferred.keys()),
+      inputSchema: (await asSchema(appSchemaRequest).jsonSchema) as Record<string, SDKJsonValue>,
+      execute: (input, context) => {
+        signal.throwIfAborted()
+        const parsed = appSchemaRequest.safeParse(input)
+        if (!parsed.success || parsed.data.names.some((name) => !deferred.has(name))) {
+          return refuse(context.toolCallId, 'Request 1 to 25 exact names from the app tool index.')
+        }
+        const names = [...new Set(parsed.data.names)]
+        const schemas = names.map((name) => {
+          const { description, inputSchema } = deferred.get(name)!
+          return { name, description, inputSchema }
+        })
+        for (const name of names) loaded.add(name)
+        return toSdkResult(schemas)
+      },
+    }
+    customTools.call_tool = {
+      description: 'Run an app tool loaded by get_tool_schemas this turn. Match its schema exactly.',
+      inputSchema: {
+        type: 'object',
+        properties: { name: { type: 'string' }, arguments: { type: 'object', additionalProperties: true } },
+        required: ['name', 'arguments'],
+        additionalProperties: false,
+      },
+      execute: ({ name, arguments: input }, context) => {
+        signal.throwIfAborted()
+        const callback = typeof name === 'string' && loaded.has(name) && deferred.get(name)
+        if (!callback) return refuse(context.toolCallId, 'Load the app tool with get_tool_schemas first.')
+        if (!input || typeof input !== 'object' || Array.isArray(input)) {
+          return refuse(context.toolCallId, 'Pass the tool arguments as an object.')
+        }
+        return callback.execute(input, context)
+      },
+    }
+  }
 
-  const known = new Set(toolNames)
+  const toolSignature = hashCursorToolSignature(toolNames, [...deferred.keys()])
+  const known = new Set(Object.keys(customTools))
   return {
     customTools,
     toolSignature,
     toolNames: [...toolNames].sort(),
+    deferred: new Set(deferred.keys()),
     nameFromSdk: (name) => cursorNameFromSdk(name, known),
     takeToolOutput: (toolCallId) => {
       const output = canonicalOutputs.get(toolCallId)

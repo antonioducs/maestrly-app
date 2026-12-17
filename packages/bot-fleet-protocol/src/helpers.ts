@@ -395,6 +395,15 @@ export function fleetEnvironmentTile(index: number): FleetScreenArea {
   }
 }
 
+export const ANTIGRAVITY_OAUTH_CALLBACK = 'https://antigravity.google/oauth-callback'
+
+export function fleetAntigravityManualUrlAllowed(value: string): boolean {
+  return (
+    fleetLoginUrlAllowed('antigravity', value) &&
+    new URL(value).searchParams.get('redirect_uri') === ANTIGRAVITY_OAUTH_CALLBACK
+  )
+}
+
 /** True when a sign-in page belongs to the provider: the Mac opens nothing else a bot sends. */
 export function fleetLoginUrlAllowed(kind: FleetLoginKind, value: string): boolean {
   let url: URL
@@ -404,7 +413,23 @@ export function fleetLoginUrlAllowed(kind: FleetLoginKind, value: string): boole
     return false
   }
   if (url.protocol !== 'https:' || url.username || url.password) return false
-  if (kind === 'antigravity') return url.origin === 'https://accounts.google.com'
+  if (kind === 'antigravity') {
+    if (
+      value.length > 4096 ||
+      /[^\x21-\x7e]/.test(value) ||
+      url.hash ||
+      url.origin !== 'https://accounts.google.com' ||
+      !['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(url.pathname)
+    )
+      return false
+    const redirects = url.searchParams.getAll('redirect_uri')
+    if (redirects.length !== 1) return false
+    if (redirects[0] === ANTIGRAVITY_OAUTH_CALLBACK) return true
+    return (
+      /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+\/(?:auth\/callback)?$/.test(redirects[0]) &&
+      fleetLoginCallbackFromAuthUrl(value) !== null
+    )
+  }
   if (kind === 'codex') return url.origin === 'https://auth.openai.com'
   if (kind === 'claude')
     return ['https://claude.com', 'https://claude.ai', 'https://platform.claude.com'].includes(url.origin)

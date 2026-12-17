@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { chatDiag } from '../../src/main/chat/diag-log'
+import { buildCodexThreadHarness } from '../../src/main/chat/harness/adapters/codex'
 import { harnessRegistry } from '../../src/main/chat/harness/catalog'
 import { resolveChatHarness, resolveChatHarnessExecution } from '../../src/main/chat/harness/execution'
 import { resolveGitHubCopilotHarness } from '../../src/main/chat/harness/adapters/copilot'
@@ -6,6 +8,8 @@ import { offeredReasoningEfforts, serializableReasoningEffort } from '../../src/
 import { resolveHarness } from '../../src/main/chat/harness/resolver'
 import type { ChatProviderKind } from '../../src/shared/chat'
 import type { HarnessCapabilityClaims } from '../../src/shared/harness'
+
+vi.mock('../../src/main/chat/diag-log', () => ({ chatDiag: vi.fn() }))
 
 const OFFICIAL = 'https://api.openai.com/v1'
 const registry = harnessRegistry()
@@ -42,7 +46,8 @@ describe('harness resolver: identity matching', () => {
     expect(execution.promptProfile).toBe('maestrly-openai-gpt-6-astra@v1')
     expect(execution.harness.capabilities).toMatchObject({
       encryptedReasoning: true,
-      compaction: true,
+      compaction: false,
+      experimentalContext: false,
       steering: true,
     })
   })
@@ -167,13 +172,108 @@ describe('harness resolver: frozen executions', () => {
 })
 
 describe('harness resolver: capabilities and efforts', () => {
+  it.each(['codex-subscription', 'openai-responses'] as const)(
+    'never grants a behavior-only profile extra capabilities from positive runtime facts on %s',
+    (kind) => {
+      const options = {
+        adapterCapabilities: codexAdapter,
+        runtimeCapabilities: { experimentalContext: true, compaction: true, reasoningContext: true },
+      }
+      const baseline = resolveChatHarness(kind, 'unprofiled', OFFICIAL, { adapterCapabilities: codexAdapter }).harness
+      const profile = resolveChatHarness(kind, 'claude-opus-5', OFFICIAL, options).harness
+      expect(profile.profileId).toBe('claude-opus-5')
+      expect(profile.modelCapabilities).toEqual(baseline.modelCapabilities)
+      expect(profile.capabilities).toEqual(baseline.capabilities)
+    }
+  )
+
+  it.each([
+    ['gpt-5.6-sol', 'unsupported-transport'],
+    ['gpt-6-astra', 'disabled'],
+  ])('uses the complete default Codex contract for %s (%s)', (modelId, reason) => {
+    for (const runtimeCapabilities of [{}, { parallelTools: false, experimentalContext: true }]) {
+      const options = { flags: { 'chat.astraHarness': false }, adapterCapabilities: codexAdapter, runtimeCapabilities }
+      const fallback = resolveChatHarness('codex-subscription', 'gpt-6-luna', undefined, options)
+      const actual = resolveChatHarness('codex-subscription', modelId, undefined, options)
+      expect(actual).toEqual({ ...fallback, harness: { ...fallback.harness, reason } })
+    }
+  })
+
+  it.each(['unprofiled', 'gpt-5.6-sol', 'gpt-6.3-astra'])('keeps portable Codex controls for %s', (modelId) => {
+    const thread = buildCodexThreadHarness({
+      modelId,
+      flags: {},
+      eligibleChatGptSession: true,
+      ephemeral: false,
+      requestUserInputAsyncAvailable: true,
+      turnSteerAvailable: true,
+      turnSettingsUpdateAvailable: true,
+      runtimeCapabilities: { experimentalContext: true, compaction: true },
+      runtimeReasoningEfforts: ['high', 'persistent'],
+      reasoningEffort: 'persistent',
+    })
+    expect(thread).toMatchObject({
+      modelHarnessProfileId: 'openai-default-v1',
+      reasoningEffort: 'persistent',
+      asyncQuestionGuidance: true,
+      nativeCompactionFirst: false,
+      experimentalContextEnabled: false,
+      declaresExperimentalContext: false,
+    })
+    expect(thread.capabilities).toEqual({
+      steering: true,
+      configurationUpdates: true,
+      parallelTools: true,
+      asyncTools: true,
+      responsesTools: false,
+      persistedReasoning: false,
+      encryptedReasoning: false,
+      reasoningContext: false,
+      compaction: false,
+      experimentalContext: false,
+    })
+  })
+
+  it('keeps runtime and adapter denials local to each resolution of the same Codex contract', () => {
+    const resolve = (runtimeCapabilities: HarnessCapabilityClaims, adapterCapabilities: HarnessCapabilityClaims) =>
+      resolveChatHarness('codex-subscription', 'gpt-6.2-sol', undefined, { runtimeCapabilities, adapterCapabilities })
+    const denied = resolve(
+      { parallelTools: false, asyncTools: false },
+      { ...codexAdapter, steering: false, configurationUpdates: false }
+    )
+    const allowed = resolve({}, codexAdapter)
+    expect(Object.values(denied.harness.capabilities)).not.toContain(true)
+    expect(allowed.capabilities).toMatchObject({
+      midTurnSteering: true,
+      liveReasoningUpdate: true,
+      asyncTools: true,
+      parallelTools: true,
+    })
+    expect(allowed.harness.capabilities.parallelTools).toBe(true)
+    expect(denied.harness.definitionHash).toBe(allowed.harness.definitionHash)
+    expect(Object.values(resolve({}, {}).harness.capabilities)).not.toContain(true)
+  })
+
+  it.each([
+    ['codex-subscription', 'gpt-6.3-astra', 'persistent', 'gpt-6.3-astra'],
+    ['antigravity-subscription', 'gemini-4-neon', 'xhigh', 'default'],
+  ] as const)('keeps the runtime catalog authoritative for %s / %s', (kind, modelId, effort, profileId) => {
+    const catalog = ['low', 'high', effort]
+    const { harness } = resolveChatHarness(kind, modelId, undefined, { runtimeReasoningEfforts: catalog })
+    expect(harness.profileId).toBe(profileId)
+    expect(harness.reasoning.manifestEfforts).toBeNull()
+    expect(harness.reasoning.effectiveEfforts).toEqual(catalog)
+    expect(offeredReasoningEfforts(harness.reasoning, catalog)).toEqual(catalog)
+    expect(serializableReasoningEffort(harness.reasoning, effort)).toBe(effort)
+  })
+
   it('lets an explicit runtime false disable a manifest capability', () => {
     const execution = resolveChatHarness('codex-subscription', 'gpt-6-astra', undefined, {
-      runtimeCapabilities: { experimentalContext: false, parallelTools: false },
+      runtimeCapabilities: { reasoningContext: false, parallelTools: false },
       adapterCapabilities: codexAdapter,
     })
-    expect(execution.harness.modelCapabilities.experimentalContext).toBe(false)
-    expect(execution.harness.capabilities.experimentalContext).toBe(false)
+    expect(execution.harness.modelCapabilities.reasoningContext).toBe(false)
+    expect(execution.harness.capabilities.reasoningContext).toBe(false)
     expect(execution.harness.capabilities.parallelTools).toBe(false)
   })
 
@@ -213,6 +313,37 @@ describe('harness resolver: capabilities and efforts', () => {
     expect(gateway.harness.reason).toBe('unsupported-endpoint')
     expect(gateway.harness.runtime.promptCacheTtl).toBeNull()
     expect(gateway.capabilities.responseItems).toBe(true)
+  })
+})
+
+describe('harness fallback diagnostics', () => {
+  it('records one event per successful fallback without exposing endpoint data or logging the pure resolver', () => {
+    const diag = vi.mocked(chatDiag).mockClear()
+    behavior('claude-sonnet-4')
+    resolveChatHarnessExecution('codex-subscription', 'gpt-6-luna', undefined, { metadataOnly: true })
+    resolveChatHarnessExecution('openai-responses', 'gpt-6-astra', OFFICIAL)
+    resolveChatHarnessExecution('claude-subscription', 'unknown', undefined, {
+      frozen: true,
+      frozenBehaviorProfileId: 'missing',
+    })
+    expect(diag).not.toHaveBeenCalled()
+    resolveChatHarnessExecution('openai-responses', 'alias', 'https://gateway.example/v1?private=test', {
+      resolvedModelId: 'gpt-6.3-astra',
+    })
+    expect(diag).toHaveBeenCalledExactlyOnceWith({
+      kind: 'harness-profile-fallback',
+      transport: 'openai-responses',
+      model: 'gpt-6.3-astra',
+      reason: 'unsupported-endpoint',
+    })
+    resolveChatHarnessExecution('codex-subscription', 'gpt-5.6-sol')
+    expect(diag).toHaveBeenCalledTimes(2)
+    expect(diag).toHaveBeenLastCalledWith({
+      kind: 'harness-profile-fallback',
+      transport: 'codex-subscription',
+      model: 'gpt-5.6-sol',
+      reason: 'unsupported-transport',
+    })
   })
 })
 
