@@ -1,10 +1,12 @@
 import type { ToolSet } from 'ai'
+import { tMain } from '../../i18n'
 import { getConversation } from '../../store'
 import type { ChatModelRef } from '../../../shared/chat'
 import type { SubagentExecutionSnapshotV1 } from '../../../shared/subagent-profiles'
 import type { AcpPromptUsage } from '../acp/protocol'
 import { isAcpMessageChunk } from '../acp/protocol'
 import type { ChatAgent } from '../agents'
+import { chatDiag } from '../diag-log'
 import { resolveAntigravityHarness } from '../harness/adapters/antigravity'
 import type { ResolvedHarness } from '../harness/types'
 import { describeEphemeralToolImage } from '../image-interpreter'
@@ -23,7 +25,7 @@ import {
   createAntigravityApiFailureHold,
   isAntigravityHarnessLost,
 } from './errors'
-import { type AntigravityHostToolset, registerAntigravityHostToolset } from './host-mcp'
+import { type AntigravityHostToolset, createMediaReplyTracker, registerAntigravityHostToolset } from './host-mcp'
 import {
   antigravitySessionMeta,
   type AntigravityAccountIdentity,
@@ -61,7 +63,7 @@ export interface RunAntigravitySubagentArgs {
   /** MCP and app tools, which the catalog lists without schemas when it outgrows its budget. */
   deferrableToolNames?: ReadonlySet<string>
   allowSkillLoader?: boolean
-  /** Override for mid-turn image steering ack timeout (primarily for tests). */
+  /** Override for the initial mid-turn media acknowledgment threshold (primarily for tests). */
   steerAckTimeoutMs?: number
   progress?: (line: string) => void
   onTextUpdate?: SubagentTextUpdateHandler
@@ -177,6 +179,7 @@ async function runAntigravitySubagentOnce(
     await client.request('session/set_config_option', { sessionId: id, configId: 'model', value: modelValue })
 
     let text = ''
+    const mediaReply = createMediaReplyTracker(() => text)
     let failure = null as Error | null
     const emitText = createSubagentTextEmitter(args.onTextUpdate)
     const apiFailure = createAntigravityApiFailureHold<string>()
@@ -231,7 +234,9 @@ async function runAntigravitySubagentOnce(
         toolsStarted++
         args.progress?.(`${toolName} started`)
       },
-      onToolResult: () => undefined,
+      onToolResult: ({ output, isError }) => {
+        if (!isError) mediaReply.record(output)
+      },
     })
     args.progress?.(`Starting subagent ${args.agentName}`)
     const { result } = await turnPrompt.run([{ type: 'text', text: prompt }])
@@ -251,6 +256,10 @@ async function runAntigravitySubagentOnce(
     }
     if (result.stopReason === 'refusal') {
       return { result: { text, error: 'Google declined to answer this request.', model, ...(usage ? { usage } : {}) } }
+    }
+    if (result.stopReason === 'end_turn' && mediaReply.missing()) {
+      chatDiag({ kind: 'antigravity-media-no-reply', conv: args.conversationId, subagent: true })
+      return { result: { text, error: tMain('main')('antigravity.mediaNoReply'), model, ...(usage ? { usage } : {}) } }
     }
     return { result: { text: text.trim() || '(the subagent returned no text)', model, ...(usage ? { usage } : {}) } }
   } catch (error) {

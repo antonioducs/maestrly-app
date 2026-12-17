@@ -631,6 +631,83 @@ describe('conversation dispatch tool surface', () => {
       expect(confirm).not.toHaveBeenCalled()
       expect(h.dispatchBatch).not.toHaveBeenCalled()
     })
+
+    it('refuses planFirst outside Maestro and refuses planFirst on read-only ask resources', async () => {
+      setupMaestro()
+      humanTurn('Abra uma conversa para esse card.')
+      const standardRuntime = conversationDispatchRuntimeFor('source', 'agent')!
+      const outside = await startConversationsTool.execute(
+        { tasks: [{ requestKey: 'T-1', title: 'Task', prompt: 'Do it', planFirst: true }] },
+        context({ conversationDispatch: standardRuntime })
+      )
+      expect(outside).toEqual({
+        ok: false,
+        error: 'planFirst is only accepted in Maestro conversations',
+        items: [],
+      })
+
+      h.getConversationMaestroConfig.mockReturnValue({
+        config: {
+          version: 2,
+          strategy: 'balanced',
+          pool: [
+            ...POOL,
+            {
+              id: 'reviewer',
+              label: 'Reviewer',
+              enabled: true,
+              description: 'Read-only review',
+              mode: 'ask' as const,
+              specialties: ['review'],
+              candidates: [],
+            },
+            {
+              id: 'architect',
+              label: 'Architect',
+              enabled: true,
+              description: 'Plans first',
+              mode: 'plan' as const,
+              specialties: ['architecture'],
+              candidates: [],
+            },
+          ],
+        },
+        source: 'global',
+        diagnostics: [],
+        hasConversationOverride: false,
+      })
+      hostTurn()
+      const maestroRuntime = conversationDispatchRuntimeFor('source', 'maestro')!
+      const result = await startConversationsTool.execute(
+        {
+          tasks: [
+            { requestKey: 'T-ask', title: 'Review', prompt: 'Inspect.', agent: 'reviewer', planFirst: true },
+            { requestKey: 'T-agent', title: 'Backend', prompt: 'Plan backend.', agent: 'builder', planFirst: true },
+            { requestKey: 'T-design', title: 'UI', prompt: 'Plan UI.', agent: 'designer', planFirst: true },
+            { requestKey: 'T-plan', title: 'Arch', prompt: 'Plan arch.', agent: 'architect' },
+          ],
+        },
+        context({ conversationDispatch: maestroRuntime })
+      )
+      expect(result.ok).toBe(true)
+      expect(result.items[0]).toMatchObject({
+        requestKey: 'T-ask',
+        status: 'failed',
+        error: 'planFirst cannot be used with read-only ask resources',
+      })
+      expect(h.ensureSwarmTasks).toHaveBeenCalledWith('source', [
+        { key: 'T-agent', title: 'Backend', resourceId: 'builder', implementMode: 'agent' },
+        { key: 'T-design', title: 'UI', resourceId: 'designer', implementMode: 'design' },
+        { key: 'T-plan', title: 'Arch', resourceId: 'architect', implementMode: 'agent' },
+      ])
+      const dispatchedTasks = h.dispatchBatch.mock.calls[0][0].batch.tasks
+      expect(dispatchedTasks).toHaveLength(3)
+      for (const task of dispatchedTasks) {
+        expect(task.settings.mode).toBe('plan')
+        expect(task.planFirst).toBeUndefined()
+        expect(task.prompt).toContain('review_plan')
+      }
+    })
   })
 
   it('asks the person before a request that is not explicit and starts nothing without an answer', async () => {

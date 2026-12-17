@@ -2523,6 +2523,8 @@ export default {
     reviewCheckResolved_other: 'Revisão: os {{count}} comentários foram atendidos nesta versão.',
     reviewCheckOpen_one: 'Revisão: {{count}} comentário continua aberto nesta versão. Veja a conversa.',
     reviewCheckOpen_other: 'Revisão: {{count}} comentários continuam abertos nesta versão. Veja a conversa.',
+    managedByMaestroBanner:
+      'Aguardando decisão do Maestro — o orquestrador vai aprovar, pedir revisões ou cancelar este plano.',
     discard: 'Descartar plano',
   },
 

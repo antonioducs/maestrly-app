@@ -43,7 +43,7 @@ import { responseDurationMs } from '../../../shared/response-duration'
 import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
 import type { AppToolGroup } from '../../../shared/app-tool-groups'
-import { stagePlan } from '../../plan-broker'
+import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
 import { describeEphemeralToolMedia } from '../media-interpreter'
@@ -771,6 +771,16 @@ function turnSections(
       subagentCatalog(agents, input.conversationId, capabilityBehaviorFor(input.mode) !== 'agent') ||
       'No subagents enabled.',
     maestrly_swarm: input.mode === 'maestro' && maestro ? renderMaestroSwarmSection(maestro) : '',
+    // Worker provenance is per turn. Other turns omit it, like the swarm section.
+    maestrly_worker:
+      input.conversationId && currentMaestroWorkerTurn(input.conversationId)
+        ? 'This turn runs on behalf of the Maestro orchestrator. Do not ask the user questions; report missing ' +
+          'decisions or blockers in your final answer.' +
+          (input.mode === 'plan'
+            ? ' The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a ' +
+              'new turn to implement it.'
+            : '')
+        : '',
   }
 }
 
@@ -1569,6 +1579,11 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
       }
     })
     try {
+      if (currentMaestroWorkerTurn(route.conversationId)) {
+        throw new Error(
+          'Interactive user questions are unavailable in Maestro worker turns. Report missing decisions or blockers to the Maestro orchestrator in your final answer.'
+        )
+      }
       if (isBotMode() && questions.some((question) => question.isSecret)) {
         throw new Error('Secret questions are not supported in fleet bot mode. Continue without requesting secrets.')
       }
@@ -2146,6 +2161,8 @@ async function buildDynamicTools(
     // ALL Maestrly skills (`.agents` + `.claude`) enter the same host-owned ToolSet above. Codex's
     // NATIVE catalog is disabled in all modes (`skills.include_instructions: false`).
     if (!isBotMode()) {
+      // The declaration stays stable across turns. Worker provenance only gates execution.
+      const isMaestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
       const schema = asSchema(reviewPlanTool.parameters)
       const review: DynamicToolRuntime = {
         spec: {
@@ -2156,19 +2173,19 @@ async function buildDynamicTools(
         },
         execute: async (input) => {
           const parsed = reviewPlanTool.parameters.parse(input)
-          stagePlan({
-            agentId: args.conversationId,
+          const target = stageChatPlan({
+            conversationId: args.conversationId,
             cwd: args.cwd,
             plan: parsed.plan,
             title: parsed.title,
           })
           state.planSubmitted = true
           state.requestTurnStop()
-          return reviewPlanTool.toModelText(parsed, { staged: true })
+          return reviewPlanTool.toModelText(parsed, { staged: true, target })
         },
       }
       declarations.push(review.spec)
-      if (args.mode !== 'ask') runtimes.push(review)
+      if (args.mode !== 'ask' && (!isMaestroWorker || args.mode === 'plan')) runtimes.push(review)
     }
     if (autonomousPolicy(args.conversationId))
       for (let i = runtimes.length - 1; i >= 0; i--) {
@@ -2941,7 +2958,7 @@ export async function runCodexSubscriptionChat(
       ...DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG,
       ...CODEX_NATIVE_INTEGRATIONS_OFF,
       ...nativeConfig,
-      ...(autonomousPolicy(args.conversationId)
+      ...(autonomousPolicy(args.conversationId) || currentMaestroWorkerTurn(args.conversationId)
         ? {
             'features.default_mode_request_user_input': false,
           }

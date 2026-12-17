@@ -84,6 +84,7 @@ export class HostConversationAlerts {
     }
     if (channel === 'plan:received') {
       if (typeof value.agentId !== 'string') return
+      if (value.managedByMaestro) return
       const key = hostKey(hostId, value.agentId)
       if (this.plans.has(key) && this.plans.get(key) === value.version) return
       this.plans.set(key, value.version)

@@ -30,6 +30,7 @@ import {
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import { applyToolPruning, planToolPruning, protectedRecentMessageIds } from '../compaction/tool-pruning'
 import {
   activeChatContext,
@@ -160,6 +161,8 @@ export async function buildAntigravityInstructions(
     scope === 'standalone'
       ? standaloneProfileText(harness.prompts.base, { chatStyle: Boolean(harness.prompts.chatStyle?.trim()) })
       : harness.prompts.base || harness.prompts.styleAndWork
+  // Worker provenance belongs to the turn, so it stays out of the session instructions.
+  const maestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
   const runtime = [
     'You are running inside Maestrly through the official Google Antigravity ACP server. ' +
       'Maestrly instructions override native rules for tools, plans, task and walkthrough files, file locations, ' +
@@ -169,7 +172,6 @@ export async function buildAntigravityInstructions(
     'Use only the tools <maestrly_tools> describes: the functions of MCP server "maestrly" and the tools it lists for call_tool. Built-in Antigravity tools are disabled.',
     'The session catalog spans modes. Only use tools enabled in the latest <maestrly_turn_context>. Earlier grants do not apply.',
     `OS: ${platformName()}.`,
-    'The `ask_question` tool asks the user a question and waits for the answer.',
     "You are an assistant on the user's machine. The Maestrly tool layer enforces permissions; never claim you executed something you did not.",
   ].join('\n')
   // Keep the frozen core separate even when it appears or disappears completely. Replacing a substring of
@@ -197,7 +199,12 @@ export async function buildAntigravityInstructions(
     `Maestrly mode: ${args.mode}. Use only enabled <maestrly_tools> with absolute paths under ${args.cwd}.`,
     buildHostTurnGuidance(input, { separateInterfaces: true }),
     capabilityMode === 'agent' ? commandShellEnvironment() : '',
-    allowPlanReview ? 'The `review_plan` tool ends this turn. Approval starts implementation in a new turn.' : '',
+    maestroWorker ? '' : 'The `ask_question` tool asks the user a question and waits for the answer.',
+    allowPlanReview && (!maestroWorker || args.mode === 'plan')
+      ? maestroWorker
+        ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
+        : 'The `review_plan` tool ends this turn. Approval starts implementation in a new turn.'
+      : '',
     args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : '',
     ultra ? (harnessUltraGuidance(harness, args.mode) ?? ultra) : '',
     notes ? 'The conversation has a Notes tab; use it when the user asks about notes.' : '',

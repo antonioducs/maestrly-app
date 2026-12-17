@@ -7,6 +7,7 @@
  */
 import { z } from 'zod'
 import { isBotMode } from '../../fleet/instance/config'
+import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import { defineTool } from './util'
 
 const parameters = z.object({
@@ -14,7 +15,7 @@ const parameters = z.object({
   title: z.string().optional().describe('A short title for the plan.'),
 })
 
-export const reviewPlanTool = defineTool<typeof parameters, { staged: boolean }>({
+export const reviewPlanTool = defineTool<typeof parameters, { staged: boolean; target?: 'maestro' | 'user' }>({
   name: 'review_plan',
   description:
     'Submit the final plan in Plan mode. In Agent, Design or Maestro mode, use only when the user asks to ' +
@@ -23,11 +24,18 @@ export const reviewPlanTool = defineTool<typeof parameters, { staged: boolean }>
   parameters,
   execute: async (args, ctx) => {
     if (isBotMode() || !ctx.submitPlan) return { staged: false }
-    return { staged: ctx.submitPlan(args.plan, args.title) }
+    const staged = ctx.submitPlan(args.plan, args.title)
+    if (staged && currentMaestroWorkerTurn(ctx.conversationId)) {
+      return { staged: true, target: 'maestro' as const }
+    }
+    return { staged }
   },
   toModelText: (_args, result) =>
     result.staged
-      ? 'Plan submitted to the user for review. This turn is over — do not continue. The user will decide in the ' +
-        'Plan tab; approving it will start a new turn to implement it.'
+      ? result.target === 'maestro'
+        ? 'Plan submitted to the Maestro orchestrator for review. This turn is over — do not continue. The ' +
+          'orchestrator will approve, request revisions, or cancel it.'
+        : 'Plan submitted to the user for review. This turn is over — do not continue. The user will decide in the ' +
+          'Plan tab; approving it will start a new turn to implement it.'
       : 'Plan review is not available in this context.',
 })

@@ -177,8 +177,9 @@ provided by the server.
 Starting with Antigravity CLI `1.5.27`, the ACP `initialize` response advertises
 `agentCapabilities.promptCapabilities.audio: true` alongside `image` and
 `embeddedContext`. When the connected CLI advertises that capability, Maestrly
-delivers user attachments, `@file` media mentions, and `read_media` tool results
-natively over ACP:
+delivers user attachments and `read_media` tool results natively over ACP.
+[`@file` references](chat-context.md#file-and-folder-references) send only the
+path.
 
 - Images use ACP `image` content blocks.
 - Audio files (`wav`, `mp3`, `m4a`, `ogg`, `webm`, `flac`) use ACP `audio`
@@ -188,7 +189,11 @@ natively over ACP:
   local storage paths are never sent to the server.
 - Tool results carrying images or audio larger than 10 KiB, or any video, are
   delivered mid-turn via ACP steering so the model inspects the original media
-  bytes directly.
+  bytes directly. Maestrly waits up to 30 seconds for delivery confirmation.
+  This limit applies only to the handoff. If delivery fails, Maestrly tries the
+  configured interpreter or tells the model to continue with the information
+  available. If the turn ends without a reply after a media result, Maestrly
+  shows an error and starts a fresh session on the next turn.
 
 Older installations below `1.5.27` do not advertise `promptCapabilities.audio`
 and degrade cleanly to the configured multimodal interpreter or a text notice.

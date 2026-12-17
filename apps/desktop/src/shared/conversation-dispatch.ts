@@ -139,6 +139,12 @@ export const conversationDispatchTaskSchema = z
     agent: identifier
       .optional()
       .describe('Maestro conversations only: id of the enabled Agent Pool resource that runs this task. Replaces settings.'),
+    planFirst: z
+      .boolean()
+      .optional()
+      .describe(
+        'Maestro conversations only: start an agent or design worker in read-only plan mode first so it submits a plan to the orchestrator via review_plan before implementing.'
+      ),
     placement: conversationDispatchPlacementSchema.optional().describe('Overrides the batch placement.'),
     reportBack: z.boolean().optional().describe('Overrides the batch reportBack.'),
   })

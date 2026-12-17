@@ -22,6 +22,7 @@ import { buildProjectContext } from '../project-context'
 import { environmentLine } from '../tools/command-shell'
 import { listEffectiveAgents } from '../virtual-subagents'
 import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import type { CursorAgentBinding } from './session-store'
 
 export interface CursorBindingCompatibilityInput {
@@ -154,15 +155,20 @@ export async function buildCursorHarnessContext(
     envContext: environment,
     generatedInterfaces: generatedInterfacesEnabled(),
   }).stablePrefix
+  const maestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
   const instructions = [
     basePrompt,
     'You are running inside Maestrly through the official Cursor Agent SDK runtime.',
     `Maestrly mode: ${args.mode}.`,
     'Use only the supplied custom tools.',
-    ...(allowPlanReview
-      ? ['The `review_plan` tool ends this turn. Approval starts implementation in a new turn.']
+    ...(allowPlanReview && (!maestroWorker || args.mode === 'plan')
+      ? [
+          maestroWorker
+            ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
+            : 'The `review_plan` tool ends this turn. Approval starts implementation in a new turn.',
+        ]
       : []),
-    'The `ask_question` tool asks the user a question and waits for the answer.',
+    ...(maestroWorker ? [] : ['The `ask_question` tool asks the user a question and waits for the answer.']),
     // The Maestrly base layout already carries the contract and the memory guidance.
     ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
     ...(ultra ? [harnessUltraGuidance(harness, args.mode) ?? ultra] : []),

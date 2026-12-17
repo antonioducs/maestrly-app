@@ -272,7 +272,7 @@ describe('Antigravity isolated prompts & host MCP steering for audio/video', () 
     expect(fake.requests('session/prompt')).toHaveLength(0)
   })
 
-  it('steers oversized audio (> 10 KiB) and video from host MCP tools via deliverToolMedia', async () => {
+  async function mediaHost(delivered: boolean, description?: string) {
     const largeAudio = cacheEphemeralToolMedia(LARGE_WAV_BYTES, 'audio', 'audio/wav', { name: 'long.wav' })!
     const video = cacheEphemeralToolMedia(MP4_BYTES, 'video', 'video/mp4', { name: 'clip.mp4' })!
     const tools: ToolSet = {
@@ -296,8 +296,9 @@ describe('Antigravity isolated prompts & host MCP steering for audio/video', () 
       supportsVideo: true,
       deliverToolMedia: async (payload) => {
         steered.push(payload)
-        return true
+        return delivered
       },
+      describeMedia: async () => (description ? { text: description } : null),
       onToolStart: () => {},
       onToolResult: () => {},
     })
@@ -317,6 +318,22 @@ describe('Antigravity isolated prompts & host MCP steering for audio/video', () 
       return ((await response.json()) as { result: { content: Array<Record<string, unknown>> } }).result
     }
 
+    return { toolset, call, steered }
+  }
+
+  it.each([undefined, 'The clip shows a kite.'])('reports failed delivery with description %s', async (description) => {
+    const { toolset, call } = await mediaHost(false, description)
+    try {
+      const result = JSON.stringify((await call('video')).content)
+      expect(result).toContain(description ?? 'Continue with the available information')
+      expect(result).not.toMatch(/does not accept|cannot process|attached in the following message/)
+    } finally {
+      toolset.dispose()
+    }
+  })
+
+  it('steers oversized audio (> 10 KiB) and video from host MCP tools via deliverToolMedia', async () => {
+    const { toolset, call, steered } = await mediaHost(true)
     const audioRes = await call('audio')
     const videoRes = await call('video')
     expect(steered).toHaveLength(2)

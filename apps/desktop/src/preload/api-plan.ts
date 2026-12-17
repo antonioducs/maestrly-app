@@ -32,8 +32,10 @@ export interface PlanReceived {
   cwd: string
   plan: string
   planFilePath?: string
+  title?: string
   version: number
   previousPlan: string | null
+  managedByMaestro?: { orchestratorConversationId: string }
 }
 
 // The transport parameter keeps Electron's name on purpose: see ipc-transport.ts.

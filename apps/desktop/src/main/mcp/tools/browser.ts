@@ -38,6 +38,20 @@ export function registerBrowserTools(ctx: McpToolContext): void {
     const control = controlFor(extra)
     return withBrowserLease((lease) => operation(lease.page, control))
   }
+  const recordBrowserProgress = async (
+    browser: bc.BrowserPage,
+    control: bc.BrowserControlOperationOptions
+  ): Promise<void> => {
+    const progress = browserProgress.getStore()
+    if (!progress) return
+    try {
+      const state = await bc.pageProgress(browser, { ...control, timeoutMs: EVALUATE_PROGRESS_TIMEOUT_MS })
+      if (state) progress.hash = browserProgressHash(browser.getURL(), state)
+    } catch {
+      // The action already ran. A missing observation falls back to comparing its result alone.
+    }
+    control.signal?.throwIfAborted()
+  }
 
   server.registerTool(
     'browser_navigate',
@@ -266,6 +280,7 @@ export function registerBrowserTools(ctx: McpToolContext): void {
     async ({ key, modifiers }, extra) => {
       return withBrowserActivity(extra, async (browser, control) => {
         await bc.pressKey(browser, key, modifiers, control)
+        await recordBrowserProgress(browser, control)
         const combo = modifiers?.length ? `${modifiers.join('+')}+${key}` : key
         return { content: [{ type: 'text', text: t('returns.browser.key', { combo }) }] }
       })
@@ -349,16 +364,7 @@ export function registerBrowserTools(ctx: McpToolContext): void {
     async ({ expression }, extra) => {
       return withBrowserActivity(extra, async (browser, control) => {
         const r = await bc.evaluate(browser, expression, control)
-        const progress = browserProgress.getStore()
-        if (progress) {
-          try {
-            const { x, y } = await bc.scrollPosition(browser, { ...control, timeoutMs: EVALUATE_PROGRESS_TIMEOUT_MS })
-            if (Number.isFinite(x) && Number.isFinite(y)) progress.hash = browserProgressHash(browser.getURL(), x, y)
-          } catch {
-            // The script already ran. A missing observation falls back to comparing its result alone.
-          }
-          control.signal?.throwIfAborted()
-        }
+        await recordBrowserProgress(browser, control)
         return { content: [{ type: 'text', text: r.value }] }
       })
     }

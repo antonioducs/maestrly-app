@@ -83,6 +83,7 @@ function makeTask(patch: Partial<MaestroSwarmTask> = {}): MaestroSwarmTask {
     conversationId: 'conv-worker-1',
     branch: 'maestro/a',
     baseCommit: 'abc123',
+    implementMode: null,
     phase: 'implementing',
     changesReason: null,
     reviewRound: 0,
@@ -218,6 +219,8 @@ describe('Maestro swarm renderer contract', () => {
         ptBR: 'Parar a orquestradora e todas as conversas de worker em andamento?',
       },
       'maestro.swarm.phase.queued': { en: 'queued', ptBR: 'fila' },
+      'maestro.swarm.phase.planning': { en: 'planning', ptBR: 'planejando' },
+      'maestro.swarm.phase.plan_review': { en: 'plan review', ptBR: 'plano' },
       'maestro.swarm.phase.implementing': { en: 'implementing', ptBR: 'implementando' },
       'maestro.swarm.phase.delivered': { en: 'delivered', ptBR: 'entregue' },
       'maestro.swarm.phase.reviewing': { en: 'review', ptBR: 'review' },
@@ -226,6 +229,7 @@ describe('Maestro swarm renderer contract', () => {
       'maestro.swarm.phase.merged': { en: 'merged', ptBR: 'merged' },
       'maestro.swarm.phase.blocked': { en: 'blocked', ptBR: 'bloqueado' },
       'maestro.swarm.phase.failed': { en: 'failed', ptBR: 'falhou' },
+      'maestro.swarm.phase.cancelled': { en: 'cancelled', ptBR: 'cancelado' },
       'maestro.swarm.tabs.agents': { en: 'Agents', ptBR: 'Agentes' },
       'maestro.swarm.tabs.queue': { en: 'Queue', ptBR: 'Fila' },
       'maestro.swarm.tabs.history': { en: 'History', ptBR: 'Histórico' },
@@ -801,5 +805,53 @@ describe('MaestroActivityPillView tabs and closed indicator', () => {
     expect(openHtml).toContain('data-testid="maestro-history-tab"')
     expect(openHtml).toContain('maestro.swarm.stop')
     expect(openHtml).toContain('Task Alpha')
+  })
+
+  it('treats planning tasks as active (showing Stop swarm) and excludes cancelled tasks from progress denominator', () => {
+    const tasks = [
+      makeTask({ key: 'a', title: 'Task Planning', phase: 'planning' }),
+      makeTask({ key: 'b', title: 'Task Plan Review', phase: 'plan_review' }),
+      makeTask({ key: 'c', title: 'Task Merged', phase: 'merged' }),
+      makeTask({ key: 'd', title: 'Task Cancelled', phase: 'cancelled' }),
+    ]
+    const html = plain(
+      renderToStaticMarkup(
+        createElement(MaestroActivityPillView, {
+          tasks,
+          subagentSessions: [],
+          queue: EMPTY_MAESTRO_QUEUE_STATE,
+          open: true,
+          activeTab: 'agents',
+          stopping: false,
+          now: 1_700_000_000_000,
+          selectedIds: new Set<string>(),
+          expandedIds: new Set<string>(),
+          notice: null,
+          confirmingDismiss: false,
+          onToggleOpen: vi.fn(),
+          onClose: vi.fn(),
+          onSelectTab: vi.fn(),
+          onStopSwarm: vi.fn(),
+          onOpenConversation: vi.fn(),
+          onToggleSelect: vi.fn(),
+          onToggleSelectAll: vi.fn(),
+          onToggleExpand: vi.fn(),
+          onTogglePause: vi.fn(),
+          onCancelItems: vi.fn(),
+          onRequestDismissMerged: vi.fn(),
+          onCancelDismissMerged: vi.fn(),
+          onConfirmDismissMerged: vi.fn(),
+          onDismissNotice: vi.fn(),
+          onLoadMore: vi.fn(),
+          onRetry: vi.fn(),
+        })
+      )
+    )
+
+    expect(html).toContain('maestro.swarm.stop')
+    expect(html).toContain('maestro.swarm.progress {"merged":1,"total":3}')
+    expect(html).toContain('maestro.swarm.phase.planning')
+    expect(html).toContain('maestro.swarm.phase.plan_review')
+    expect(html).toContain('maestro.swarm.phase.cancelled')
   })
 })

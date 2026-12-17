@@ -263,6 +263,36 @@ export function forgetConversationPlans(conversationId: string): void {
   reconciled.delete(conversationId)
 }
 
+/**
+ * Latest undecided proposed plan for `conversationId`, plus the immediately preceding plan's text for revision diff
+ * reconstruction across restarts.
+ */
+export function latestProposedPlanWithPrevious(conversationId: string): {
+  version: number
+  title?: string
+  content: string
+  previousContent: string | null
+} | null {
+  reconcileWithTranscript(conversationId)
+  const all = rows(conversationId)
+  let proposedIndex = -1
+  for (let index = all.length - 1; index >= 0; index--) {
+    if (all[index]!.status === 'proposed') {
+      proposedIndex = index
+      break
+    }
+  }
+  if (proposedIndex < 0) return null
+  const current = all[proposedIndex]!
+  const previous = proposedIndex > 0 ? all[proposedIndex - 1]! : null
+  return {
+    version: current.version,
+    ...(current.title ? { title: current.title } : {}),
+    content: current.content,
+    previousContent: previous && current.version > 1 ? previous.content : null,
+  }
+}
+
 /** Test seam: forget which conversations were reconciled in this process. */
 export function resetPlanReconciliation(): void {
   reconciled.clear()

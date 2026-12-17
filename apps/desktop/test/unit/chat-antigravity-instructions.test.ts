@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closeDb, freshDb } from '../helpers/db'
 import { buildAntigravityInstructions } from '../../src/main/chat/antigravity-subscription/session'
 import { MAESTRO_SWARM_CONTRACT } from '../../src/main/chat/maestro-prompt'
+import { clearMaestroWorkerTurn, recordMaestroWorkerTurn } from '../../src/main/chat/maestro-worker-turn'
 import { createDefaultMaestroConfig, type MaestroTurnSnapshotV1 } from '../../src/shared/maestro'
 
 const h = vi.hoisted(() => ({ git: vi.fn() }))
@@ -122,6 +123,26 @@ describe('Antigravity instructions', () => {
     expect(instructions).toContain(`workspace and command cwd: ${cwd}`)
     expect(instructions).toContain('Use only the tools <maestrly_tools> describes')
     expect(instructions).toContain('Built-in Antigravity tools are disabled')
+  })
+
+  it('scope Maestro worker restrictions to the turn and keep the session hash', async () => {
+    const plan = await build({ mode: 'plan' })
+    expect(plan.turnReminder).toContain('`ask_question`')
+    expect(plan.turnReminder).toContain('Approval starts implementation in a new turn.')
+    const controller = new AbortController()
+    const token = {}
+    recordMaestroWorkerTurn({ token, conversationId: 'c1', orchestratorConversationId: 'o1', signal: controller.signal })
+    try {
+      const workerPlan = await build({ mode: 'plan' })
+      expect(workerPlan.turnReminder).not.toContain('`ask_question`')
+      expect(workerPlan.turnReminder).toContain('submits your plan to the Maestro orchestrator')
+      expect(workerPlan.instructionHash).toBe(plan.instructionHash)
+      const workerAgent = await build({ mode: 'agent' })
+      expect(workerAgent.turnReminder).not.toContain('`review_plan`')
+      expect(workerAgent.instructionHash).toBe(plan.instructionHash)
+    } finally {
+      clearMaestroWorkerTurn('c1', token)
+    }
   })
 
   it('give the Maestro orchestrator the swarm contract once and keep its skill catalog', async () => {

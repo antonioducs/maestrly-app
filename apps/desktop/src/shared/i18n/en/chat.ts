@@ -1930,6 +1930,7 @@ export default {
     mode: {
       agent: 'Agent',
       design: 'Design',
+      plan: 'Plan',
       ask: 'Ask',
     },
     specialties: 'Specialties',
@@ -2146,6 +2147,8 @@ export default {
       confirmStop: 'Stop the orchestrator and every running worker conversation?',
       phase: {
         queued: 'queued',
+        planning: 'planning',
+        plan_review: 'plan review',
         implementing: 'implementing',
         delivered: 'delivered',
         reviewing: 'review',
@@ -2154,6 +2157,7 @@ export default {
         merged: 'merged',
         blocked: 'blocked',
         failed: 'failed',
+        cancelled: 'cancelled',
       },
       tabsLabel: 'Maestro activity views',
       tabs: {

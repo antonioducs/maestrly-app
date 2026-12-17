@@ -1,7 +1,7 @@
 import { createContext, runInContext } from 'node:vm'
 import type { WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
-import { attachToView, scroll, setDialogBehavior } from '../../src/main/browser-control'
+import { attachToView, pageProgress, scroll, setDialogBehavior } from '../../src/main/browser-control'
 
 vi.mock('../../src/main/performance/metrics', () => ({ incrementPerformanceCounter: vi.fn() }))
 
@@ -72,5 +72,36 @@ describe('browser CDP strings stay data in JavaScript execution contexts', () =>
     await expect(scroll(b.wc, { container: text, y: 80 })).resolves.toMatchObject({ y: 80 })
     expect(b.querySelector).toHaveBeenCalledWith(text)
     expect(b.context.injected).toBe(false)
+  })
+
+  it('captures document and nested container scroll state in pageProgress', async () => {
+    const root = { scrollWidth: 1280, scrollHeight: 900, scrollLeft: 0, scrollTop: 0, parentElement: null }
+    const feed = { scrollWidth: 1000, scrollHeight: 4000, scrollLeft: 0, scrollTop: 0, parentElement: root }
+    const focused = { scrollWidth: 100, scrollHeight: 40, scrollLeft: 0, scrollTop: 0, parentElement: feed }
+    const context = createContext({
+      scrollX: 0,
+      scrollY: 0,
+      document: {
+        documentElement: root,
+        activeElement: focused,
+        getElementsByTagName: () => [root, feed, focused],
+      },
+    })
+    const sendCommand = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'Runtime.evaluate') return { result: { value: runInContext(String(params?.expression), context) } }
+      return {}
+    })
+    const wc = { debugger: { attach: vi.fn(), on: vi.fn(), sendCommand }, once: vi.fn() } as unknown as WebContents
+
+    const before = await pageProgress(wc)
+    expect(before).toEqual([0, 0, 1280, 900])
+
+    feed.scrollTop = 600
+    const scrolled = await pageProgress(wc)
+    expect(scrolled).toEqual([0, 0, 1280, 900, -1, 0, 600, 1000, 4000])
+
+    feed.scrollHeight = 5200
+    const grown = await pageProgress(wc)
+    expect(grown).toEqual([0, 0, 1280, 900, -1, 0, 600, 1000, 5200])
   })
 })

@@ -1009,6 +1009,7 @@ async function buildDefaultConversationDispatchService(): Promise<ConversationDi
           branch: record.branch,
           baseCommit: record.baseRevision,
           title: record.title,
+          initialMode: record.settings.mode ?? 'agent',
         })
       }
     },

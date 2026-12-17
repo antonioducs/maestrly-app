@@ -57,6 +57,19 @@ export const ANTIGRAVITY_MCP_INLINE_IMAGE_MAX_BYTES = 10_240
 export const ANTIGRAVITY_MCP_PAGE_MAX_BYTES = 9_000
 const PAGE_TEXT_BYTES = ANTIGRAVITY_MCP_PAGE_MAX_BYTES - 128
 
+// A progress message before the last media result is not a reply to it.
+export function createMediaReplyTracker(readText: () => string) {
+  let offset: number | undefined
+  return {
+    record(output: ToolOutput) {
+      if (toolOutputMedia(output).length || toolOutputImages(output).length) offset = readText().length
+    },
+    missing() {
+      return offset !== undefined && !readText().slice(offset).trim()
+    },
+  }
+}
+
 export interface AntigravityActiveTurn {
   tools: ToolSet
   signal: AbortSignal
@@ -403,7 +416,14 @@ async function finalizeToolCallResult(args: {
     })),
     ...toolOutputMedia(described)
       .filter((item) => !fallbackMedia.some((f) => f.id === item.id))
-      .map((item) => ({ type: 'text', text: toolMediaTextForModel(item) })),
+      .map((item) => {
+        const label = item.name ? `${item.kind} "${item.name}"` : item.kind
+        const description = item.description?.trim()
+        const text = description
+          ? `[Direct delivery of ${label} failed. Interpreter description follows.]\n${description}`
+          : `[Direct delivery of ${label} failed. Continue with the available information and mention this limitation.]`
+        return { type: 'text', text }
+      }),
   ]
   return finish([...textContent, ...fallbackBlocks])
 }

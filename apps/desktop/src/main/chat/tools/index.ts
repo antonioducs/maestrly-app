@@ -37,6 +37,7 @@ import { botReadTool, botSendTool, maestrlyOverviewTool, respondPendingTool } fr
 import { routineProposeTool } from './routine-propose'
 import { routineRunReportTool } from './routine-run-report'
 import { swarmUpdateTool } from './maestro-swarm'
+import { decideWorkerPlanTool } from './maestro-plan'
 import { boundText, type ToolContext, type ToolDef } from './util'
 import { chatToolOutputToAiSdkOutput, modelOutputToChatToolOutput } from '../tool-output'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
@@ -85,6 +86,7 @@ export const ALL_TOOLS: ToolDef<any, any>[] = [
   routineProposeTool,
   routineRunReportTool,
   swarmUpdateTool,
+  decideWorkerPlanTool,
 ]
 export const ALL_TOOL_NAMES = ALL_TOOLS.map((t) => t.name)
 
@@ -274,7 +276,7 @@ export const READ_ONLY_TOOL_NAMES = ALL_TOOL_NAMES.filter(
 )
 
 /** Built-ins by capability: Agent/Design = all except opt-ins; Plan = read-only + review_plan; Ask = read-only. */
-export function builtinToolNamesForMode(mode: ChatBehavior): Set<string> {
+export function builtinToolNamesForMode(mode: ChatBehavior, opts?: { maestroWorker?: boolean }): Set<string> {
   const capabilities = capabilityBehaviorFor(mode)
   const selected =
     capabilities === 'agent'
@@ -283,6 +285,10 @@ export function builtinToolNamesForMode(mode: ChatBehavior): Set<string> {
         ? new Set([...READ_ONLY_TOOL_NAMES, PLAN_TOOL_NAME])
         : new Set(READ_ONLY_TOOL_NAMES)
   if (isBotMode()) selected.delete(PLAN_TOOL_NAME)
+  if (opts?.maestroWorker) {
+    selected.delete('ask_question')
+    if (mode !== 'plan') selected.delete(PLAN_TOOL_NAME)
+  }
   if (!webSearchToolEnabled()) selected.delete(WEB_SEARCH_TOOL_NAME)
   return selected
 }

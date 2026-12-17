@@ -19,7 +19,7 @@ import { applyChatEvent } from '../../../shared/chat'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
-import { stagePlan } from '../../plan-broker'
+import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { deleteChatMessage, runnerContextHistory, upsertChatMessage } from '../chat-store'
 import { createDeltaCoalescer } from '../delta-coalescer'
@@ -450,7 +450,7 @@ async function runCursorSubscriptionChatInScope(
           signal: toolSignal,
         }),
       submitPlan: (plan, title) => {
-        stagePlan({ agentId: args.conversationId, cwd: args.cwd, plan, title })
+        stageChatPlan({ conversationId: args.conversationId, cwd: args.cwd, plan, title })
         state.planSubmitted = true
         return true
       },
@@ -463,7 +463,9 @@ async function runCursorSubscriptionChatInScope(
       ...(assistantTools ? { assistant: assistantTools } : {}),
     })
 
-    const enabledBuiltins = builtinToolNamesForMode(args.mode)
+    const enabledBuiltins = builtinToolNamesForMode(args.mode, {
+      maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
+    })
     // Starting other conversations: only in a main turn admitted from text the person typed.
     const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.

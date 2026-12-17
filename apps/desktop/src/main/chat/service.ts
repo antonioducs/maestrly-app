@@ -6,7 +6,7 @@ import { resolveConversationExecutionContext } from '../conversation-context'
 import { ensureStandaloneConversationDirectory } from '../standalone-conversation-service'
 import { nameStandaloneConversationFromText } from '../standalone-conversation-title'
 import { autonomousPolicy } from './autonomous'
-import { PLAN_GUARD_PROMPT, shouldGuardPlanSubmission } from './plan-guard'
+import { MAESTRO_PLAN_GUARD_PROMPT, PLAN_GUARD_PROMPT, shouldGuardPlanSubmission } from './plan-guard'
 import { emitChatHost } from './host-events'
 import {
   chatSubscribersOf,
@@ -26,10 +26,15 @@ import {
   recordHumanTurnOrigin,
 } from './conversation-dispatch-authorization'
 import { clearLinkedTurnOrigin, recordLinkedTurnOrigin } from './conversation-link-authorization'
+import { clearMaestroWorkerTurn, currentMaestroWorkerTurn, recordMaestroWorkerTurn } from './maestro-worker-turn'
 import { assistantActionBudget } from '../assistant/action-budget'
 import type { ConversationDispatchSettings } from '../../shared/conversation-dispatch'
 import { admitMaestroReturns } from '../store/maestro-queue'
-import type { ConversationPeerMessageKind, ConversationTurnResultStatus, MaestroReturnOrigin } from '../../shared/conversation-link'
+import type {
+  ConversationPeerMessageKind,
+  ConversationTurnResultStatus,
+  MaestroReturnOrigin,
+} from '../../shared/conversation-link'
 import {
   assertBotTurnAdmission,
   botBlocksManualSend,
@@ -333,19 +338,11 @@ import { readGeneratedImage } from './generated-images'
 import {
   decodeLegacyAttachmentData,
   deleteAttachmentImages,
-  MAX_ATTACHMENT_AUDIO_BYTES,
-  MAX_ATTACHMENT_AUDIO_PER_MESSAGE,
-  MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE,
-  MAX_ATTACHMENT_VIDEO_BYTES,
-  MAX_ATTACHMENT_VIDEO_PER_MESSAGE,
   materializeMediaPreview,
   materializePdfPreview,
   readAttachmentImage,
   preserveResendAttachments,
-  saveAudioAttachment,
-  saveVideoAttachment,
 } from './attachment-artifacts'
-import { sniffMediaFormat } from './media-magic'
 import { AttachmentAdmissionError, admitChatAttachments } from './attachment-admission'
 import {
   clearEphemeralToolImages,
@@ -401,8 +398,6 @@ import {
 } from '../store'
 import { incompleteMigrationForConversation } from '../conversation-migration/store'
 import path from 'node:path'
-import type fs from 'node:fs'
-import fsp from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { generateText } from 'ai'
 import type { ModelInfo as GitHubCopilotModelInfo } from '@github/copilot-sdk'
@@ -457,7 +452,6 @@ import {
   setDictationEngine,
   setDictationKey,
 } from '../dictation/settings'
-import { findMentions, type MentionMatch } from '../../shared/chat-mentions'
 import {
   applyChatEvent,
   buildProviderOptions,
@@ -2928,199 +2922,6 @@ export function getChatQuestionBroker(): QuestionBroker {
 const getQuestionBroker = getChatQuestionBroker
 
 /**
- * Inline `@file` / `@folder/` mentions (IDE-style): users write `@src/store.ts` or
- * `@src/components/` (with optional `:L10-20`). File contents/directory listings are injected as
- * HIDDEN parts (sent to the model, not rendered: the mention already appears inline). Deduplicate by path+range
- * to avoid injecting the same file twice. Shared parser in shared/chat-mentions.
- */
-type Mention = MentionMatch
-
-function uniqueMentions(text: string): Mention[] {
-  const seen = new Set<string>()
-  const out: Mention[] = []
-  for (const m of findMentions(text)) {
-    const key = m.path + (m.startLine ? `:${m.startLine}-${m.endLine ?? m.startLine}` : '')
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(m)
-  }
-  return out
-}
-
-// Skip large AND sensitive directories (.claude/.agents hold credentials/private data) — same list as file-search.
-// Do not skip all dot-directories (so @.github/… remains mentionable); list LARGE dot-directories by name.
-const DIR_SKIP = new Set([
-  '.git',
-  'node_modules',
-  'dist',
-  'out',
-  '.next',
-  '.cache',
-  'coverage',
-  '.turbo',
-  '.agents',
-  '.claude',
-  '.venv',
-  '.idea',
-  '.vs',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-  '.tox',
-  '.svn',
-  '.hg',
-  '.terraform',
-])
-
-/** Lists a folder's files (recursive, capped) for injection as @folder/ mention context. */
-async function listDir(absDir: string, cwd: string, limit = 400): Promise<string[]> {
-  const out: string[] = []
-  async function walk(dir: string): Promise<void> {
-    if (out.length >= limit) return
-    let entries: fs.Dirent[]
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
-      if (out.length >= limit) return
-      if (e.isDirectory()) {
-        if (DIR_SKIP.has(e.name)) continue
-        await walk(path.join(dir, e.name))
-      } else if (e.isFile()) {
-        out.push(path.relative(cwd, path.join(dir, e.name)).replaceAll('\\', '/'))
-      }
-    }
-  }
-  await walk(absDir)
-  return out
-}
-
-export interface MentionMediaBudget {
-  conversationId: string
-  onArtifactCreated: (artifactId: string) => void
-  remainingAudioCount: number
-  remainingVideoCount: number
-  remainingBinaryBytes: number
-}
-
-function formatMiB(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
-}
-
-async function readFileHeader(abs: string, maxBytes = 64): Promise<Buffer> {
-  const handle = await fsp.open(abs, 'r')
-  try {
-    const buf = Buffer.alloc(maxBytes)
-    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0)
-    return buf.subarray(0, bytesRead)
-  } finally {
-    await handle.close()
-  }
-}
-
-/** Resolves a mention → HIDDEN file part (file contents, media artifact, or directory listing). Prevents escaping cwd. */
-export async function readMentionPart(
-  cwd: string,
-  m: Mention,
-  mediaBudget?: MentionMediaBudget
-): Promise<MessagePart | null> {
-  const clean = m.path.replace(/\/+$/, '')
-  if (!clean) return null
-  const abs = path.resolve(cwd, clean)
-  const rel = path.relative(path.resolve(cwd), abs)
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return null // Outside cwd → reject.
-  try {
-    const st = await fsp.stat(abs)
-    if (st.isDirectory()) {
-      const files = await listDir(abs, path.resolve(cwd))
-      const body = files.length ? files.join('\n') : '(empty)'
-      return {
-        type: 'file',
-        id: randomUUID(),
-        name: `@${clean}/`,
-        mediaType: 'text/plain',
-        kind: 'text',
-        data: `Contents of folder ${clean}/ (${files.length} file(s)):\n${body}`,
-        hidden: true,
-      }
-    }
-    if (!m.startLine && st.isFile() && st.size > 0) {
-      const head = await readFileHeader(abs, 64)
-      const media = sniffMediaFormat(head, { name: clean })
-      if (media) {
-        const perFileLimit = media.kind === 'audio' ? MAX_ATTACHMENT_AUDIO_BYTES : MAX_ATTACHMENT_VIDEO_BYTES
-        const countRemaining =
-          media.kind === 'audio' ? (mediaBudget?.remainingAudioCount ?? 0) : (mediaBudget?.remainingVideoCount ?? 0)
-        const binaryRemaining = mediaBudget?.remainingBinaryBytes ?? 0
-        if (!mediaBudget || st.size > perFileLimit || countRemaining <= 0 || st.size > binaryRemaining) {
-          return {
-            type: 'file',
-            id: randomUUID(),
-            name: `@${clean}`,
-            mediaType: 'text/plain',
-            kind: 'text',
-            data: `[Referenced ${media.kind} @${clean} (${formatMiB(st.size)}) exceeds Maestrly's inline media limit and could not be attached directly.]`,
-            hidden: true,
-          }
-        }
-        const bytes = await fsp.readFile(abs)
-        const stored =
-          media.kind === 'audio'
-            ? await saveAudioAttachment({
-                conversationId: mediaBudget.conversationId,
-                bytes,
-                label: clean,
-                mediaType: media.mime,
-              })
-            : await saveVideoAttachment({
-                conversationId: mediaBudget.conversationId,
-                bytes,
-                label: clean,
-                mediaType: media.mime,
-              })
-        mediaBudget.onArtifactCreated(stored.artifactId)
-        if (media.kind === 'audio') mediaBudget.remainingAudioCount -= 1
-        else mediaBudget.remainingVideoCount -= 1
-        mediaBudget.remainingBinaryBytes -= stored.byteSize
-        return {
-          type: 'file',
-          id: randomUUID(),
-          name: `@${clean}`,
-          mediaType: stored.mediaType,
-          kind: media.kind,
-          artifactId: stored.artifactId,
-          byteSize: stored.byteSize,
-          hidden: true,
-        }
-      }
-    }
-    let content = await fsp.readFile(abs, 'utf8')
-    let name = clean
-    if (m.startLine && m.startLine > 0) {
-      const lines = content.split('\n')
-      const s = m.startLine
-      const e = m.endLine && m.endLine >= s ? m.endLine : s
-      content = lines.slice(s - 1, e).join('\n')
-      name = `${clean}:L${s}${e !== s ? '-' + e : ''}`
-    }
-    if (content.length > 200_000) content = content.slice(0, 200_000) + '\n… (truncated)'
-    return {
-      type: 'file',
-      id: randomUUID(),
-      name: `@${name}`,
-      mediaType: 'text/plain',
-      kind: 'text',
-      data: content,
-      hidden: true,
-    }
-  } catch {
-    return null
-  }
-}
-
-/**
  * The manual limit in effect, already applied to `contextWindow`. Runtimes that report their real ceiling during a
  * turn (Claude, Copilot) would otherwise replace it as the meter's denominator, so the meter caps them with it.
  */
@@ -3968,7 +3769,9 @@ async function currentChatHistoryStats(
             disabledAppToolGroups: appAccess.disabledGroups,
             maestrlyUltra: effort.ok && effort.maestrlyUltra,
           })
-          const names = new Set(builtinToolNamesForMode(mode))
+          const names = new Set(
+            builtinToolNamesForMode(mode, { maestroWorker: Boolean(currentMaestroWorkerTurn(conversationId)) })
+          )
           if (await generateImageToolEnabled(conversationId, mode)) names.add(GENERATE_IMAGE_TOOL_NAME)
           if (skills.length) names.add('use_skill')
           if (agents.length) names.add('task')
@@ -4107,6 +3910,8 @@ interface StartSendOpts {
   planGuardContinued?: boolean
   /** Model fallback chain frozen when the person's turn started; a continuation runs on its current candidate. */
   modelFallback?: RootModelFallbackState
+  /** Explicit Maestro orchestrator owning this worker turn (set for plan approve/revise turns and continuations). */
+  maestroWorker?: { orchestratorConversationId: string }
 }
 
 /** Announces a model switch to the conversation's window (the same channel as an account switch). */
@@ -4659,7 +4464,7 @@ async function startSendAttempt(
     if (!releaseCwdActivity) return { ok: false, error: 'cwd-locked' }
     turnSnapshot = beginTurnSnapshot({ conversation: conv, botTurn: !!opts?.botAdmission })
 
-    // Start the clock before portable compaction/mention reads, which count toward response time.
+    // Include attachment processing and portable compaction in the response time.
     const responseStartedAt = Date.now()
     const parts: MessagePart[] = []
     // `/name args` at message start = skill INVOCATION: a dedicated part (UI chip) with its body
@@ -4680,6 +4485,7 @@ async function startSendAttempt(
       // Args live ONLY in the skill part (already included in the expanded block) — no duplicate text part.
       messageText = ''
     }
+    // Keep @paths and line ranges in the text. Only explicit attachments contribute file parts.
     if (messageText.trim()) parts.push({ type: 'text', id: randomUUID(), text: messageText })
     // STRUCTURED `#agent` mentions (composer chip occurrences): VALIDATED host-side against the
     // final persisted text (`messageText` — the ranges use these same coordinates) and the
@@ -4719,29 +4525,6 @@ async function startSendAttempt(
             ? 'pdf-unreadable'
             : 'invalid-attachment',
       }
-    }
-    // Mentions and extra internal parts enter the projection before any persistence (mentions in skill ARGS
-    // also count: the original text is the source).
-    const existingAudioCount = parts.filter((part) => part.type === 'file' && part.kind === 'audio').length
-    const existingVideoCount = parts.filter((part) => part.type === 'file' && part.kind === 'video').length
-    const existingBinaryBytes = parts.reduce(
-      (sum, part) =>
-        part.type === 'file' &&
-        (part.kind === 'image' || part.kind === 'pdf' || part.kind === 'audio' || part.kind === 'video')
-          ? sum + (part.byteSize ?? 0)
-          : sum,
-      0
-    )
-    const mentionMediaBudget: MentionMediaBudget = {
-      conversationId,
-      onArtifactCreated: (artifactId) => createdArtifactIds.push(artifactId),
-      remainingAudioCount: Math.max(0, MAX_ATTACHMENT_AUDIO_PER_MESSAGE - existingAudioCount),
-      remainingVideoCount: Math.max(0, MAX_ATTACHMENT_VIDEO_PER_MESSAGE - existingVideoCount),
-      remainingBinaryBytes: Math.max(0, MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE - existingBinaryBytes),
-    }
-    for (const m of uniqueMentions(text)) {
-      const p = await readMentionPart(conv.cwd, m, mentionMediaBudget)
-      if (p) parts.push(p)
     }
     for (const part of hiddenParts) parts.push(part)
     // A code review the person sent to the agent reaches the model with their message, once, whatever runs it.
@@ -5230,7 +5013,7 @@ async function startSendAttempt(
       )
     }
     // The BYOK runner received a preallocated response ID from main; signal early so compaction
-    // and mention reads count toward duration too. The Codex adapter still governs its own message.
+    // counts toward duration too. The Codex adapter still governs its own message.
     if (!useOfficialSubscription) {
       send(`chat:delta:${conversationId}`, {
         kind: 'message-start',
@@ -5290,6 +5073,7 @@ async function startSendAttempt(
     operation.pendingMessage = undefined
     markReviewReportsDelivered(conversationId, reviewDeliveries)
     // Provenance is decided here, at admission, from how the turn entered — never from transcript roles.
+    let maestroWorkerOrchestratorId: string | null = null
     if (isHumanTurnAdmission(opts)) {
       recordHumanTurnOrigin({
         token: run,
@@ -5298,22 +5082,56 @@ async function startSendAttempt(
         text: typeof text === 'string' ? text : '',
         signal: controller.signal,
       })
-    } else if (opts?.peerMessage || opts?.dispatchSeed) {
-      // Started by another conversation: it may answer and follow up with linked conversations.
-      recordLinkedTurnOrigin({
-        token: run,
-        conversationId,
-        messageId: userMessageId,
-        peerConversationId: admittedMessage.peer?.batch
-          ? null
-          : (opts.peerMessage?.fromConversationId ?? opts.dispatchSeed!.sourceConversationId),
-        ...(admittedMessage.peer?.batch
-          ? { peerConversationIds: admittedMessage.peer.batch.map((item) => item.fromConversationId) }
-          : {}),
-        hop: opts.peerMessage?.hop ?? 1,
-        reportBack: opts.peerMessage?.reportBack ?? opts.dispatchSeed?.reportBack ?? false,
-        signal: controller.signal,
-      })
+    } else {
+      if (opts?.peerMessage || opts?.dispatchSeed) {
+        // Started by another conversation: it may answer and follow up with linked conversations.
+        recordLinkedTurnOrigin({
+          token: run,
+          conversationId,
+          messageId: userMessageId,
+          peerConversationId: admittedMessage.peer?.batch
+            ? null
+            : (opts.peerMessage?.fromConversationId ?? opts.dispatchSeed!.sourceConversationId),
+          ...(admittedMessage.peer?.batch
+            ? { peerConversationIds: admittedMessage.peer.batch.map((item) => item.fromConversationId) }
+            : {}),
+          hop: opts.peerMessage?.hop ?? 1,
+          reportBack: opts.peerMessage?.reportBack ?? opts.dispatchSeed?.reportBack ?? false,
+          signal: controller.signal,
+        })
+      } else if (opts?.maestroWorker?.orchestratorConversationId) {
+        // Maestro plan approve/revise turns also report back automatically to their orchestrator.
+        recordLinkedTurnOrigin({
+          token: run,
+          conversationId,
+          messageId: userMessageId,
+          peerConversationId: opts.maestroWorker.orchestratorConversationId,
+          hop: 1,
+          reportBack: true,
+          signal: controller.signal,
+        })
+      }
+      if (opts?.maestroWorker?.orchestratorConversationId) {
+        maestroWorkerOrchestratorId = opts.maestroWorker.orchestratorConversationId
+      } else if (
+        opts?.dispatchSeed &&
+        getConversation(opts.dispatchSeed.sourceConversationId)?.experience === 'maestro'
+      ) {
+        maestroWorkerOrchestratorId = opts.dispatchSeed.sourceConversationId
+      } else if (
+        opts?.peerMessage &&
+        getConversation(opts.peerMessage.fromConversationId)?.experience === 'maestro'
+      ) {
+        maestroWorkerOrchestratorId = opts.peerMessage.fromConversationId
+      }
+      if (maestroWorkerOrchestratorId) {
+        recordMaestroWorkerTurn({
+          token: run,
+          conversationId,
+          orchestratorConversationId: maestroWorkerOrchestratorId,
+          signal: controller.signal,
+        })
+      }
     }
     // Run by the app in the person's conversation (plan implementation, continuations, messages from other
     // conversations): may start conversations only if the owner turned the confirmation off.
@@ -6092,7 +5910,9 @@ async function startSendAttempt(
             planReviewAvailable: !isBotMode() && !opts?.botAdmission && !autonomousPolicy(conversationId),
           })
         ) {
-          planGuardContinuation = { prompt: PLAN_GUARD_PROMPT }
+          planGuardContinuation = {
+            prompt: maestroWorkerOrchestratorId ? MAESTRO_PLAN_GUARD_PROMPT : PLAN_GUARD_PROMPT,
+          }
           return
         }
         // A plugin Stop hook may keep the agent going: its reason becomes an internal prompt, at most
@@ -6159,10 +5979,19 @@ async function startSendAttempt(
                 .join('\n')
                 .trim() || undefined
             : undefined
+          const pendingPlan = planSubmitted ? getPendingPlan(conversationId) : null
+          const submittedPlan = pendingPlan
+            ? {
+                version: pendingPlan.version,
+                ...(pendingPlan.title ? { title: pendingPlan.title } : {}),
+                content: pendingPlan.plan,
+              }
+            : undefined
           run.settleOutcome({
             status: 'success',
             assistantMessageId: run.messageId || null,
             ...(summaryText ? { summaryText } : {}),
+            ...(submittedPlan ? { submittedPlan } : {}),
           })
         }
       })
@@ -6231,6 +6060,7 @@ async function startSendAttempt(
         if (active.get(conversationId) === run) active.delete(conversationId)
         clearHumanTurnOrigin(conversationId, run)
         clearLinkedTurnOrigin(conversationId, run)
+        clearMaestroWorkerTurn(conversationId, run)
         assistantActionBudget.clear(`message:${userMessageId}`)
         turnSnapshot?.end(run.messageId || null)
         releaseCwdActivityOnce()
@@ -6246,6 +6076,9 @@ async function startSendAttempt(
           ...(opts?.botAdmission ? { botAdmission: opts.botAdmission } : {}),
           ...(opts?.remoteAdmission ? { remoteAdmission: true } : {}),
           ...(opts?.runnerSignal ? { runnerSignal: opts.runnerSignal } : {}),
+          ...(maestroWorkerOrchestratorId
+            ? { maestroWorker: { orchestratorConversationId: maestroWorkerOrchestratorId } }
+            : {}),
         }
         releaseStrictSelection?.()
         // Model fallback: a continuation carries the frozen chain on; otherwise this attempt settles its circuits.
@@ -6309,18 +6142,14 @@ async function startSendAttempt(
             ...keptModelFallback,
             ...guard.opts,
             internal: true,
+            onOutcome: (continuationOutcome) => {
+              run.settleOutcome(continuationOutcome)
+            },
             onComplete: (result) => {
               try {
                 opts?.onComplete?.(result)
               } catch {
                 // The external callback does not govern the guard lifecycle.
-              }
-              if (result.outcome === 'success') {
-                run.settleOutcome({ status: 'success', assistantMessageId: null })
-              } else if (result.outcome === 'cancelled') {
-                run.settleOutcome({ status: 'cancelled', assistantMessageId: null })
-              } else {
-                run.settleOutcome({ status: 'error', error: `${guard.failure}-failed`, assistantMessageId: null })
               }
             },
           })
@@ -6461,6 +6290,123 @@ export async function runPlanRevision(
   }
   if (!r.ok) releaseFailedRevision()
   reportDecisionTurnFailure(conversationId, r)
+}
+
+/**
+ * Maestro orchestrator approval turn: switches the worker from Plan to its target implementation mode
+ * (`agent` or `design`), records the approved plan, and starts implementation with `reportBack: true`.
+ */
+export async function startMaestroWorkerPlanImplementationTurn(input: {
+  orchestratorConversationId: string
+  workerConversationId: string
+  decisionId: string
+  targetMode: 'agent' | 'design'
+  approvedPlan: string
+  title?: string
+  feedback?: string
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!savedDeps) return { ok: false, error: 'chat-unavailable' }
+  const wc = getMainWebContents()
+  if (!wc) return { ok: false, error: 'desktop-window-unavailable' }
+  try {
+    recordApprovedPlan(input.workerConversationId, input.approvedPlan, input.title)
+  } catch {
+    // Non-fatal: the approved plan travels inline in the prompt as well.
+  }
+  setChatMode(input.workerConversationId, input.targetMode)
+  sendChatEvent(wc, `chat:mode:${input.workerConversationId}`, input.targetMode)
+
+  const basePrompt = tFor(getLocale(), 'prompts')('planBroker.implementApprovedPlan', { plan: input.approvedPlan })
+  const guidance = input.feedback?.trim()
+  const prompt = guidance ? `${basePrompt}\n\n# Orchestrator guidance\n${guidance}` : basePrompt
+  const sendImpl = () =>
+    startSend(savedDeps!, wc, input.workerConversationId, prompt, undefined, {
+      internal: true,
+      hiddenParts: [conversationLinkFramingPart(tFor(getLocale(), 'prompts')('conversationLink.seedReportBack'))],
+      maestroWorker: { orchestratorConversationId: input.orchestratorConversationId },
+      onOutcome: (outcome: InternalTurnOutcome) =>
+        void import('../conversation-link-service')
+          .then(({ getConversationLinkService }) => getConversationLinkService())
+          .then((service) =>
+            service.relayWorkerPlanTurnResult({
+              decisionId: input.decisionId,
+              orchestratorId: input.orchestratorConversationId,
+              workerConversationId: input.workerConversationId,
+              outcome,
+            })
+          )
+          .catch(() => undefined),
+    })
+
+  let r = await sendImpl()
+  if (!r.ok && r.error === 'busy') {
+    await waitForConversationSlot(input.workerConversationId)
+    r = await sendImpl()
+  }
+  return r.ok ? { ok: true } : { ok: false, error: r.error ?? 'unavailable' }
+}
+
+/**
+ * Maestro orchestrator revision turn: keeps the worker in Plan mode and delivers structured revision
+ * feedback with `reportBack: true` so the resubmitted plan relays back to the orchestrator.
+ */
+export async function startMaestroWorkerPlanRevisionTurn(input: {
+  orchestratorConversationId: string
+  workerConversationId: string
+  decisionId: string
+  feedbackText: string
+  expectedRevisionVersion?: number
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const releaseFailedRevision = () => releasePlanRevision(input.workerConversationId, input.expectedRevisionVersion)
+  if (!savedDeps) {
+    releaseFailedRevision()
+    return { ok: false, error: 'chat-unavailable' }
+  }
+  const wc = getMainWebContents()
+  if (!wc) {
+    releaseFailedRevision()
+    return { ok: false, error: 'desktop-window-unavailable' }
+  }
+  const sendRevision = () =>
+    startSend(savedDeps!, wc, input.workerConversationId, input.feedbackText, undefined, {
+      internal: true,
+      hiddenParts: [conversationLinkFramingPart(tFor(getLocale(), 'prompts')('conversationLink.seedReportBack'))],
+      maestroWorker: { orchestratorConversationId: input.orchestratorConversationId },
+      onComplete: ({ planSubmitted, outcome }) => {
+        if (outcome !== 'success' || !planSubmitted) releaseFailedRevision()
+      },
+      onOutcome: (outcome: InternalTurnOutcome) =>
+        void import('../conversation-link-service')
+          .then(({ getConversationLinkService }) => getConversationLinkService())
+          .then((service) =>
+            service.relayWorkerPlanTurnResult({
+              decisionId: input.decisionId,
+              orchestratorId: input.orchestratorConversationId,
+              workerConversationId: input.workerConversationId,
+              outcome,
+            })
+          )
+          .catch(() => undefined),
+    })
+
+  let r: { ok: boolean; error?: string }
+  try {
+    r = await sendRevision()
+  } catch (error) {
+    releaseFailedRevision()
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  if (!r.ok && r.error === 'busy') {
+    try {
+      await waitForConversationSlot(input.workerConversationId)
+      r = await sendRevision()
+    } catch (error) {
+      releaseFailedRevision()
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  if (!r.ok) releaseFailedRevision()
+  return r.ok ? { ok: true } : { ok: false, error: r.error ?? 'unavailable' }
 }
 
 async function waitForConversationSlot(conversationId: string): Promise<void> {
@@ -12197,7 +12143,7 @@ export function isChatConversationRunning(conversationId: string): boolean {
  *
  * Attachments are copied as BYTES before the cut, which deletes the old message's sidecars: reusing an `artifactId`
  * would point the new message to deleted files, so `startSend` writes new artifacts from the copies. `hidden` parts
- * (@file mention content) are left out: they come back when the text is parsed again. The caller holds the slot
+ * from legacy @file mentions are excluded. The reference stays in the edited text. The caller holds the slot
  * `operation`. Nothing is removed when the slot was lost meanwhile (`busy`) or when the message is not in this
  * conversation (`message-not-found`): resending past a message that was never cut would save the edit beside it.
  */

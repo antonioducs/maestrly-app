@@ -26,7 +26,8 @@ import { applyChatEvent, toolOutputText } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
 import { responseDurationMs } from '../../../shared/response-duration'
-import { stagePlan } from '../../plan-broker'
+import { tMain } from '../../i18n'
+import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
 import { autonomousPolicy, governAutonomousTools } from '../autonomous'
@@ -95,7 +96,7 @@ import {
   isAntigravityHarnessLost,
   redactAntigravityCredentials,
 } from './errors'
-import { type AntigravityHostToolset, registerAntigravityHostToolset } from './host-mcp'
+import { type AntigravityHostToolset, createMediaReplyTracker, registerAntigravityHostToolset } from './host-mcp'
 import {
   antigravitySessionMeta,
   type AntigravityAccountIdentity,
@@ -222,7 +223,7 @@ export interface RunAntigravitySubscriptionChatArgs {
   /** Host-managed subagent executor; built per turn when absent (see task-runtime.ts). */
   runTask?: AntigravityManagedTaskRunner
   ephemeralSession?: boolean
-  /** Override for mid-turn image steering ack timeout (primarily for tests). */
+  /** Override for the initial mid-turn media acknowledgment threshold (primarily for tests). */
   steerAckTimeoutMs?: number
   messageMeta?: {
     source?: ChatMessageSource
@@ -489,7 +490,7 @@ export async function runAntigravitySubscriptionChat(
           signal,
         }),
       submitPlan: (plan, title) => {
-        stagePlan({ agentId: args.conversationId, cwd: args.cwd, plan, title })
+        stageChatPlan({ conversationId: args.conversationId, cwd: args.cwd, plan, title })
         planSubmitted = true
         return true
       },
@@ -501,7 +502,9 @@ export async function runAntigravitySubscriptionChat(
       ...(assistantTools ? { assistant: assistantTools } : {}),
     })
 
-    const enabledBuiltins = builtinToolNamesForMode(args.mode)
+    const enabledBuiltins = builtinToolNamesForMode(args.mode, {
+      maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
+    })
     const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)
@@ -1040,12 +1043,16 @@ export async function runAntigravitySubscriptionChat(
 
     // The turn itself.
     const mapper = createAntigravityStreamMapper(assistantId)
+    const mediaReply = createMediaReplyTracker(() => mapper.state.text)
     const turnPrompt = createAntigravityTurnPrompt({
       client,
       sessionId: session.sessionId,
       signal: args.signal,
       cancelGraceMs: CANCEL_GRACE_MS,
       ...(args.steerAckTimeoutMs !== undefined ? { steerAckTimeoutMs: args.steerAckTimeoutMs } : {}),
+      onSteerDelayed: (elapsedMs) => {
+        chatDiag({ kind: 'antigravity-media-steer-delayed', conv: args.conversationId, elapsedMs })
+      },
       onSteerFallback: (reason, detail) => {
         chatDiag({
           kind: 'antigravity-tool-image-steer-fallback',
@@ -1075,6 +1082,7 @@ export async function runAntigravitySubscriptionChat(
         apply({ kind: 'tool-call', messageId: assistantId, toolCallId, toolName, input }, toolName === 'ask_question')
       },
       onToolResult: ({ toolCallId, output, isError }) => {
+        if (!isError) mediaReply.record(output)
         const authoritative = taskTerminalStates.get(toolCallId)
         const text = clipPersistedToolOutput(toolOutputText(output))
         const state: ToolState =
@@ -1192,6 +1200,10 @@ export async function runAntigravitySubscriptionChat(
     }
 
     const stopReason = outcome.result?.stopReason
+    const missingReply = !aborted && !planSubmitted && stopReason === 'end_turn' && mediaReply.missing()
+    if (missingReply) {
+      chatDiag({ kind: 'antigravity-media-no-reply', conv: args.conversationId, tainted: outcome.tainted })
+    }
     const terminal: ChatStreamEvent = aborted
       ? {
           kind: 'aborted',
@@ -1199,11 +1211,13 @@ export async function runAntigravitySubscriptionChat(
           ...(usage ? { usage } : {}),
           responseDurationMs: responseDurationMs(responseStartedAt),
         }
-      : stopReason === 'refusal'
+      : stopReason === 'refusal' || missingReply
         ? {
             kind: 'error',
             messageId: assistantId,
-            message: 'Google declined to answer this request.',
+            message: missingReply
+              ? tMain('main')('antigravity.mediaNoReply')
+              : 'Google declined to answer this request.',
             ...(usage ? { usage } : {}),
             responseDurationMs: responseDurationMs(responseStartedAt),
           }
@@ -1233,7 +1247,9 @@ export async function runAntigravitySubscriptionChat(
       !outcome.tainted &&
       (terminal.kind === 'finish' ||
         (terminal.kind === 'aborted' && outcome.result !== null && activeToolset.wasInitialized()))
-    if (outcome.tainted && !ephemeral) retireAntigravitySessionBinding(args.conversationId, session.sessionId)
+    if ((outcome.tainted || missingReply) && !ephemeral) {
+      retireAntigravitySessionBinding(args.conversationId, session.sessionId)
+    }
     if (reusable && !ephemeral && identityCurrent && canPersistSession()) {
       putAntigravitySessionBinding({
         conversationId: args.conversationId,

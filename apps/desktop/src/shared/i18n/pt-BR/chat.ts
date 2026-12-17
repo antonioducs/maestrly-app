@@ -1949,6 +1949,7 @@ export default {
     mode: {
       agent: 'Agent',
       design: 'Design',
+      plan: 'Plano',
       ask: 'Ask',
     },
     specialties: 'Especialidades',
@@ -2166,6 +2167,8 @@ export default {
       confirmStop: 'Parar a orquestradora e todas as conversas de worker em andamento?',
       phase: {
         queued: 'fila',
+        planning: 'planejando',
+        plan_review: 'plano',
         implementing: 'implementando',
         delivered: 'entregue',
         reviewing: 'review',
@@ -2174,6 +2177,7 @@ export default {
         merged: 'merged',
         blocked: 'bloqueado',
         failed: 'falhou',
+        cancelled: 'cancelado',
       },
       tabsLabel: 'Visões de atividade do Maestro',
       tabs: {

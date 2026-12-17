@@ -18,9 +18,11 @@ export function usePlans({ openDrawerTab, setDrawerOpenByConv, hostId = LOCAL_HO
     const offReceived = api.onPlanReceived((p) => {
       setPlans((prev) => ({ ...prev, [p.agentId]: p }))
 
-      // A plan waiting for review always surfaces: open its tab (if closed) and the drawer.
-      openDrawerTab(p.agentId, 'plan')
-      setDrawerOpenByConv((prev) => ({ ...prev, [p.agentId]: true }))
+      // Human plans always surface; Maestro-managed worker plans stay readable in the tab without interrupting the person.
+      if (!p.managedByMaestro) {
+        openDrawerTab(p.agentId, 'plan')
+        setDrawerOpenByConv((prev) => ({ ...prev, [p.agentId]: true }))
+      }
     })
     const offCleared = api.onPlanCleared(({ agentId }) => {
       setPlans((prev) => {
@@ -43,7 +45,15 @@ export function usePlans({ openDrawerTab, setDrawerOpenByConv, hostId = LOCAL_HO
     [api]
   )
 
-  const pendingPlanIds = useMemo(() => new Set(Object.keys(plans)), [plans])
+  const pendingPlanIds = useMemo(
+    () =>
+      new Set(
+        Object.values(plans)
+          .filter((p) => !p.managedByMaestro)
+          .map((p) => p.agentId)
+      ),
+    [plans]
+  )
 
   return { plans, handleDecidePlan, pendingPlanIds }
 }

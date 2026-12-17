@@ -56,7 +56,7 @@ describe('Plan-mode guard wiring', () => {
     const decision = service.slice(service.indexOf('shouldGuardPlanSubmission({'))
     expect(decision.slice(0, 520)).toContain('behavior: turnBehavior')
     expect(decision.slice(0, 520)).toContain('alreadyGuarded: opts?.planGuardContinued === true')
-    expect(service).toContain('planGuardContinuation = { prompt: PLAN_GUARD_PROMPT }')
+    expect(service).toContain('prompt: maestroWorkerOrchestratorId ? MAESTRO_PLAN_GUARD_PROMPT : PLAN_GUARD_PROMPT')
     const guard = service.slice(service.indexOf("failure: 'plan-guard'"))
     expect(guard.slice(0, 300)).toContain('planGuardContinued: true')
   })
