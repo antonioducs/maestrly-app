@@ -174,23 +174,40 @@ configuration can restrict a transport but never enables a protocol that has no 
 example, BYOK Responses streams over HTTP/SSE, so steering and live reasoning stay off there whatever
 a profile claims.
 
-The default Codex subscription binding supplies four portable capabilities. Runtime and session
-restrictions still apply. For example, `gpt-5.6-sol` has a folder with no Codex binding and
-`gpt-6-luna` has no folder. Both inherit the same controls and can resume each other's Codex thread
-when the other resume checks pass. Disabling a profile removes only its overrides. Without an effort
-manifest the runtime catalog still supplies every effort.
+The default Codex subscription binding supplies four portable capabilities. The style overrides
+for `gpt-6.3-astra`, `gpt-6.2-astra` and `gpt-6.2-sol` inherit them, as do models without a
+specific binding such as `gpt-6-luna`. Disabling a profile removes only its overrides. Without
+an effort manifest the runtime catalog supplies every effort.
 
 | Default Codex claim | Effect |
 | --- | --- |
 | `steering` | Allow a follow-up to reach the active turn when the session supports it. |
-| `configurationUpdates` | Allow live effort changes within the advertised catalog. |
-| `asyncTools` | Reflect asynchronous user input support. Only profiles with an async developer prefix add guidance. |
-| `parallelTools` | Report support for parallel calls. The host scheduler and permission checks still apply. |
+| `configurationUpdates` | Allow live changes to a listed effort when the server supports updates and the model allows them. Resets apply on the next turn. |
+| `asyncTools` | Require `requestUserInputAsync: true` at initialization. Only profiles with an async developer prefix add guidance. |
+| `parallelTools` | Report parallel calls unless the model denies them. The host scheduler and permission checks still apply. |
 | `responsesTools` (off) | Codex has no harness switch for the BYOK Responses tool format. |
 | `persistedReasoning` (off) | The Responses adapter uses this for message phases. Codex resumes its own thread. |
 | `encryptedReasoning` (off) | The BYOK ledger handles encrypted items. Codex exposes no equivalent replay control here. |
 | `reasoningContext` (off) | Leave the reasoning window to the provider. Codex does not send the BYOK `all_turns` option. |
 | `compaction`, `experimentalContext` (off) | Keep history and compaction under Maestrly control. |
+
+Codex uses `model/list` first and fills missing capability fields from the exact model slug in
+`models_cache.json`. A false `supports_reasoning_effort_updates` (for example on `gpt-5.6-luna`)
+blocks live updates even when the server recognizes the RPC. A false `supports_parallel_tool_calls`
+blocks the parallel claim. A true `supports_experimental_context` cannot override Maestrly's
+history policy. The original `gpt-6-astra` profile retains the four Responses and reasoning claims
+in its harness metadata, its native operating prompt and its effort manifest through Ultra.
+These claims do not add BYOK replay or reasoning parameters to Codex.
+
+Codex checks `turn/steer` and `turn/settings/update` on an idle, ephemeral, read-only thread.
+If starting with the optional settings overrides fails, it retries once without them within the
+same deadline. The plain thread can establish steering support. Settings remain unknown unless
+the RPC rejection specifically identifies an unsupported override. A start error never proves
+that steering is unavailable. The probe diagnostic records `notProbed` for a missing check and
+`indeterminate` for an inconclusive reply. Concurrent turns share the probe. After three attempts
+on a connection, unknown results stay unknown and disabled in the absence of explicit session
+support. A reconnect can retry them. Only decisive results can be reused for the same runtime
+version and executable path. An explicit session denial always wins.
 
 On BYOK Responses, GPT-6 and newer infer `tool_search` support only on the official OpenAI endpoint
 (`https://api.openai.com`). Compatible gateways receive ordinary function schemas by default.
