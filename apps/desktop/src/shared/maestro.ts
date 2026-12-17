@@ -6,7 +6,7 @@ export const GLOBAL_MAESTRO_STRATEGY_PROFILE_ID = 'global' as const
 export const BUILTIN_MAESTRO_STRATEGY_PROFILE_PREFIX = 'builtin:' as const
 
 export type MaestroStrategy = 'balanced' | 'best-quality' | 'fast' | 'economy'
-export type MaestroResourceMode = 'agent' | 'design' | 'ask'
+export type MaestroResourceMode = 'agent' | 'design' | 'plan' | 'ask'
 
 export interface MaestroResourceV1 {
   id: string
@@ -196,7 +196,7 @@ export function isMaestroConfigV1(value: unknown): value is MaestroConfigV1 {
       typeof resource.enabled !== 'boolean' ||
       typeof resource.description !== 'string' ||
       !resource.description.trim() ||
-      !['agent', 'design', 'ask'].includes(String(resource.mode)) ||
+      !['agent', 'design', 'plan', 'ask'].includes(String(resource.mode)) ||
       !Array.isArray(resource.specialties) ||
       resource.specialties.some((specialty) => typeof specialty !== 'string') ||
       !Array.isArray(resource.candidates) ||

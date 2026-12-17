@@ -1917,6 +1917,7 @@ export default {
     mode: {
       agent: 'Agent',
       design: 'Design',
+      plan: 'Plan',
       ask: 'Ask',
     },
     specialties: 'Specialties',

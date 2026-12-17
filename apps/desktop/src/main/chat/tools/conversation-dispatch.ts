@@ -48,7 +48,7 @@ import {
 import { defineTool } from './util'
 
 /** Worker modes that Maestro conversations can dispatch via Agent Pool resources. */
-export const MAESTRO_DISPATCH_MODES = ['agent', 'design', 'ask'] as const
+export const MAESTRO_DISPATCH_MODES = ['agent', 'design', 'plan', 'ask'] as const
 
 type GithubRepositoriesResult = { repositories: GithubRepositoryOption[] } | { error: string }
 type AskQuestion = (questions: ChatQuestion[]) => Promise<string[][]>
@@ -210,7 +210,11 @@ export function conversationDispatchRuntimeFor(
         ])
         const pool = maestroConfig.getConversationMaestroConfig(conversationId).config.pool
         const failedByIndex = new Map<number, ConversationDispatchItemResult>()
-        const validEntries: { task: ConversationDispatchTask; resourceId: string }[] = []
+        const validEntries: {
+          task: ConversationDispatchTask
+          resourceId: string
+          implementMode?: 'agent' | 'design'
+        }[] = []
 
         for (let index = 0; index < batch.tasks.length; index++) {
           const task = batch.tasks[index]
@@ -267,9 +271,22 @@ export function conversationDispatchRuntimeFor(
             })
             continue
           }
+          if (resolved.mode === 'ask' && task.planFirst === true) {
+            failedByIndex.set(index, {
+              requestKey: task.requestKey,
+              title: task.title,
+              status: 'failed',
+              error: 'planFirst cannot be used with read-only ask resources',
+            })
+            continue
+          }
+          const effectiveMode = resolved.mode === 'plan' || task.planFirst === true ? 'plan' : resolved.mode
+          const implementMode: 'agent' | 'design' | undefined =
+            effectiveMode === 'plan' ? (resolved.mode === 'design' ? 'design' : 'agent') : undefined
           const prompt = maestroDispatch.composeMaestroWorkerPrompt({
             instructions: resolved.resource.instructions,
             task: task.prompt,
+            mode: effectiveMode,
           })
           if (prompt.length > CONVERSATION_DISPATCH_MAX_PROMPT) {
             failedByIndex.set(index, {
@@ -282,11 +299,12 @@ export function conversationDispatchRuntimeFor(
           }
           const settings: ConversationDispatchSettingsRequest = {
             ...resolved.settings,
-            ...(resolved.mode !== 'agent' ? { mode: resolved.mode } : {}),
+            ...(effectiveMode !== 'agent' ? { mode: effectiveMode } : {}),
           }
-          const { agent: _agent, settings: _settings, ...rest } = task
+          const { agent: _agent, settings: _settings, planFirst: _planFirst, ...rest } = task
           validEntries.push({
             resourceId: resolved.resource.id,
+            ...(implementMode ? { implementMode } : {}),
             task: {
               ...rest,
               settings,
@@ -311,6 +329,7 @@ export function conversationDispatchRuntimeFor(
             key: entry.task.requestKey,
             title: entry.task.title,
             resourceId: entry.resourceId,
+            ...(entry.implementMode ? { implementMode: entry.implementMode } : {}),
           }))
         )
 
@@ -344,6 +363,9 @@ export function conversationDispatchRuntimeFor(
 
       if (batch.tasks.some((task) => task.agent !== undefined)) {
         return { ok: false, error: 'agent is only accepted in Maestro conversations', items: [] }
+      }
+      if (batch.tasks.some((task) => task.planFirst !== undefined)) {
+        return { ok: false, error: 'planFirst is only accepted in Maestro conversations', items: [] }
       }
 
       const evaluated = evaluateConversationDispatchGrant(origin)

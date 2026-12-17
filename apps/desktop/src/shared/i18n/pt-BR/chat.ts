@@ -1936,6 +1936,7 @@ export default {
     mode: {
       agent: 'Agent',
       design: 'Design',
+      plan: 'Plano',
       ask: 'Ask',
     },
     specialties: 'Especialidades',

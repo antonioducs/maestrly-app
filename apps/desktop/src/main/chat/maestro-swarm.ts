@@ -211,7 +211,7 @@ export function declareSwarmTasks(
 
 export function ensureSwarmTasks(
   orchestratorId: string,
-  items: { key: string; title: string; resourceId: string }[]
+  items: { key: string; title: string; resourceId: string; implementMode?: 'agent' | 'design' | null }[]
 ): void {
   if (items.length === 0) return
 
