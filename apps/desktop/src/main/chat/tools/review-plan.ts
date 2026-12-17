@@ -25,8 +25,11 @@ export const reviewPlanTool = defineTool<typeof parameters, { staged: boolean; t
   parameters,
   execute: async (args, ctx) => {
     if (isBotMode() || !ctx.submitPlan) return { staged: false }
-    const target: 'maestro' | 'user' = currentMaestroWorkerTurn(ctx.conversationId) ? 'maestro' : 'user'
-    return { staged: ctx.submitPlan(args.plan, args.title), target }
+    const staged = ctx.submitPlan(args.plan, args.title)
+    if (staged && currentMaestroWorkerTurn(ctx.conversationId)) {
+      return { staged: true, target: 'maestro' as const }
+    }
+    return { staged }
   },
   toModelText: (_args, result) =>
     result.staged

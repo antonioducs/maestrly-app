@@ -99,11 +99,12 @@ export function MaestroActivityPillView({
   const { t } = useTranslation('chat')
   const orderedTasks = useMemo(() => [...tasks].sort((a, b) => a.createdAt - b.createdAt), [tasks])
   const activeSubagents = useMemo(() => subagentSessions.filter(isSubagentSessionActive), [subagentSessions])
-  const hasImplementing = tasks.some((task) => task.phase === 'implementing')
+  const hasActiveWorker = tasks.some((task) => task.phase === 'implementing' || task.phase === 'planning')
   const merged = tasks.filter((task) => task.phase === 'merged').length
   const total = tasks.length
+  const activeTotal = tasks.filter((task) => task.phase !== 'cancelled').length
   const hasQueueOrHistory = queue.pending > 0 || queue.history > 0 || queue.paused
-  const active = hasImplementing || activeSubagents.length > 0 || (queue.pending > 0 && !queue.paused)
+  const active = hasActiveWorker || activeSubagents.length > 0 || (queue.pending > 0 && !queue.paused)
 
   if (total === 0 && activeSubagents.length === 0 && !hasQueueOrHistory) return null
 
@@ -133,11 +134,11 @@ export function MaestroActivityPillView({
               <span className="text-xs font-medium text-foreground">{t('maestro.swarm.title')}</span>
               {total > 0 && (
                 <span className="text-[10px] tabular-nums text-muted-foreground">
-                  {t('maestro.swarm.progress', { merged, total })}
+                  {t('maestro.swarm.progress', { merged, total: activeTotal })}
                 </span>
               )}
               <div className="ml-auto flex items-center gap-1.5">
-                {hasImplementing && (
+                {hasActiveWorker && (
                   <button
                     type="button"
                     disabled={stopping}
@@ -366,7 +367,7 @@ export function MaestroActivityPillView({
           <>
             <span className="shrink-0 font-medium">{t('maestro.swarm.title')}</span>
             <span className="shrink-0 tabular-nums opacity-85">
-              {t('maestro.swarm.progress', { merged, total })}
+              {t('maestro.swarm.progress', { merged, total: activeTotal })}
             </span>
             {activeSubagents.length > 0 && (
               <span className="min-w-0 truncate opacity-80">
