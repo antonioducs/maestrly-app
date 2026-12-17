@@ -5073,6 +5073,17 @@ async function startSendAttempt(
           reportBack: opts.peerMessage?.reportBack ?? opts.dispatchSeed?.reportBack ?? false,
           signal: controller.signal,
         })
+      } else if (opts?.maestroWorker?.orchestratorConversationId) {
+        // Maestro plan approve/revise turns also report back automatically to their orchestrator.
+        recordLinkedTurnOrigin({
+          token: run,
+          conversationId,
+          messageId: userMessageId,
+          peerConversationId: opts.maestroWorker.orchestratorConversationId,
+          hop: 1,
+          reportBack: true,
+          signal: controller.signal,
+        })
       }
       if (opts?.maestroWorker?.orchestratorConversationId) {
         maestroWorkerOrchestratorId = opts.maestroWorker.orchestratorConversationId
@@ -5942,10 +5953,19 @@ async function startSendAttempt(
                 .join('\n')
                 .trim() || undefined
             : undefined
+          const pendingPlan = planSubmitted ? getPendingPlan(conversationId) : null
+          const submittedPlan = pendingPlan
+            ? {
+                version: pendingPlan.version,
+                ...(pendingPlan.title ? { title: pendingPlan.title } : {}),
+                content: pendingPlan.plan,
+              }
+            : undefined
           run.settleOutcome({
             status: 'success',
             assistantMessageId: run.messageId || null,
             ...(summaryText ? { summaryText } : {}),
+            ...(submittedPlan ? { submittedPlan } : {}),
           })
         }
       })
@@ -6244,6 +6264,123 @@ export async function runPlanRevision(
   }
   if (!r.ok) releaseFailedRevision()
   reportDecisionTurnFailure(conversationId, r)
+}
+
+/**
+ * Maestro orchestrator approval turn: switches the worker from Plan to its target implementation mode
+ * (`agent` or `design`), records the approved plan, and starts implementation with `reportBack: true`.
+ */
+export async function startMaestroWorkerPlanImplementationTurn(input: {
+  orchestratorConversationId: string
+  workerConversationId: string
+  decisionId: string
+  targetMode: 'agent' | 'design'
+  approvedPlan: string
+  title?: string
+  feedback?: string
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!savedDeps) return { ok: false, error: 'chat-unavailable' }
+  const wc = getMainWebContents()
+  if (!wc) return { ok: false, error: 'desktop-window-unavailable' }
+  try {
+    recordApprovedPlan(input.workerConversationId, input.approvedPlan, input.title)
+  } catch {
+    // Non-fatal: the approved plan travels inline in the prompt as well.
+  }
+  setChatMode(input.workerConversationId, input.targetMode)
+  sendChatEvent(wc, `chat:mode:${input.workerConversationId}`, input.targetMode)
+
+  const basePrompt = tFor(getLocale(), 'prompts')('planBroker.implementApprovedPlan', { plan: input.approvedPlan })
+  const guidance = input.feedback?.trim()
+  const prompt = guidance ? `${basePrompt}\n\n# Orchestrator guidance\n${guidance}` : basePrompt
+  const sendImpl = () =>
+    startSend(savedDeps!, wc, input.workerConversationId, prompt, undefined, {
+      internal: true,
+      hiddenParts: [conversationLinkFramingPart(tFor(getLocale(), 'prompts')('conversationLink.seedReportBack'))],
+      maestroWorker: { orchestratorConversationId: input.orchestratorConversationId },
+      onOutcome: (outcome: InternalTurnOutcome) =>
+        void import('../conversation-link-service')
+          .then(({ getConversationLinkService }) => getConversationLinkService())
+          .then((service) =>
+            service.relayWorkerPlanTurnResult({
+              decisionId: input.decisionId,
+              orchestratorId: input.orchestratorConversationId,
+              workerConversationId: input.workerConversationId,
+              outcome,
+            })
+          )
+          .catch(() => undefined),
+    })
+
+  let r = await sendImpl()
+  if (!r.ok && r.error === 'busy') {
+    await waitForConversationSlot(input.workerConversationId)
+    r = await sendImpl()
+  }
+  return r.ok ? { ok: true } : { ok: false, error: r.error ?? 'unavailable' }
+}
+
+/**
+ * Maestro orchestrator revision turn: keeps the worker in Plan mode and delivers structured revision
+ * feedback with `reportBack: true` so the resubmitted plan relays back to the orchestrator.
+ */
+export async function startMaestroWorkerPlanRevisionTurn(input: {
+  orchestratorConversationId: string
+  workerConversationId: string
+  decisionId: string
+  feedbackText: string
+  expectedRevisionVersion?: number
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const releaseFailedRevision = () => releasePlanRevision(input.workerConversationId, input.expectedRevisionVersion)
+  if (!savedDeps) {
+    releaseFailedRevision()
+    return { ok: false, error: 'chat-unavailable' }
+  }
+  const wc = getMainWebContents()
+  if (!wc) {
+    releaseFailedRevision()
+    return { ok: false, error: 'desktop-window-unavailable' }
+  }
+  const sendRevision = () =>
+    startSend(savedDeps!, wc, input.workerConversationId, input.feedbackText, undefined, {
+      internal: true,
+      hiddenParts: [conversationLinkFramingPart(tFor(getLocale(), 'prompts')('conversationLink.seedReportBack'))],
+      maestroWorker: { orchestratorConversationId: input.orchestratorConversationId },
+      onComplete: ({ planSubmitted, outcome }) => {
+        if (outcome !== 'success' || !planSubmitted) releaseFailedRevision()
+      },
+      onOutcome: (outcome: InternalTurnOutcome) =>
+        void import('../conversation-link-service')
+          .then(({ getConversationLinkService }) => getConversationLinkService())
+          .then((service) =>
+            service.relayWorkerPlanTurnResult({
+              decisionId: input.decisionId,
+              orchestratorId: input.orchestratorConversationId,
+              workerConversationId: input.workerConversationId,
+              outcome,
+            })
+          )
+          .catch(() => undefined),
+    })
+
+  let r: { ok: boolean; error?: string }
+  try {
+    r = await sendRevision()
+  } catch (error) {
+    releaseFailedRevision()
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  if (!r.ok && r.error === 'busy') {
+    try {
+      await waitForConversationSlot(input.workerConversationId)
+      r = await sendRevision()
+    } catch (error) {
+      releaseFailedRevision()
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  if (!r.ok) releaseFailedRevision()
+  return r.ok ? { ok: true } : { ok: false, error: r.error ?? 'unavailable' }
 }
 
 async function waitForConversationSlot(conversationId: string): Promise<void> {

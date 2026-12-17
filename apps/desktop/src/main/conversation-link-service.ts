@@ -14,7 +14,7 @@ import { notifyMaestroSwarmChanged } from './chat/maestro-swarm'
 import { findMaestroSwarmTaskByConversation } from './store/maestro-swarm'
 import * as queue from './store/maestro-queue'
 import type { MaestroQueueAction } from '../shared/maestro-swarm'
-import type { InternalTurnOutcome } from '../shared/chat'
+import type { ChatMode, InternalTurnOutcome } from '../shared/chat'
 import type { Conversation } from '../shared/conversation'
 import {
   CONVERSATION_LIST_DEFAULT_LIMIT,
@@ -93,8 +93,15 @@ export interface ConversationLinkServiceDeps {
   now(): number
   /** `prompts` catalog in the app locale. */
   text(key: string, params?: Record<string, string>): string
-  onPeerTurnStarted?(input: { fromConversationId: string; toConversationId: string }): void
-  onResult?(input: { orchestratorId: string; workerConversationId: string; status: string }): void
+  onPeerTurnStarted?(input: { fromConversationId: string; toConversationId: string; currentMode?: ChatMode }): void
+  onResult?(input: {
+    orchestratorId: string
+    workerConversationId: string
+    status: string
+    planSubmitted?: boolean
+  }): void
+  hasPendingMaestroPlan?(workerConversationId: string, orchestratorId: string): boolean
+  rehydrateMaestroPendingPlans?(): void
 }
 
 const PAGE = 100
@@ -570,6 +577,15 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     if (!conversation) return fail('not-found', 'No conversation has this conversationId; use list_conversations.')
     if (conversation.archived)
       return fail('archived', `"${conversation.name}" is archived; ask the person to restore it first.`)
+    if (
+      deps.getConversation(caller.conversationId)?.experience === 'maestro' &&
+      deps.hasPendingMaestroPlan?.(conversation.id, caller.conversationId)
+    ) {
+      return fail(
+        'delivery-failed',
+        'This worker has a pending plan awaiting your decision. Use decide_worker_plan with action "approve", "revise", or "cancel" instead.'
+      )
+    }
     const relation = relationBetween(caller.conversationId, conversation.id)
     const reportBack = input.reportBack === true
     if (caller.kind === 'linked' && !relation)
@@ -651,19 +667,43 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
   function resultBody(
     outcome: InternalTurnOutcome,
     conversationId: string
-  ): { body: string; status: ConversationTurnResultStatus } {
+  ): { body: string; status: ConversationTurnResultStatus; planSubmitted: boolean } {
     if (outcome.status === 'success') {
+      if (outcome.submittedPlan) {
+        const titleSuffix = outcome.submittedPlan.title?.trim() ? `: ${outcome.submittedPlan.title.trim()}` : ''
+        const full = [
+          `[Plan submitted for Maestro review — v${outcome.submittedPlan.version}${titleSuffix}]`,
+          'Decide on this plan with `decide_worker_plan` (`approve`, `revise`, or `cancel`) for this worker conversation. Do not use `send_to_conversation` until decided.',
+          '',
+          outcome.submittedPlan.content,
+        ].join('\n')
+        const { text: kept, truncated } = cut(full, CONVERSATION_RESULT_MAX_BODY)
+        return {
+          body: truncated ? kept + deps.text('conversationLink.resultTruncated') : kept,
+          status: 'success',
+          planSubmitted: true,
+        }
+      }
       const text = outcome.summaryText?.trim() || latestReplyText(conversationId)
       if (text) {
         const { text: kept, truncated } = cut(text, CONVERSATION_RESULT_MAX_BODY)
-        return { body: truncated ? kept + deps.text('conversationLink.resultTruncated') : kept, status: 'success' }
+        return {
+          body: truncated ? kept + deps.text('conversationLink.resultTruncated') : kept,
+          status: 'success',
+          planSubmitted: false,
+        }
       }
-      return { body: deps.text('conversationLink.resultEmpty', { status: 'success', error: '' }), status: 'success' }
+      return {
+        body: deps.text('conversationLink.resultEmpty', { status: 'success', error: '' }),
+        status: 'success',
+        planSubmitted: false,
+      }
     }
     const error = outcome.status === 'error' ? `; error: ${outcome.error}` : ''
     return {
       body: deps.text('conversationLink.resultEmpty', { status: outcome.status, error }),
       status: outcome.status,
+      planSubmitted: false,
     }
   }
 
@@ -672,7 +712,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     const original = getPeerMessage(messageId)
     if (!original || (original.phase !== 'delivered' && original.phase !== 'queued')) return
     if (!deps.getConversation(original.fromConversationId)) return
-    const { body, status } = resultBody(outcome, original.toConversationId)
+    const { body, status, planSubmitted } = resultBody(outcome, original.toConversationId)
     const { record: result, created } = reservePeerMessage({
       messageId: randomUUID(),
       fromConversationId: original.toConversationId,
@@ -692,6 +732,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
         orchestratorId: original.fromConversationId,
         workerConversationId: original.toConversationId,
         status,
+        ...(planSubmitted ? { planSubmitted: true } : {}),
       })
     } catch {
       // Hook failures must never break result delivery.
@@ -707,7 +748,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     outcome: InternalTurnOutcome
   }): Promise<void> {
     if (!deps.getConversation(input.sourceConversationId) || !deps.getConversation(input.conversationId)) return
-    const { body, status } = resultBody(input.outcome, input.conversationId)
+    const { body, status, planSubmitted } = resultBody(input.outcome, input.conversationId)
     const { record: result, created } = reservePeerMessage({
       messageId: randomUUID(),
       fromConversationId: input.conversationId,
@@ -727,6 +768,43 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
           orchestratorId: input.sourceConversationId,
           workerConversationId: input.conversationId,
           status,
+          ...(planSubmitted ? { planSubmitted: true } : {}),
+        })
+      } catch {
+        // Hook failures must never break result delivery.
+      }
+      await deliver(result)
+    }
+  }
+
+  /** Bring the final answer (or revised plan) of a Maestro plan approve/revise turn back to its orchestrator. */
+  async function relayWorkerPlanTurnResult(input: {
+    decisionId: string
+    orchestratorId: string
+    workerConversationId: string
+    outcome: InternalTurnOutcome
+  }): Promise<void> {
+    if (!deps.getConversation(input.orchestratorId) || !deps.getConversation(input.workerConversationId)) return
+    const { body, status, planSubmitted } = resultBody(input.outcome, input.workerConversationId)
+    const { record: result, created } = reservePeerMessage({
+      messageId: randomUUID(),
+      fromConversationId: input.workerConversationId,
+      toConversationId: input.orchestratorId,
+      originKey: `plan-decision:${input.decisionId}`,
+      dedupeKey: 'result',
+      kind: 'result',
+      body,
+      hop: 2,
+      reportBack: false,
+      resultStatus: status,
+    })
+    if (created) {
+      try {
+        deps.onResult?.({
+          orchestratorId: input.orchestratorId,
+          workerConversationId: input.workerConversationId,
+          status,
+          ...(planSubmitted ? { planSubmitted: true } : {}),
         })
       } catch {
         // Hook failures must never break result delivery.
@@ -751,6 +829,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
 
   /** Recover before scheduling any turn so an admitted return is never retried. */
   async function reconcile(): Promise<void> {
+    deps.rehydrateMaestroPendingPlans?.()
     queue.recoverMaestroAttempts()
     for (const record of listPeerMessagesInPhases(['delivered']))
       if (record.reportBack)
@@ -771,6 +850,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     send,
     report,
     relayDispatchResult,
+    relayWorkerPlanTurnResult,
     reconcile,
     idle,
     setMaestroQueuePaused,
@@ -813,8 +893,15 @@ async function buildDefaultConversationLinkService(): Promise<ConversationLinkSe
     sleep: abortableSleep,
     now: Date.now,
     text: (key, params) => i18n.tFor(store.getLocale(), 'prompts')(key, params),
-    onPeerTurnStarted: maestroSwarm.onSwarmWorkerTurnStarted,
+    onPeerTurnStarted: (input) =>
+      maestroSwarm.onSwarmWorkerTurnStarted({
+        ...input,
+        currentMode: chat.conversationChatMode(input.toConversationId),
+      }),
     onResult: maestroSwarm.onSwarmWorkerResult,
+    hasPendingMaestroPlan: (workerConversationId, orchestratorId) =>
+      Boolean(maestroSwarm.ensureMaestroPendingPlan(orchestratorId, workerConversationId)),
+    rehydrateMaestroPendingPlans: maestroSwarm.rehydrateMaestroPendingPlans,
   })
 }
 
