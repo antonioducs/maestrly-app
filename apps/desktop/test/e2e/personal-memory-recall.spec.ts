@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url'
 import { test, expect, _electron as electron, type ElectronApplication } from '@playwright/test'
 import type { Api } from '../../src/preload'
 import { removeTempDirEventually } from './helpers/temp-cleanup'
+import { toolLoadCall } from './helpers/tool-loading'
 
 declare const window: Window & { api: Api }
 
 const desktop = fileURLToPath(new URL('../..', import.meta.url))
 interface ModelRequest {
   messages: Array<{ role: string; content: unknown; tool_call_id?: string }>
-  tools?: Array<{ function: { name: string } }>
+  tools?: Array<{ function: { name: string; description?: string } }>
 }
 function text(content: unknown): string {
   if (typeof content === 'string') return content
@@ -26,9 +27,15 @@ const systemText = (request: ModelRequest) =>
     .filter((message) => message.role === 'system')
     .map((message) => text(message.content))
     .join('\n')
+// The tools a request offers: declared schemas plus optional tools listed in the get_tool_schemas index.
+const offeredTools = (request: ModelRequest) => {
+  const declared = (request.tools ?? []).map((tool) => tool.function.name)
+  const index = request.tools?.find((tool) => tool.function.name === 'get_tool_schemas')?.function.description ?? ''
+  const indexed = index.split('\n').flatMap((line) => /^([\w-]+): /.exec(line)?.[1] ?? [])
+  return [...new Set([...declared, ...indexed])]
+}
 const memoryTools = (request: ModelRequest) =>
-  (request.tools ?? [])
-    .map((tool) => tool.function.name)
+  offeredTools(request)
     .filter((name) => name.startsWith('memory_'))
     .sort()
 const readTools = ['memory_list', 'memory_read', 'memory_search']
@@ -67,14 +74,16 @@ test('personal memory crosses synthetic providers through native model tools wit
     requests.push({ identity: req.url.split('/')[1], input })
     res.setHeader('content-type', 'text/event-stream')
     if (action && !input.messages.some((message) => message.role === 'tool' && message.tool_call_id === action?.id)) {
+      const load = toolLoadCall(input.tools, action.name)
+      const call = load ? { id: `load-${action.id}`, ...load } : action
       chunk(res, {
         role: 'assistant',
         tool_calls: [
           {
             index: 0,
-            id: action.id,
+            id: call.id,
             type: 'function',
-            function: { name: action.name, arguments: JSON.stringify(action.args) },
+            function: { name: call.name, arguments: JSON.stringify(call.args) },
           },
         ],
       })
@@ -188,7 +197,7 @@ test('personal memory crosses synthetic providers through native model tools wit
           expect(memoryTools(request.input)).toEqual(readTools)
       }
       if (tool) {
-        expect(turn[0].input.tools?.some((entry) => entry.function.name === tool.name)).toBe(true)
+        expect(offeredTools(turn[0].input)).toContain(tool.name)
         expect(
           turn.at(-1)!.input.messages.some((message) => message.role === 'tool' && message.tool_call_id === tool.id)
         ).toBe(true)

@@ -711,6 +711,7 @@ export async function runSubagent(args: {
           repairToolCall: createToolCallRepair({
             onEvent: (event) =>
               chatDiag({ kind: 'tool-call-repaired', ...event, model: usedModel.modelId, agent: args.agentName }),
+            notLoaded: stepTools.notLoaded,
           }),
           // No step cap (July 2026 decision): stop when the model finishes without tool calls, or when the
           // tool stops end the run; turn abort (Stop) cuts the stream.

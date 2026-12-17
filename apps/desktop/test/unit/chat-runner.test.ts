@@ -1829,6 +1829,13 @@ describe('BYOK tool steps and automatic stops', () => {
     )
     expect(run).toHaveBeenCalledTimes(1)
     expect(run.mock.calls[0]).toContainEqual({ command: 'ok' })
+    // A direct call before loading points at the loader instead of calling the tool nonexistent.
+    const hint = 'The tool \\"terminal_run\\" is in the app tool index but not loaded yet'
+    for (const step of [2, 5]) {
+      const prompt = JSON.stringify(model.doStreamCalls[step].prompt)
+      expect(prompt).toContain(hint)
+      expect(prompt).not.toContain('No tool is named')
+    }
   })
 
   it('stops a tool loop at the step boundary with a coded error and no continuation', async () => {

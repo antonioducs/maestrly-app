@@ -6,6 +6,7 @@ import path from 'node:path'
 import { ADMIN_METHODS, type ArtifactHost, callAdmin, openArtifactHost } from '@maestrly/artifact-host'
 import { _electron as electron, type ElectronApplication, expect, test } from '@playwright/test'
 import { desktop, instanceEnv, launchHost, listen, portOf } from './helpers/remote-host'
+import { toolLoadCall } from './helpers/tool-loading'
 
 const HOST_ID = 'direct/host'
 
@@ -56,8 +57,9 @@ test('remote host artifacts: an agent publishes on the server, and the computer 
     if (req.url !== '/v1/chat/completions') return res.writeHead(404).end()
     let body = ''
     for await (const part of req) body += part
-    const { messages } = JSON.parse(body) as {
+    const { messages, tools } = JSON.parse(body) as {
       messages: Array<{ role: string; content: unknown; tool_call_id?: string }>
+      tools?: Array<{ function: { name: string } }>
     }
     for (const message of messages)
       if (message.role === 'tool' && message.tool_call_id)
@@ -67,6 +69,9 @@ test('remote host artifacts: an agent publishes on the server, and the computer 
         )
     res.setHeader('content-type', 'text/event-stream')
     const call = (id: string, name: string, args: unknown) => {
+      // Load an on-demand tool first; the next request repeats this call.
+      const load = toolLoadCall(tools, name)
+      if (load) [id, name, args] = [`load-${id}`, load.name, load.args]
       chunk(res, {
         role: 'assistant',
         tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],

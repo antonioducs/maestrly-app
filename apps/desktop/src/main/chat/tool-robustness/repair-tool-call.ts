@@ -31,7 +31,13 @@ export class ToolCallUnrepairableError extends Error {
   }
 }
 
-export function createToolCallRepair(options: { onEvent?: (event: ToolCallRepairEvent) => void } = {}) {
+export function createToolCallRepair(
+  options: {
+    onEvent?: (event: ToolCallRepairEvent) => void
+    /** Explains a known tool the current step does not expose yet. Checked before any name repair. */
+    notLoaded?: (toolName: string) => string | undefined
+  } = {}
+) {
   const repair: ToolCallRepairFunction<ToolSet> = async ({ toolCall, tools, error }) => {
     const kinds: ToolCallRepairKind[] = []
     let toolName = toolCall.toolName
@@ -42,6 +48,8 @@ export function createToolCallRepair(options: { onEvent?: (event: ToolCallRepair
     }
 
     if (NoSuchToolError.isInstance(error)) {
+      const pending = options.notLoaded?.(toolCall.toolName)
+      if (pending) fail(pending, 'unknown-tool')
       const available = Object.keys(tools)
       const resolution = resolveToolName(toolCall.toolName, available)
       if (resolution.kind !== 'repaired') {

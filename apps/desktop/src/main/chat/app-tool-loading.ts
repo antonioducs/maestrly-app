@@ -26,7 +26,7 @@ export function appToolIndex(tools: ToolSet, deferred: Iterable<string>): string
  */
 export function createStepTools(tools: ToolSet, nativeSearch: boolean) {
   const deferred = nativeSearch ? new Set<string>() : deferredLoadingToolNames(tools)
-  if (!deferred.size) return { tools, prepareStep: undefined }
+  if (!deferred.size) return { tools, prepareStep: undefined, notLoaded: undefined }
 
   const active = new Set(Object.keys(tools).filter((name) => !deferred.has(name)))
   active.add(APP_TOOL_SCHEMAS)
@@ -49,5 +49,11 @@ export function createStepTools(tools: ToolSet, nativeSearch: boolean) {
       const activeTools = [...active]
       return { activeTools, toolOrder: activeTools }
     },
+    // A direct call to an indexed tool must point at the loader, not report the tool as nonexistent.
+    notLoaded: (name: string): string | undefined =>
+      deferred.has(name) && !active.has(name)
+        ? `The tool ${JSON.stringify(name)} is in the app tool index but not loaded yet, so the call was not executed. ` +
+          `Call ${APP_TOOL_SCHEMAS} with {"names":[${JSON.stringify(name)}]}, then call it on the next step.`
+        : undefined,
   }
 }

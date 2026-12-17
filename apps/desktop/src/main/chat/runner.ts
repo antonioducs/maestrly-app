@@ -1691,6 +1691,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
       repairToolCall: createToolCallRepair({
         onEvent: (event) =>
           chatDiag({ kind: 'tool-call-repaired', ...event, model: selection.modelId, conv: conversationId }),
+        notLoaded: stepTools.notLoaded,
       }),
       stopWhen,
       prepareStep: ({ messages: stepMessages }) => {
