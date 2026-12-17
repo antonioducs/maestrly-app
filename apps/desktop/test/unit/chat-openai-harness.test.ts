@@ -187,17 +187,18 @@ describe('OpenAI harness profile', () => {
     }
   })
 
-  it('requires a specific effective tool search claim to override the GPT-6+ gateway default', () => {
+  it('keeps GPT-6+ search endpoint-specific even when the harness supports Responses tools', () => {
     const kind = 'openai-responses'
     const model = 'gpt-99-test'
     const gateway = 'https://gateway.example/v1'
     const { harness } = resolveExecution(kind, model, gateway)
     const capabilities = { ...harness.capabilities, responsesTools: true }
-    expect(resolveTransportHarness(kind, model, gateway, { ...harness, capabilities }).capabilities.toolSearch).toBe(false)
-    const optedIn = { ...harness, capabilities: { ...capabilities, toolSearch: true } }
-    expect(resolveTransportHarness(kind, model, gateway, optedIn).capabilities.toolSearch).toBe(true)
-    const denied = { ...harness, capabilities: { ...capabilities, toolSearch: false } }
-    expect(resolveTransportHarness(kind, model, openAIBaseURL, denied).capabilities.toolSearch).toBe(false)
+    expect(resolveTransportHarness(kind, model, gateway, { ...harness, capabilities }).capabilities.toolSearch).toBe(
+      false
+    )
+    expect(
+      resolveTransportHarness(kind, model, openAIBaseURL, { ...harness, capabilities }).capabilities.toolSearch
+    ).toBe(true)
   })
 
   it.each(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol'])('preserves optional reasoning for %s', (id) => {

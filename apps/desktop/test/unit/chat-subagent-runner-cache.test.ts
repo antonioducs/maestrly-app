@@ -394,6 +394,58 @@ describe('BYOK subagent prompt cache contract', () => {
     expect(String(key).length).toBeLessThanOrEqual(64)
   })
 
+  it('indexes only the read-only worker subset and keeps its loaded tools on continuation', async () => {
+    const appTool = tool({
+      description: 'Host tool.',
+      metadata: { deferLoading: true },
+      inputSchema: jsonSchema({ type: 'object' }),
+      execute: async () => 'ok',
+    })
+    for (const finishReason of ['length', 'stop']) {
+      streamTextMock.mockReturnValueOnce(
+        fullStream([
+          { type: 'text-delta', text: 'partial' },
+          { type: 'finish-step', usage: { inputTokens: 1, outputTokens: 1 } },
+          { type: 'finish', finishReason, totalUsage: { inputTokens: 1, outputTokens: 1 } },
+        ]) as never
+      )
+    }
+    await runSubagent({
+      cwd: '/repo',
+      projectId: 'project',
+      conversationId: 'conversation',
+      parentMessageId: 'assistant',
+      profile: {
+        version: 1,
+        agentName: 'explore',
+        effective: {
+          providerId: 'anthropic-proxy',
+          modelId: 'claude-opus-5',
+          configuredEffort: 'max',
+          sentEffort: 'max',
+          source: 'parent',
+          candidateIndex: 0,
+        },
+        attempts: [],
+      },
+      definition: { name: 'explore', description: 'read only', prompt: 'Investigate.', source: 'test' },
+      broker: {} as never,
+      signal: new AbortController().signal,
+      agentName: 'explore',
+      task: 'Read the notes.',
+      readOnly: true,
+      tools: { notes_list_pages: appTool, terminal_run: appTool },
+    })
+    const [first, second] = streamTextMock.mock.calls.map(([options]) => options)
+    const loader = first.tools?.get_tool_schemas
+    expect(first.tools).not.toHaveProperty('terminal_run')
+    expect(loader?.description).toContain('notes_list_pages:')
+    expect(loader?.description).not.toContain('terminal_run:')
+    expect((await first.prepareStep?.({} as never))?.activeTools).not.toContain('notes_list_pages')
+    await loader?.execute?.({ names: ['notes_list_pages'] }, { toolCallId: 'load' } as never)
+    expect((await second.prepareStep?.({} as never))?.activeTools).toContain('notes_list_pages')
+  })
+
   it('exposes and executes generate_image in a BYOK worker only with the parent ToolSet', async () => {
     const worker = {
       name: 'general-purpose',

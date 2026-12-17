@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { jsonSchema, tool } from 'ai'
 import { z } from 'zod'
-import { buildCursorToolBridge, cursorNameFromSdk } from '../../src/main/chat/cursor-subscription/tool-bridge'
+import {
+  buildCursorToolBridge,
+  cursorNameFromSdk,
+  normalizeCursorToolEvent,
+} from '../../src/main/chat/cursor-subscription/tool-bridge'
 import { chatToolOutputToAiSdkOutput, mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
 import { toolOutputImages } from '../../src/shared/chat'
 import type { ToolContext } from '../../src/main/chat/tools/util'
@@ -54,6 +58,74 @@ describe('Cursor tool bridge (Scenario D surface)', () => {
       type: 'object',
       required: ['server'],
     })
+  })
+
+  it('loads only allowed app tools per run and dispatches through their original validated callbacks', async () => {
+    const execute = vi.fn(async ({ pageId }: { pageId: string }) => {
+      if (pageId === 'denied') throw new Error('Permission denied')
+      return pageId
+    })
+    const signal = new AbortController().signal
+    const build = () =>
+      buildCursorToolBridge({
+        tools: {
+          notes_read_page: tool({
+            description: 'Read a page.\nMore details.',
+            inputSchema: z.object({ pageId: z.string() }),
+            metadata: { deferLoading: true },
+            execute,
+          }),
+          memory_read: tool({ inputSchema: z.object({}), execute: async () => 'memory' }),
+        },
+        signal,
+      })
+    const bridge = await build()
+    const { customTools } = bridge
+    expect(Object.keys(customTools).sort()).toEqual(['call_tool', 'get_tool_schemas', 'memory_read'])
+    expect(customTools.get_tool_schemas.description).toContain('notes_read_page: Read a page.')
+    expect(customTools.get_tool_schemas.description).not.toContain('More details')
+    const call = { name: 'notes_read_page', arguments: { page_id: 'p' } }
+    for (const name of ['browser_click', 'memory_read', 'constructor']) {
+      expect(await customTools.get_tool_schemas.execute({ names: [call.name, name] }, {})).toMatchObject({
+        isError: true,
+      })
+      expect(await customTools.call_tool.execute({ ...call, name }, {})).toMatchObject({ isError: true })
+    }
+    expect(await customTools.call_tool.execute(call, { toolCallId: 'early' })).toMatchObject({ isError: true })
+    expect(bridge.takeToolOutput('early')).toMatchObject({ isError: true })
+    const schemas = await customTools.get_tool_schemas.execute({ names: [call.name] }, {})
+    expect(JSON.stringify(schemas)).toContain('pageId')
+    expect(JSON.stringify(schemas)).toContain('More details')
+    expect(await customTools.call_tool.execute({ name: call.name, arguments: {} }, {})).toMatchObject({ isError: true })
+    expect(execute).not.toHaveBeenCalled()
+    expect(await customTools.call_tool.execute(call, { toolCallId: 'ok' })).toMatchObject({
+      content: [{ type: 'text', text: 'p' }],
+    })
+    expect(execute).toHaveBeenCalledWith(
+      { pageId: 'p' },
+      expect.objectContaining({ toolCallId: 'ok', abortSignal: signal })
+    )
+    expect(
+      normalizeCursorToolEvent(
+        {
+          kind: 'tool-call',
+          messageId: 'm',
+          toolCallId: 'ok',
+          toolName: 'mcp',
+          input: { providerIdentifier: 'custom-user-tools', toolName: 'custom-user-tools__call_tool', args: call },
+        },
+        bridge.nameFromSdk,
+        undefined,
+        bridge.deferred
+      )
+    ).toMatchObject({ toolName: call.name, input: call.arguments })
+    expect(bridge.takeToolOutput('ok')).toBe('p')
+    await expect(
+      customTools.call_tool.execute({ name: call.name, arguments: { pageId: 'denied' } }, { toolCallId: 'deny' })
+    ).rejects.toThrow('Permission denied')
+    expect(bridge.takeToolOutput('deny')).toMatchObject({ isError: true })
+    expect(await (await build()).customTools.call_tool.execute(call, {})).toMatchObject({ isError: true })
+    expect(execute).toHaveBeenCalledTimes(2)
   })
 
   it('converts host tools to SDK tools with JSON schemas and Zod validation', async () => {

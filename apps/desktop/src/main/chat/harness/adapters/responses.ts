@@ -124,7 +124,7 @@ export function resolveTransportHarness(
   kind: ChatProviderKind,
   modelId: string,
   baseURL: string | undefined,
-  harness: ResolvedHarness & { capabilities: { toolSearch?: boolean } }
+  harness: ResolvedHarness
 ): TransportHarnessResolution {
   const efforts = harness.reasoning.effectiveEfforts
   if (kind !== 'openai-responses' || !isOpenAIModelId(modelId)) {
@@ -164,9 +164,7 @@ export function resolveTransportHarness(
       reasoningContext: manifest ? harness.capabilities.reasoningContext : gpt5Minor >= 6,
       nativeCompaction: manifest ? harness.capabilities.compaction : gpt5Minor >= 4,
       // A gateway's model id alone does not establish support for the tool_search extension.
-      toolSearch:
-        gpt5Minor >= 4 ||
-        (version != null && version.major >= 6 && (harness.capabilities.toolSearch ?? officialOpenAIEndpoint(baseURL))),
+      toolSearch: gpt5Minor >= 4 || (version != null && version.major >= 6 && officialOpenAIEndpoint(baseURL)),
       // The provider SDK documents local_shell only for the Codex family. Other GPTs keep bash.
       nativeShell: gpt5CodexShell,
       nativeApplyPatch: structuredPatch && supportsOpenAINativeApplyPatch(baseURL),

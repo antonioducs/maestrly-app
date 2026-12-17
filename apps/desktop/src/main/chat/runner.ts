@@ -1,5 +1,6 @@
 import type { ChatAgent } from './agents'
 import { hasPersonalMemoryTools, PERSONAL_MEMORY_TOOLS } from './mcp'
+import { createStepTools } from './app-tool-loading'
 import { deferredLoadingToolNames } from './tool-policy'
 import type { PermissionScope } from '../../shared/conversation-scope'
 import { autonomousPolicy, interactiveTool, governAutonomousTools, AUTONOMOUS_INSTRUCTIONS } from './autonomous'
@@ -845,7 +846,8 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
 
   // MCP servers follow enabled + conversation override. Wrapper retains everything in Agent, filters
   // defensively by annotations in Plan/Ask; all calls remain gated under action 'mcp'.
-  const mcpSurface = useOpenAIHarness && resolvedModel.capabilities.toolSearch ? 'typed' : 'on-demand'
+  const nativeToolSearch = useOpenAIHarness && resolvedModel.capabilities.toolSearch
+  const mcpSurface = nativeToolSearch ? 'typed' : 'on-demand'
   const mcp = await buildMcpTools({
     conversationId,
     mode,
@@ -1259,7 +1261,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     const deferredToolNames = [...deferredLoadingToolNames({ ...mcp.tools, ...app.tools })]
     const optimized = await optimizeOpenAITools(allTools, {
       conversationId,
-      enableToolSearch: resolvedModel.capabilities.toolSearch,
+      enableToolSearch: nativeToolSearch,
       deferredToolNames,
     })
     allTools = wrapOpenAIToolExecutions(optimized.tools, optimized.scheduler, {
@@ -1278,8 +1280,9 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
       nativeApplyPatch: capabilityMode === 'agent' && resolvedModel.capabilities.nativeApplyPatch,
     })
   }
+  const stepTools = createStepTools(allTools, nativeToolSearch)
   // Plugin hooks run around every tool, the same way for every provider.
-  allTools = wrapToolSetWithHooks(allTools, runnerHookContext({ conversationId, cwd, mode, signal, emit }))
+  allTools = wrapToolSetWithHooks(stepTools.tools, runnerHookContext({ conversationId, cwd, mode, signal, emit }))
   const loopGuard = createToolLoopGuard({ conv: conversationId, model: selection.modelId })
   allTools = adaptToolSetForModel({
     tools: allTools,
@@ -1688,17 +1691,18 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
           chatDiag({ kind: 'tool-call-repaired', ...event, model: selection.modelId, conv: conversationId }),
       }),
       stopWhen,
-      // Observes only: returning nothing leaves every step's request unchanged.
       prepareStep: ({ messages: stepMessages }) => {
+        const step = stepTools.prepareStep?.()
+        // Live compaction must repeat only the schemas and order sent with this step.
         lastRequest = {
           model: streamModel,
           system: requestSystem,
           messages: stepMessages,
-          tools: allTools,
+          tools: step ? Object.fromEntries(step.activeTools.map((name) => [name, allTools[name]])) : allTools,
           ...(providerOptions ? { providerOptions } : {}),
           ...(maxOutputTokens ? { maxOutputTokens } : {}),
         }
-        return undefined
+        return step
       },
       maxRetries: AI_SDK_MAX_RETRIES,
       abortSignal: AbortSignal.any([signal, repetitionAbort.signal]),

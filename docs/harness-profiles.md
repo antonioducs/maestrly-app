@@ -211,8 +211,8 @@ version and executable path. An explicit session denial always wins.
 
 On BYOK Responses, GPT-6 and newer infer `tool_search` support only on the official OpenAI endpoint
 (`https://api.openai.com`). Compatible gateways receive ordinary function schemas by default.
-The adapter accepts an explicit effective `toolSearch` claim. The current profile schema has no
-such field, and the broader `responsesTools` claim does not enable it.
+The transport determines support. A profile's `responsesTools` claim does not enable search.
+Without native search the host loads optional app tools [on demand](architecture.md).
 GPT-5.4 and later GPT-5 minors retain their legacy transport behavior, including `tool_search`
 and native compaction on gateways. GPT-6 models on default or behavioral profiles keep Maestrly
 tools and compaction, with no explicit reasoning context override. A `harness-profile-fallback`
