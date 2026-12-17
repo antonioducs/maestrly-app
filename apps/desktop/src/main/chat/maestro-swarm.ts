@@ -7,8 +7,11 @@ import {
   findMaestroSwarmTaskByConversation,
   getMaestroSwarmTask,
   listMaestroSwarmTasks,
+  listMaestroSwarmTasksByPhase,
   upsertMaestroSwarmTask,
 } from '../store/maestro-swarm'
+import { getPending as getPendingPlan, rehydrateMaestroPendingPlan, type PlanReceived } from '../plan-broker'
+import { latestProposedPlanWithPrevious } from './plans/store'
 import {
   renderMaestroSwarmState,
   type MaestroSwarmChangesReason,
@@ -443,6 +446,45 @@ export function stopSwarm(orchestratorId: string): { workerConversationIds: stri
 
   if (changed) notify(orchestratorId)
   return { workerConversationIds }
+}
+
+/**
+ * Return the live Maestro-managed pending plan for a worker conversation, rehydrating it from durable `chat_plans`
+ * storage if the app restarted while the task was in `plan_review`. Returns null if the plan belongs to a human turn
+ * or no pending plan exists.
+ */
+export function ensureMaestroPendingPlan(orchestratorId: string, workerConversationId: string): PlanReceived | null {
+  const existing = getPendingPlan(workerConversationId)
+  if (existing) {
+    return existing.managedByMaestro?.orchestratorConversationId === orchestratorId ? existing : null
+  }
+  const task = findMaestroSwarmTaskByConversation(workerConversationId, orchestratorId)
+  if (!task || task.phase !== 'plan_review') return null
+  const conv = getConversation(workerConversationId)
+  if (!conv) return null
+  const persisted = latestProposedPlanWithPrevious(workerConversationId)
+  if (!persisted) return null
+  rehydrateMaestroPendingPlan({
+    agentId: workerConversationId,
+    cwd: conv.cwd ?? '',
+    plan: persisted.content,
+    ...(persisted.title ? { title: persisted.title } : {}),
+    version: persisted.version,
+    previousPlan: persisted.previousContent,
+    managedByMaestro: { orchestratorConversationId: orchestratorId },
+  })
+  const hydrated = getPendingPlan(workerConversationId)
+  return hydrated?.managedByMaestro?.orchestratorConversationId === orchestratorId ? hydrated : null
+}
+
+/** Rehydrate all Maestro worker plans still awaiting orchestrator review across app restarts. */
+export function rehydrateMaestroPendingPlans(): number {
+  let count = 0
+  for (const task of listMaestroSwarmTasksByPhase('plan_review')) {
+    if (!task.conversationId) continue
+    if (ensureMaestroPendingPlan(task.orchestratorConversationId, task.conversationId)) count++
+  }
+  return count
 }
 
 /** Hidden per-turn swarm state table for Maestro orchestrator conversations; null for non-Maestro or empty swarms. */

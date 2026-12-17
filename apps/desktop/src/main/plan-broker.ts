@@ -183,6 +183,43 @@ export function stagePlan(input: PlanSubmitInput): void {
   registerPlan({ ...input, plan: stripProposedPlanTag(input.plan) })
 }
 
+/**
+ * Restore a Maestro-managed pending plan after an app restart from durable `chat_plans` storage, without
+ * recording a duplicate `chat_plans` row or playing human plan alerts.
+ */
+export function rehydrateMaestroPendingPlan(
+  input: PlanSubmitInput & {
+    version: number
+    previousPlan: string | null
+    managedByMaestro: PlanManagedByMaestro
+  }
+): void {
+  if (autonomousPolicy(input.agentId)) return
+  const existing = pending.get(input.agentId)
+  if (existing && !existing.done) return
+  const plan = stripProposedPlanTag(input.plan)
+  const entry: Pending = {
+    ...input,
+    plan,
+    version: input.version,
+    done: false,
+    previousPlan: input.previousPlan,
+  }
+  pending.set(input.agentId, entry)
+  lastPlan.set(input.agentId, { plan, version: input.version })
+  revisionReservations.delete(input.agentId)
+  emitPlanEvent(input.agentId, 'plan:received', {
+    agentId: input.agentId,
+    cwd: input.cwd,
+    plan,
+    planFilePath: input.planFilePath,
+    title: input.title,
+    version: input.version,
+    previousPlan: input.previousPlan,
+    managedByMaestro: input.managedByMaestro,
+  } satisfies PlanReceived)
+}
+
 export { stripProposedPlanTag }
 
 /**

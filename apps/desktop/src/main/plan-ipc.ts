@@ -108,6 +108,8 @@ export function registerPlanIpc(reg: IpcRegistrar, deps: PlanIpcDeps): void {
     ) {
       return { ok: false, error: 'plan-maestro-strategy-profile-invalid' }
     }
+    // Maestro worker plans are decided exclusively by the orchestrator via `decide_worker_plan`.
+    if (getPendingPlan(agentId)?.managedByMaestro) return { ok: false, error: 'plan-managed-by-maestro' }
     // The plan is being reviewed: it is decided from the review's hand-off, once the review lets go.
     if (isConversationUnderReview(agentId)) return { ok: false, error: 'review-active' }
     // Prepare the decision and commit it once any handoff is ready, so a failed handoff keeps the plan pending for
