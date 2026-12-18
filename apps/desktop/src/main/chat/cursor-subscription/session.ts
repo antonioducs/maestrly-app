@@ -21,7 +21,7 @@ import { mainAgentSkills } from '../skill-state'
 import { buildProjectContext } from '../project-context'
 import { environmentLine } from '../tools/command-shell'
 import { listEffectiveAgents } from '../virtual-subagents'
-import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { renderMaestroSwarmSection, renderPoolRoutingSection } from '../maestro-prompt'
 import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import type { CursorAgentBinding } from './session-store'
 
@@ -94,6 +94,7 @@ export interface BuildCursorHarnessContextArgs {
   conversationId: string
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   modelId: string
   maestrlyUltra?: boolean
   harness?: ResolvedHarness
@@ -156,6 +157,10 @@ export async function buildCursorHarnessContext(
     generatedInterfaces: generatedInterfacesEnabled(),
   }).stablePrefix
   const maestroWorker = Boolean(currentMaestroWorkerTurn(args.conversationId))
+  const dispatchSection =
+    args.mode === 'maestro' && args.maestro
+      ? renderMaestroSwarmSection(args.maestro)
+      : renderPoolRoutingSection(args.poolRouting)
   const instructions = [
     basePrompt,
     'You are running inside Maestrly through the official Cursor Agent SDK runtime.',
@@ -170,7 +175,7 @@ export async function buildCursorHarnessContext(
       : []),
     ...(maestroWorker ? [] : ['The `ask_question` tool asks the user a question and waits for the answer.']),
     // The Maestrly base layout already carries the contract and the memory guidance.
-    ...(args.mode === 'maestro' && args.maestro ? [renderMaestroSwarmSection(args.maestro)] : []),
+    ...(dispatchSection ? [dispatchSection] : []),
     ...(ultra ? [harnessUltraGuidance(harness, args.mode) ?? ultra] : []),
     ...(notes ? ['The conversation has a Notes tab; use it when the user asks about notes.'] : []),
     "You are an assistant on the user's machine. Maestrly enforces permissions.",

@@ -1163,6 +1163,7 @@ function registerIpc(): void {
 
   // Stream updates by conversation ID.
   registerChatIpc({
+    handle: reg.handle,
     mhandle,
     mon,
 

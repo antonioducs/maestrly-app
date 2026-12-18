@@ -525,7 +525,7 @@ for example:
 
 Ask offers these handoff tools, and the project tools below, in turns you start;
 a request that is not explicit still needs your confirmation. Your current
-chat stays in Ask mode; the development conversation starts in Agent mode. File
+chat stays in Ask mode. The new conversation defaults to Agent mode. File
 editing and shell commands remain unavailable in the source Ask chat.
 
 Ask in your own words; you do not need to rephrase. The agent judges from the
@@ -542,7 +542,18 @@ feature. If you say not to open conversations, none are started and you are not
 asked. If you state a number ("open 3 conversations"), no more than that are
 started for that message.
 
-Model, effort and Fast mode follow what you said. The agent matches names such
+**Agent Pool routing** is on by default in standalone chats and off in Standard
+project conversations. You can change it for each conversation. With routing on,
+the agent chooses an enabled resource for each task from the pool in effect at
+the start of the turn. The resource supplies the role instructions, working mode
+and the first available model, effort and Fast combination from its list. A
+resource with no candidates inherits the current model settings. Changes to the
+pool or routing take effect on the next turn. An empty pool has no effect.
+Standard chats keep the usual workspace, checkout and result delivery choices.
+They do not create a Maestro swarm or merge worker branches.
+
+If you specify a model, effort or Fast for a task, the agent uses your settings
+and skips the pool for that task. The agent matches names such
 as "Opus" against your connected providers and asks you to choose when the same
 model is available from more than one account. Settings you do not mention come
 from the current conversation when the chosen model supports them; otherwise the
@@ -566,7 +577,7 @@ repository: a local branch takes precedence, and qualified remote names such as
 `origin/main` use the locally fetched remote reference. Dispatch does not fetch
 remote updates. Ambiguous remote-only names require choosing a qualified name.
 A project request without a target retains the current-commit behavior.
-Only branch/base and model/effort/Fast settings you choose are passed explicitly.
+Only branch and base branch choices you request are passed explicitly.
 Batch target fields apply to all tasks unless a task overrides them.
 
 Each new conversation receives a self-contained task
@@ -689,7 +700,10 @@ remains distinct. For a batch, use an explicit conversation ID for follow-ups.
 
 ### Limits
 
-Up to 20 conversations can be started per request; ask again for more.
+Up to 20 conversations can be started per request. Ask again for more.
+In Standard chats with routing on, `start_conversations` accepts an enabled
+resource ID in `agent` in place of task `settings` or batch `defaults`.
+`planFirst` remains exclusive to Maestro.
 Starting conversations is available in Agent, Design and Ask modes in local
 standalone and project chats, and in Maestro project conversations (where each
 task names an enabled Agent Pool resource with `agent`, runs in its own worktree

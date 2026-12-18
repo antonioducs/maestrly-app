@@ -1745,6 +1745,13 @@ describe('preload API — chat pagination (#559)', () => {
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:subagent-profiles:model-meta', 'p', 'm')
   })
 
+  it('forwards Agent Pool routing reads and explicit choices for the selected chat', () => {
+    api.chatPoolRoutingGet('c1')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:get', 'c1')
+    api.chatPoolRoutingSet('c1', false)
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:set', 'c1', false)
+  })
+
   it('Maestro configuration preserves global and conversation scope and argument order', () => {
     const config = {
       version: 1,

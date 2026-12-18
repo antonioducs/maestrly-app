@@ -8,6 +8,7 @@
 import { z } from 'zod'
 import {
   CONVERSATION_DISPATCH_MAX_PROMPT,
+  CONVERSATION_DISPATCH_MODES,
   conversationDispatchBatchSchema,
   type ConversationDispatchBatch,
   type ConversationDispatchBatchResult,
@@ -19,6 +20,7 @@ import {
   type ConversationDispatchWorkspaceOption,
 } from '../../../shared/conversation-dispatch'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
+import type { MaestroResourceV1 } from '../../../shared/maestro'
 import {
   createWorkspaceInputSchema,
   findGithubRepositoriesInputSchema,
@@ -46,9 +48,6 @@ import {
   MAESTRO_SWARM_TOOL_NAMES,
 } from '../tool-policy'
 import { defineTool } from './util'
-
-/** Worker modes that Maestro conversations can dispatch via Agent Pool resources. */
-export const MAESTRO_DISPATCH_MODES = ['agent', 'design', 'plan', 'ask'] as const
 
 type GithubRepositoriesResult = { repositories: GithubRepositoryOption[] } | { error: string }
 type AskQuestion = (questions: ChatQuestion[]) => Promise<string[][]>
@@ -155,6 +154,54 @@ async function hostTurnRefusal(conversationId: string, skipConfirmCheck = false)
   return null
 }
 
+async function routeStandardTasks(
+  conversationId: string,
+  batch: ConversationDispatchBatch,
+  pool: MaestroResourceV1[] | undefined
+) {
+  const tasks: ConversationDispatchTask[] = []
+  const dispatchAgents = new Map<string, { id: string; label: string }>()
+  const failures = new Map<string, ConversationDispatchItemResult>()
+  const { resolveConversationDispatchSettingsFor } = await import('../../conversation-dispatch-service')
+  const { resolveMaestroDispatchAgent, composePoolTaskPrompt } = await import('../maestro-swarm-dispatch')
+  for (const task of batch.tasks) {
+    const { agent, ...rest } = task
+    const { requestKey, title } = task
+    const fail = (error: string) => failures.set(requestKey, { requestKey, title, status: 'failed', error })
+    if (task.planFirst !== undefined) {
+      fail('planFirst is only accepted in Maestro conversations')
+    } else if (agent === undefined) {
+      tasks.push(task)
+    } else if (!pool) {
+      fail('agent requires Agent Pool routing to be on in this chat')
+    } else if (task.settings !== undefined || batch.defaults !== undefined) {
+      fail('agent replaces settings and cannot be combined with task settings or batch defaults')
+    } else {
+      const resolved = await resolveMaestroDispatchAgent({
+        pool,
+        agentId: agent,
+        supportedModes: CONVERSATION_DISPATCH_MODES,
+        resolve: (requested) => resolveConversationDispatchSettingsFor(conversationId, requested),
+      })
+      if (!resolved.ok) {
+        fail(resolved.message)
+        continue
+      }
+      const { id, label, instructions } = resolved.resource
+      const prompt = composePoolTaskPrompt({ instructions, task: task.prompt })
+      if (prompt.length > CONVERSATION_DISPATCH_MAX_PROMPT) {
+        fail(
+          `Composed task prompt exceeds the ${CONVERSATION_DISPATCH_MAX_PROMPT}-character limit (${prompt.length} characters).`
+        )
+        continue
+      }
+      dispatchAgents.set(requestKey, { id, label })
+      tasks.push({ ...rest, prompt, settings: { ...resolved.settings, mode: resolved.mode } })
+    }
+  }
+  return { tasks, dispatchAgents, failures }
+}
+
 /**
  * Runtime for the turn currently admitted in `conversationId`, or undefined when the tools must not be offered:
  * Plan mode and turns run for nobody in this app. Ask receives it too: creating a project is judged by the agent
@@ -165,7 +212,8 @@ async function hostTurnRefusal(conversationId: string, skipConfirmCheck = false)
  */
 export function conversationDispatchRuntimeFor(
   conversationId: string,
-  mode: ChatBehavior
+  mode: ChatBehavior,
+  poolRouting?: MaestroResourceV1[]
 ): ConversationDispatchToolRuntime | undefined {
   if (!conversationDispatchToolsAllowed(mode)) return undefined
   const origin = currentHumanTurnOrigin(conversationId) ?? currentHostTurnOrigin(conversationId)
@@ -213,6 +261,7 @@ export function conversationDispatchRuntimeFor(
         const validEntries: {
           task: ConversationDispatchTask
           resourceId: string
+          resourceLabel: string
           implementMode?: 'agent' | 'design'
         }[] = []
 
@@ -259,7 +308,7 @@ export function conversationDispatchRuntimeFor(
           const resolved = await maestroDispatch.resolveMaestroDispatchAgent({
             pool,
             agentId: task.agent,
-            supportedModes: MAESTRO_DISPATCH_MODES,
+            supportedModes: CONVERSATION_DISPATCH_MODES,
             resolve: (requested) => dispatchServiceModule.resolveConversationDispatchSettingsFor(conversationId, requested),
           })
           if (!resolved.ok) {
@@ -304,6 +353,7 @@ export function conversationDispatchRuntimeFor(
           const { agent: _agent, settings: _settings, planFirst: _planFirst, ...rest } = task
           validEntries.push({
             resourceId: resolved.resource.id,
+            resourceLabel: resolved.resource.label,
             ...(implementMode ? { implementMode } : {}),
             task: {
               ...rest,
@@ -343,6 +393,12 @@ export function conversationDispatchRuntimeFor(
         const serviceResult = await service.dispatchBatch({
           grant,
           batch: rewrittenBatch,
+          dispatchAgents: new Map(
+            validEntries.map(({ task, resourceId, resourceLabel }) => [
+              task.requestKey,
+              { id: resourceId, label: resourceLabel },
+            ])
+          ),
           signal: AbortSignal.any([signal, grant.signal]),
           assertCurrent: () => assertConversationDispatchGrantCurrent(grant),
         })
@@ -361,20 +417,27 @@ export function conversationDispatchRuntimeFor(
         return { ...serviceResult, items }
       }
 
-      if (batch.tasks.some((task) => task.agent !== undefined)) {
-        return { ok: false, error: 'agent is only accepted in Maestro conversations', items: [] }
+      const evaluated = evaluateConversationDispatchGrant(origin)
+      if (!evaluated.ok && (evaluated.code === 'negated' || evaluated.code === 'turn-ended')) {
+        return { ok: false, error: evaluated.message, items: [] }
       }
-      if (batch.tasks.some((task) => task.planFirst !== undefined)) {
-        return { ok: false, error: 'planFirst is only accepted in Maestro conversations', items: [] }
+      const original = batch.tasks
+      const routed = original.some((task) => task.agent !== undefined || task.planFirst !== undefined)
+        ? await routeStandardTasks(conversationId, batch, poolRouting)
+        : undefined
+      if (routed) {
+        if (!routed.tasks.length) {
+          const items = [...routed.failures.values()]
+          return { ok: false, error: items.length === 1 ? items[0].error : 'No task could be dispatched', items }
+        }
+        batch = { ...batch, tasks: routed.tasks }
       }
 
-      const evaluated = evaluateConversationDispatchGrant(origin)
       let grant: ConversationDispatchGrant
       if (evaluated.ok) grant = evaluated.grant
       else {
-        // An explicit "do not open conversations" always wins.
         const turn = evaluateHumanTurnGrant(origin)
-        if (!turn.ok || evaluated.code === 'negated') return { ok: false, error: evaluated.message, items: [] }
+        if (!turn.ok) return { ok: false, error: evaluated.message, items: [] }
         // Working in a project created for the person in this turn needs no separate request for a conversation:
         // one conversation per created project.
         const { createdWorkspaceIdsForTurn } = await import('../../workspace-creation-service')
@@ -402,12 +465,19 @@ export function conversationDispatchRuntimeFor(
       }
       const { getConversationDispatchService } = await import('../../conversation-dispatch-service')
       const service = await getConversationDispatchService()
-      return service.dispatchBatch({
+      const result = await service.dispatchBatch({
         grant,
         batch,
+        ...(routed ? { dispatchAgents: routed.dispatchAgents } : {}),
         signal: AbortSignal.any([signal, grant.signal]),
         assertCurrent: () => assertConversationDispatchGrantCurrent(grant),
       })
+      if (!routed?.failures.size) return result
+      const byKey = new Map(result.items.map((item) => [item.requestKey, item]))
+      return {
+        ...result,
+        items: original.flatMap(({ requestKey }) => routed.failures.get(requestKey) ?? byKey.get(requestKey) ?? []),
+      }
     },
     async findGithubRepositories(input, signal) {
       const refused = await refusal()
@@ -447,7 +517,8 @@ export function conversationDispatchRuntimeFor(
 export function enableConversationDispatchTools(
   enabled: Set<string>,
   conversationId: string,
-  mode: ChatBehavior
+  mode: ChatBehavior,
+  poolRouting?: MaestroResourceV1[]
 ): ConversationDispatchToolRuntime | undefined {
   if (!conversationDispatchToolsAllowed(mode) || autonomousPolicy(conversationId) || remoteChatPolicy(conversationId))
     return undefined
@@ -455,7 +526,7 @@ export function enableConversationDispatchTools(
   if (mode === 'maestro') {
     for (const name of MAESTRO_SWARM_TOOL_NAMES) enabled.add(name)
   }
-  return conversationDispatchRuntimeFor(conversationId, mode)
+  return conversationDispatchRuntimeFor(conversationId, mode, poolRouting)
 }
 
 const UNAVAILABLE =

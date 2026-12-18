@@ -111,7 +111,7 @@ import { detectExplicitSubagentsForTurn } from './subagent-turn-request'
 import { isOpenAINativeCompactionPart, namespaceSubagentToolSet } from './subagent-runner'
 import { AI_SDK_MAX_RETRIES, classifyStreamRetry, shouldBlockHighUsageRetry } from './retry-policy'
 import { SubagentCoordinator, type SubagentLease } from './subagent-coordinator'
-import { renderMaestroSwarmSection } from './maestro-prompt'
+import { renderMaestroSwarmSection, renderPoolRoutingSection } from './maestro-prompt'
 import { recordModelCallUsage } from './usage-diagnostics'
 import { applyFastModeServiceTier } from './fast-mode'
 import {
@@ -464,6 +464,7 @@ export interface RunChatArgs {
   behaviorOverride?: ChatBehavior
   /** Frozen at turn admission; renders the Maestro swarm contract, pool catalog, and strategy. */
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   /** Frozen Fast Mode (isolated execution); when defined, runner does NOT reread ui_prefs. */
   fastModeOverride?: boolean
   /** Isolated internal turn: transcript = execution; metadata centralized on bubble. */
@@ -685,7 +686,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   })
 
   // Starting other conversations: only in a main turn admitted from text the person typed.
-  const conversationDispatch = enableConversationDispatchTools(enabledNames, conversationId, mode)
+  const conversationDispatch = enableConversationDispatchTools(enabledNames, conversationId, mode, args.poolRouting)
   // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
   const conversationLink = enableConversationLinkTools(enabledNames, conversationId, mode)
   // The assistant conversation's own tools: a turn the person typed there.
@@ -1306,7 +1307,11 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
       renderSkillCatalogEntries(skills)
     : ''
   const agentsCatalog = byokAgentsCatalog(agents, conversationId, subagentsReadOnly)
-  const maestroSwarmContext = mode === 'maestro' && args.maestro ? `\n\n${renderMaestroSwarmSection(args.maestro)}` : ''
+  const dispatchSection =
+    mode === 'maestro' && args.maestro
+      ? renderMaestroSwarmSection(args.maestro)
+      : renderPoolRoutingSection(args.poolRouting)
+  const dispatchContext = dispatchSection ? `\n\n${dispatchSection}` : ''
 
   // Only send catalog-supported levels. For example, Gemini 4 Neon and Hydrogen can advertise xhigh.
   // 'off'/Default and nonreasoning models → none.
@@ -1435,7 +1440,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   })
   const systemEnvContext = harness.prompts.environment.placement === 'system' ? envContext : ''
   let system =
-    basePrompt + systemEnvContext + projectContext + skillsCatalog + agentsCatalog + maestroSwarmContext + ultraBlock
+    basePrompt + systemEnvContext + projectContext + skillsCatalog + agentsCatalog + dispatchContext + ultraBlock
   if (useOpenAIHarness) {
     // Responses protocol and textual prompt are separate axes. Pinned Codex has templates per
     // slug; only exact gpt-5.6-sol binding receives its port. Others retain the generic
@@ -1447,7 +1452,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
       projectContext +
       skillsCatalog +
       agentsCatalog +
-      maestroSwarmContext +
+      dispatchContext +
       ultraBlock
     system = promptStablePrefix + envContext
     let sourceCommit: string | undefined
@@ -1464,7 +1469,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
         generatedInterfaces: generatedInterfacesEnabled(),
         projectContext,
         skillsContext: skillsCatalog,
-        agentsContext: `${agentsCatalog.replace(/^\s*# Subagents\s*/i, '')}${maestroSwarmContext}`,
+        agentsContext: `${agentsCatalog.replace(/^\s*# Subagents\s*/i, '')}${dispatchContext}`,
         envContext: envDetails,
         // A profile publishing a native maximum tier never receives the synthetic Maestrly overlay.
         ultraContext:

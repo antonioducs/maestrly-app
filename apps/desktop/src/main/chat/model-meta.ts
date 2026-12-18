@@ -136,6 +136,7 @@ export function parseCatalog(json: unknown): Map<string, ChatModelMeta> {
         interleavedReasoning = { field: 'reasoning_content', format: 'text' }
       }
       const meta: ChatModelMeta = {
+        ...(typeof m?.name === 'string' && m.name.trim() ? { catalogName: m.name.trim() } : {}),
         contextWindow: num(m?.limit?.context),
         maxOutput: num(m?.limit?.output),
         inputPer1M: num(m?.cost?.input),

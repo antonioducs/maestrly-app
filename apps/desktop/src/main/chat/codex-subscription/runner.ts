@@ -103,7 +103,7 @@ import {
 import { SubagentCoordinator, type SubagentLease } from '../subagent-coordinator'
 import { acquireSubagentSlot, SUBAGENT_SLOT_WAIT_LINE } from '../subagent-concurrency'
 import { createSubagentSessionRecorder } from '../subagent-session'
-import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { renderMaestroSwarmSection, renderPoolRoutingSection } from '../maestro-prompt'
 import { buildSubagentSupervisionTools } from '../maestro-supervision-tools'
 import { recordModelCallUsage } from '../usage-diagnostics'
 import { renderDesignUltraGuidance } from '../design-mode-prompt'
@@ -345,6 +345,7 @@ export interface RunCodexSubscriptionChatArgs {
   logicalSelection?: ChatModelRef
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   permMode: ChatPermMode
   reasoningEffort?: string
   /** Effective Fast Mode of this parent turn, resolved by the service before entering the runner. */
@@ -744,13 +745,14 @@ function subagentCatalog(agents: readonly ChatAgent[], conversationId: string, f
 interface CodexPromptOptions {
   conversationId?: string
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   generatedInterfaces?: boolean
   memoryToolsEnabled?: boolean
   appToolsEnabled?: boolean
   disabledAppToolGroups?: MaestrlyBasePromptInput['disabledAppToolGroups']
 }
 
-type HostInput = HostTurnGuidanceInput & { conversationId: string }
+type HostInput = HostTurnGuidanceInput & { conversationId: string; poolRouting?: MaestroTurnSnapshotV1['pool'] }
 
 function turnSections(
   input: HostInput,
@@ -770,6 +772,7 @@ function turnSections(
     maestrly_agents:
       subagentCatalog(agents, input.conversationId, capabilityBehaviorFor(input.mode) !== 'agent') ||
       'No subagents enabled.',
+    maestrly_pool_routing: renderPoolRoutingSection(input.poolRouting),
     maestrly_swarm: input.mode === 'maestro' && maestro ? renderMaestroSwarmSection(maestro) : '',
     // Worker provenance is per turn. Other turns omit it, like the swarm section.
     maestrly_worker:
@@ -796,7 +799,7 @@ function combinedInstructions(
 }
 
 export function codexStandaloneInstructions(
-  input: MaestrlyBasePromptInput & { conversationId: string },
+  input: MaestrlyBasePromptInput & { conversationId: string; poolRouting?: MaestroTurnSnapshotV1['pool'] },
   skills: readonly ChatSkill[],
   agents: readonly ChatAgent[]
 ): string {
@@ -1997,7 +2000,12 @@ async function buildDynamicTools(
       bridgeNames.add(GENERATE_IMAGE_TOOL_NAME)
     }
     // Starting other conversations: only in a main turn admitted from text the person typed.
-    const conversationDispatch = enableConversationDispatchTools(bridgeNames, args.conversationId, args.mode)
+    const conversationDispatch = enableConversationDispatchTools(
+      bridgeNames,
+      args.conversationId,
+      args.mode,
+      args.poolRouting
+    )
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(bridgeNames, args.conversationId, args.mode)
     // The assistant conversation's own tools: a turn the person typed there.
@@ -2866,6 +2874,7 @@ export async function runCodexSubscriptionChat(
   const projectContext = await buildProjectContext(args.projectId, args.cwd, args.conversationId)
   const runtimeByName = new Map(dynamic.runtimes.map((runtime) => [runtime.spec.name, runtime]))
   const hostInput = (profile: CodexThreadHarness): HostInput => ({
+    poolRouting: args.poolRouting,
     harness: profile.harness,
     nativeOperatingPrompt: profile.usesNativeOperatingPrompt,
     cwd: args.cwd,

@@ -134,6 +134,26 @@ beforeEach(() => {
 afterEach(() => closeDb())
 
 describe('conversation dispatch service', () => {
+  it.each(['shared', 'worktree'] as const)(
+    'records the original agent on %s destinations and fingerprints its id',
+    async (placement) => {
+      const { service } = harness()
+      const dispatch = (id: string, label: string) =>
+        service.dispatchBatch({
+          grant: grant(),
+          batch: { placement, tasks: [task('card')] },
+          dispatchAgents: new Map([['card', { id, label }]]),
+          assertCurrent: () => undefined,
+        })
+      const result = await dispatch('builder', 'Builder')
+      const id = result.items[0].conversationId!
+      expect(getConversation(id)?.uiPrefs?.chat?.dispatchAgent).toEqual({ id: 'builder', label: 'Builder' })
+      expect((await dispatch('builder', 'Renamed')).items[0].replayed).toBe(true)
+      expect(getConversation(id)?.uiPrefs?.chat?.dispatchAgent?.label).toBe('Builder')
+      expect((await dispatch('other', 'Builder')).items[0].error).toContain('different content')
+    }
+  )
+
   it('creates isolated worktrees from one pinned commit, applies settings before starting, and keeps the source', async () => {
     const { deps, service } = harness()
     const result = await service.dispatchBatch({

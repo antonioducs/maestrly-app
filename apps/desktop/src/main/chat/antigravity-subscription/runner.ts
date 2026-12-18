@@ -198,6 +198,7 @@ export interface RunAntigravitySubscriptionChatArgs {
   permMode?: ChatPermMode
   harness?: ResolvedHarness
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   reasoningEffort?: string
   maestrlyUltra?: boolean
   dropImages?: boolean
@@ -505,7 +506,12 @@ export async function runAntigravitySubscriptionChat(
     const enabledBuiltins = builtinToolNamesForMode(args.mode, {
       maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
     })
-    const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
+    const conversationDispatch = enableConversationDispatchTools(
+      enabledBuiltins,
+      args.conversationId,
+      args.mode,
+      args.poolRouting
+    )
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)
     // The assistant conversation's own tools: a turn the person typed there.
@@ -588,6 +594,7 @@ export async function runAntigravitySubscriptionChat(
       conversationId: args.conversationId,
       mode: args.mode,
       maestro: args.maestro,
+      poolRouting: args.poolRouting,
       modelId: args.selection.modelId,
       maestrlyUltra: args.maestrlyUltra,
       harness: args.harness,

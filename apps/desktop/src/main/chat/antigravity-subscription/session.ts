@@ -29,7 +29,7 @@ import {
 } from '../harness/host-contracts'
 import { generatedInterfacesEnabled } from '../generated-interfaces'
 import type { ResolvedHarness } from '../harness/types'
-import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { renderMaestroSwarmSection, renderPoolRoutingSection } from '../maestro-prompt'
 import { currentMaestroWorkerTurn } from '../maestro-worker-turn'
 import { applyToolPruning, planToolPruning, protectedRecentMessageIds } from '../compaction/tool-pruning'
 import {
@@ -56,6 +56,7 @@ export interface BuildAntigravityInstructionsArgs {
   conversationId: string
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   modelId: string
   maestrlyUltra?: boolean
   harness?: ResolvedHarness
@@ -205,7 +206,9 @@ export async function buildAntigravityInstructions(
         ? 'The `review_plan` tool submits your plan to the Maestro orchestrator for review; approval starts a new turn to implement it.'
         : 'The `review_plan` tool ends this turn. Approval starts implementation in a new turn.'
       : '',
-    args.mode === 'maestro' && args.maestro ? renderMaestroSwarmSection(args.maestro) : '',
+    args.mode === 'maestro' && args.maestro
+      ? renderMaestroSwarmSection(args.maestro)
+      : renderPoolRoutingSection(args.poolRouting),
     ultra ? (harnessUltraGuidance(harness, args.mode) ?? ultra) : '',
     notes ? 'The conversation has a Notes tab; use it when the user asks about notes.' : '',
   ]
