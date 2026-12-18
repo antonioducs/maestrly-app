@@ -5,6 +5,8 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-18
+
 ### Added
 
 - **Orchestra for chats that delegate work**: a chat that starts conversations
