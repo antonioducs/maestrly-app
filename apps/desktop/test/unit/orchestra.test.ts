@@ -540,7 +540,7 @@ describe('Orchestra close', () => {
 
   it('applies consent to discard only to conversations that owned their worktree when the close started', async () => {
     const { member, file } = dirtySharedWorktree()
-    const other = makeWorkspace()
+    const other = makeWorkspace({ path: path.join(directory, 'other') })
     const solo = checkout(other, 'solo')
     writeFileSync(path.join(solo.cwd, 'scratch'), 'discard me')
     const preview = await getOrchestraClosePreview(root.id, () => false)
