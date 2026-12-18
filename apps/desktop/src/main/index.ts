@@ -242,6 +242,8 @@ import { reconcilePluginsOnStartup } from './plugins/service'
 import { registerPlanIpc } from './plan-ipc'
 import { getConversationDispatchService } from './conversation-dispatch-service'
 import { registerDrawerIpc } from './drawer-ipc'
+import { registerOrchestraIpc } from './orchestra-ipc'
+import { setOrchestraListener } from './store/orchestra-events'
 import { archiveConversation, type ConversationIpcDeps, registerConversationIpc } from './conversation-ipc'
 import { isAssistantConversation, setAssistantConversationArchiver } from './assistant/assistant-conversation'
 import { setAssistantRoleResolver } from './chat/harness/assistant-role'
@@ -1114,6 +1116,8 @@ function registerIpc(): void {
     onAttentionSeen: notifyAttentionSeen,
   }
   registerConversationIpc(reg, conversationIpcDeps)
+  registerOrchestraIpc(reg, conversationIpcDeps, isChatConversationRunning)
+  setOrchestraListener((event) => broadcast('orchestra:changed', event))
   setAssistantConversationArchiver((id) => archiveConversation(conversationIpcDeps, id, true))
   setAssistantRoleResolver(isAssistantConversation)
   if (!isHeadlessInstance()) {

@@ -69,6 +69,7 @@ const STORE_VALUE_EXPORTS = [
   'listLocalMemoryRows',
   'listMaestroSwarmTasks',
   'listMaestroSwarmTasksByPhase',
+  'listOrchestraMembers',
   'listStandaloneConversations',
   'listWorkspaceGroupIds',
   'listWorkspaceGroups',

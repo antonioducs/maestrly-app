@@ -8,6 +8,8 @@ import { removeStandaloneConversationDirectory } from './standalone-conversation
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import * as git from './git-service'
+import { cwdLeaseOwner } from './cwd-activity-coordinator'
+import { removeCheckedWorktree, type CheckedRemoval } from './orchestra-worktrees'
 import { runGit, runGitOrNull, runGitRaw } from './git-command'
 import { worktreeTreeOid } from './conversation-move/git-snapshot'
 import * as store from './store'
@@ -129,10 +131,17 @@ export function removeWorkspace(id: string): void {
   store.deleteWorkspace(id)
 }
 
+export interface DeleteConversationOptions {
+  preserveBranch?: boolean
+  preserveWorktree?: boolean
+  /** Main-only group close: never fall back to force removal when verification fails. */
+  checkedRemovals?: ReadonlyMap<string, CheckedRemoval>
+}
+
 /** Remove the conversation and its owned resources, preserving shared worktrees and referenced images. */
 export async function deleteConversation(
   id: string,
-  options: { preserveBranch?: boolean; preserveWorktree?: boolean } = {}
+  options: DeleteConversationOptions = {}
 ): Promise<void> {
   const conv = store.getConversation(id)
   if (!conv) return
@@ -176,7 +185,8 @@ export async function deleteConversation(
   }
 
   if (conv.isMulti && conv.repos?.length) {
-    await cleanupAggregator(id, conv.repos)
+    if (options.checkedRemovals) await cleanupAggregator(id, conv.repos, options.checkedRemovals)
+    else await cleanupAggregator(id, conv.repos)
     await deleteRowAndArtifacts()
     return
   }
@@ -188,12 +198,16 @@ export async function deleteConversation(
   // A destination that only borrowed a checkout (shared dispatch rollback) never removes it, even when it is
   // momentarily the last conversation there.
   if (ws && conv.mode === 'worktree' && !sharesWorktree && !options.preserveWorktree) {
-    try {
-      await git.removeWorktree(ws.path, conv.cwd, true)
-    } catch {
-      /* The worktree may already have been removed manually. */
+    if (options.checkedRemovals) {
+      await removeCheckedWorktree(options.checkedRemovals, ws.path, conv.cwd, conv.branch)
+    } else {
+      try {
+        await git.removeWorktree(ws.path, conv.cwd, true)
+      } catch {
+        /* The worktree may already have been removed manually. */
+      }
+      if (!options.preserveBranch) await git.deleteBranch(ws.path, conv.branch)
     }
-    if (!options.preserveBranch) await git.deleteBranch(ws.path, conv.branch)
   }
 
   await deleteRowAndArtifacts()
@@ -349,6 +363,8 @@ export async function createSiblingConversation(
   if (!source) throw new Error(tMain('main')('workspace.siblingSourceNotFound'))
   const src = requireProjectConversation(source)
   if (src.botOrigin) throw new Error('Bot conversations own exclusive worktrees and cannot have siblings.')
+  // The last owner may be between its sharing check and the asynchronous Git removal.
+  if (cwdLeaseOwner(src.cwd)) throw new Error('Conversation directory is busy.')
   assertConversationMigrationMutationAllowed(sourceConversationId, 'Create sibling conversation')
 
   if (src.isMulti || src.archived === 1) {

@@ -30,6 +30,7 @@ import {
   createConversation,
   createSiblingConversation,
   deleteConversation,
+  type DeleteConversationOptions,
   renameConversation,
   setConversationArchived,
 } from './workspace-service'
@@ -44,7 +45,12 @@ export interface ConversationIpcDeps {
 }
 
 /** Archive or restore a conversation, as the conversation list does. */
-export async function archiveConversation(deps: ConversationIpcDeps, id: string, archived: boolean): Promise<void> {
+export async function archiveConversation(
+  deps: ConversationIpcDeps,
+  id: string,
+  archived: boolean,
+  assertCurrent?: () => void
+): Promise<void> {
   assertConversationMigrationMutationAllowed(id, archived ? 'Archive conversation' : 'Unarchive conversation')
   if (archived) {
     // Stop streams and invalidate late callbacks before destroying views. stopChat retires active
@@ -60,6 +66,7 @@ export async function archiveConversation(deps: ConversationIpcDeps, id: string,
     disposeConversation(id)
     cleanupSharedWatchers(id) // #322: release shared watchers only when no active sibling needs them
   }
+  assertCurrent?.()
   setConversationArchived(id, archived)
   if (archived) {
     if (clearConversationAttention(id)) deps.emitAttention?.(id, false)
@@ -134,22 +141,30 @@ export function registerConversationIpc(reg: IpcRegistrar, deps: ConversationIpc
     deps.onAttentionSeen?.(conversationId)
   })
   reg.mhandle('conversation:archive', (_e, id: string, archived: boolean) => archiveConversation(deps, id, archived))
-  reg.mhandle('conversation:delete', async (_e, id: string) => {
-    assertConversationMigrationMutationAllowed(id, 'Delete conversation')
-    // Permanent deletion stops the agent, the drawer terminals and what both started, releases views, and removes
-    // worktree/store state.
-    clearPlan(id)
-    await deps.stopChat(id)
-    await stopConversationProcesses(id)
-    // On a workspaces host its computer goes back at once, before the windows it presents.
-    await serverComputers()?.close(id)
-    floatingManager.disposeConversation(id) // close floating windows before destroying views
-    popupManager.disposeConversation(id) // clear popup state before destroying views (#328)
-    disposeConversation(id)
-    cleanupSharedWatchers(id) // before deleting the row needed to resolve notes paths and cwd
-    // Persistent cleanup lives in the service and also covers workspace removal.
-    await deleteConversation(id)
-  })
+  reg.mhandle('conversation:delete', (_e, id: string) => deleteConversationWithCleanup(deps, id))
+}
+
+export async function deleteConversationWithCleanup(
+  deps: ConversationIpcDeps,
+  id: string,
+  prepareDelete?: () => Promise<DeleteConversationOptions>
+): Promise<void> {
+  assertConversationMigrationMutationAllowed(id, 'Delete conversation')
+  // Permanent deletion stops the agent, the drawer terminals and what both started, releases views, and removes
+  // worktree/store state.
+  clearPlan(id)
+  await deps.stopChat(id)
+  const processes = await stopConversationProcesses(id)
+  if (prepareDelete && !processes.ok) throw new Error('Could not stop conversation processes.')
+  // On a workspaces host its computer goes back at once, before the windows it presents.
+  await serverComputers()?.close(id)
+  floatingManager.disposeConversation(id) // close floating windows before destroying views
+  popupManager.disposeConversation(id) // clear popup state before destroying views (#328)
+  disposeConversation(id)
+  cleanupSharedWatchers(id) // before deleting the row needed to resolve notes paths and cwd
+  // Persistent cleanup lives in the service and also covers workspace removal.
+  if (prepareDelete) await deleteConversation(id, await prepareDelete())
+  else await deleteConversation(id)
 }
 
 /**

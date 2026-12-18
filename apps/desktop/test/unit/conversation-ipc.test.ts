@@ -184,6 +184,7 @@ describe('registerConversationIpc', () => {
     expect(order).toEqual(['chat c1', 'processes c1'])
     releaseProcesses()
     await deleting
+    expect(deleteConversation).toHaveBeenCalledWith('c1')
     expect(order).toEqual(['chat c1', 'processes c1', 'processes gone c1', 'computer c1', 'windows c1', 'delete c1'])
 
     order.length = 0

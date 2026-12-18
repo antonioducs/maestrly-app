@@ -8,6 +8,15 @@ import { net } from 'electron'
 import type { ChatModelMeta } from '../../shared/chat'
 import { grokReasoningMeta } from './grok-subscription/models'
 
+// Keep catalog display names separate from the capability and pricing payload sent to chat clients.
+const catalogNames = new WeakMap<ChatModelMeta, string>()
+
+export async function catalogModelLabel(modelId: string, providerId?: string): Promise<string> {
+  const map = await loadCatalog()
+  const meta = catalogModelMeta(map, modelId, providerId) ?? catalogModelMeta(map, modelId)
+  return (meta && catalogNames.get(meta)) ?? modelId
+}
+
 const CATALOG_URL = 'https://models.dev/api.json'
 const TTL = 24 * 60 * 60 * 1000
 const CATALOG_TIMEOUT_MS = 10_000
@@ -84,6 +93,7 @@ export function parseCatalog(json: unknown): Map<string, ChatModelMeta> {
     for (const [key, raw] of Object.entries(models as Record<string, unknown>)) {
       const m = raw as {
         id?: unknown
+        name?: unknown
         reasoning?: unknown
         reasoning_options?: unknown
         interleaved?: unknown
@@ -140,6 +150,7 @@ export function parseCatalog(json: unknown): Map<string, ChatModelMeta> {
         chatCapable,
       }
       if (meta.contextWindow == null && meta.inputPer1M == null) continue // Entry contains no useful metadata.
+      if (typeof m.name === 'string' && m.name.trim()) catalogNames.set(meta, m.name.trim())
       const s = scoreEntry(providerId, key, meta)
       // Exact provider entry with its actual catalog price, plus the canonical flattened capabilities index.
       map.set(providerModelKey(providerId, key), meta)

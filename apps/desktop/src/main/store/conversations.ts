@@ -21,6 +21,8 @@ export type {
   FloatingBounds,
 } from '../../shared/conversation'
 import { requireProjectConversation } from '../../shared/conversation-scope'
+import type { ConversationDispatchPhase } from '../../shared/conversation-dispatch'
+import { MAX_DISPATCH_DEPTH, notifyOrchestraChanged, orchestraRoots } from './orchestra-events'
 import { getDb, transaction } from './db'
 import { getDefaultMainTabOrder } from './settings'
 
@@ -162,7 +164,49 @@ export function setConversationLocation(
   if (Number(changed) !== 1) throw new Error('Conversation not found.')
 }
 
-const MAX_DISPATCH_DEPTH = 32
+export interface OrchestraRow {
+  conversation: Conversation
+  workspaceName: string | null
+  sourceConversationId: string
+  depth: number
+  taskTitle: string
+  dispatchPhase: ConversationDispatchPhase
+  reportBack: boolean
+}
+
+/**
+ * A destination is unique in the journal, so a reachable cycle must pass through the seed.
+ * Joining conversations at every step also excludes reservations without an allocated destination.
+ */
+export function listOrchestraMembers(rootId: string): OrchestraRow[] {
+  return getDb()
+    .prepare(
+      `WITH RECURSIVE members(id, depth) AS (
+         SELECT id, 0 FROM conversations WHERE id = ?
+         UNION ALL
+         SELECT c.id, m.depth + 1 FROM members m
+         JOIN conversation_dispatches d ON d.source_conversation_id = m.id
+         JOIN conversations c ON c.id = d.conversation_id
+         WHERE d.phase NOT IN ('deleted', 'discarded') AND m.depth < ? AND c.id <> ?
+       )
+       SELECT c.*, w.name AS workspace_name, m.depth, d.source_conversation_id, d.title, d.phase, d.report_back
+       FROM members m JOIN conversations c ON c.id = m.id
+       JOIN conversation_dispatches d ON d.conversation_id = m.id
+       LEFT JOIN workspaces w ON w.id = c.workspace_id
+       WHERE m.depth > 0 ORDER BY c.created_at, c.rowid`
+    )
+    .all(rootId, MAX_DISPATCH_DEPTH, rootId)
+    .map((row) => ({
+      conversation: withRepos(rowToConversation(row))!,
+      workspaceName: row.workspace_name as string | null,
+      sourceConversationId: String(row.source_conversation_id),
+      depth: Number(row.depth),
+      taskTitle: String(row.title),
+      dispatchPhase: row.phase as ConversationDispatchPhase,
+      reportBack: row.report_back === 1,
+    }))
+}
+
 const DISPATCH_ORIGIN_QUERY_CHUNK = 500
 
 interface DispatchEdgeRow {
@@ -429,14 +473,16 @@ export function updateConversationExperience(
 
 export function renameConversation(id: string, name: string): void {
   getDb().prepare('UPDATE conversations SET name = ? WHERE id = ?').run(name, id)
+  notifyOrchestraChanged(id)
 }
 
 export function setConversationArchived(id: string, archived: boolean): void {
   if (archived) {
     getDb().prepare('UPDATE conversations SET archived = 1, pinned_at = NULL WHERE id = ?').run(id)
-    return
+  } else {
+    getDb().prepare('UPDATE conversations SET archived = 0 WHERE id = ?').run(id)
   }
-  getDb().prepare('UPDATE conversations SET archived = 0 WHERE id = ?').run(id)
+  notifyOrchestraChanged(id)
 }
 
 export function setConversationPinned(id: string, pinned: boolean): number | null {
@@ -462,7 +508,8 @@ export function touchConversation(id: string, ts: number): void {
 }
 
 export function deleteConversation(id: string): void {
-  getDb().prepare('DELETE FROM conversations WHERE id = ?').run(id)
+  const roots = orchestraRoots(id)
+  if (getDb().prepare('DELETE FROM conversations WHERE id = ?').run(id).changes) notifyOrchestraChanged(id, roots)
 }
 
 /**
