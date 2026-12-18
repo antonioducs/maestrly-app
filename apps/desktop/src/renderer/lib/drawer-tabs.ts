@@ -12,6 +12,7 @@ export const DEFAULT_MAIN_ORDER: DrawerTab[] = [
   'plan',
   'review',
   'notes',
+  'orchestra',
 ]
 
 /** The tools a conversation of any remote host shows on this computer. */
@@ -38,6 +39,8 @@ export function tabAvailableInContext(
   conv: unknown,
   remoteTools: RemoteToolHosts = NO_REMOTE_TOOLS
 ): boolean {
+  // Any conversation, on any host, may have started others: its Orchestra lists them through its host's API.
+  if (tab === 'orchestra') return Boolean(conv)
   const remoteHost = remoteHostOf(conv)
   // Only a conversation on a server's workspaces environment has a computer of its own.
   if (tab === 'computer') return remoteHost !== null && remoteTools(remoteHost, 'computer')

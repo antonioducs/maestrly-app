@@ -11,6 +11,8 @@ describe('standalone renderer scope', () => {
       'terminal',
       'plan',
       'notes',
+      // A chat is where an orchestra starts: what it delegates shows in its Orchestra tab.
+      'orchestra',
     ])
     // The Files and Computer tabs are for conversations of a remote host only.
     expect(mainTabsForContext(DEFAULT_MAIN_ORDER, { scope: 'project' })).toEqual(

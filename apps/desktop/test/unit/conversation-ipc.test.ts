@@ -77,6 +77,7 @@ import {
   clearConversationAttention,
   listConversationAttention,
   listStandaloneConversations,
+  patchConvUiPrefs,
   setStandaloneConversationOrder,
   setConversationPinned,
 } from '../../src/main/store'
@@ -113,6 +114,16 @@ describe('registerConversationIpc', () => {
     ])
     expect([...ons.keys()]).toEqual([])
     expect([...mons.keys()]).toEqual(['conv:set-main-tab-order', 'conv:set-open-tabs'])
+  })
+
+  it('persists the open drawer tabs it knows, the Orchestra included, and drops the rest', () => {
+    const { reg, mons } = createTestRegistrar()
+    registerConversationIpc(reg, { stopChat: h.stopChat })
+    const setOpenTabs = mons.get('conv:set-open-tabs')!
+    setOpenTabs({} as never, 'c1', ['terminal', 'orchestra', 'chatgpt', 7], 'orchestra')
+    expect(patchConvUiPrefs).toHaveBeenCalledWith('c1', { openTabs: ['terminal', 'orchestra'], activeTab: 'orchestra' })
+    setOpenTabs({} as never, 'c1', ['terminal'], 'orchestra')
+    expect(patchConvUiPrefs).toHaveBeenLastCalledWith('c1', { openTabs: ['terminal'], activeTab: undefined })
   })
 
   it('validates standalone listing and ordering payloads', () => {

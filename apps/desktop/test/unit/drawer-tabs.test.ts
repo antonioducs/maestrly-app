@@ -74,7 +74,14 @@ describe("tools of a remote host's conversation", () => {
   const remote = { id: 'server-1/workspaces#conv-1', scope: 'project' }
 
   it('offers its panels and its files, and neither the browser nor the editor', () => {
-    expect(mainTabsForContext(DEFAULT_MAIN_ORDER, remote)).toEqual(['terminal', 'files', 'plan', 'review', 'notes'])
+    expect(mainTabsForContext(DEFAULT_MAIN_ORDER, remote)).toEqual([
+      'terminal',
+      'files',
+      'plan',
+      'review',
+      'notes',
+      'orchestra',
+    ])
     expect(tabAvailableInContext('files', { id: 'conv-1', scope: 'project' })).toBe(false)
     expect(tabAvailableInContext('browser', remote)).toBe(false)
     expect(tabAvailableInContext('vscode', { id: remote.id })).toBe(false)
@@ -95,6 +102,7 @@ describe("tools of a remote host's conversation", () => {
       'plan',
       'review',
       'notes',
+      'orchestra',
     ])
     expect(tabAvailableInContext('computer', remote, computers)).toBe(true)
     expect(tabAvailableInContext('computer', { id: 'server-2/workspaces#conv-1' }, computers)).toBe(false)
@@ -120,6 +128,7 @@ describe("tools of a remote host's conversation", () => {
       'plan',
       'review',
       'notes',
+      'orchestra',
     ])
     expect(tabAvailableInContext('browser', remote, streams)).toBe(true)
     expect(tabAvailableInContext('browser', { id: 'server-2/workspaces#conv-1' }, streams)).toBe(false)
@@ -138,8 +147,31 @@ describe("tools of a remote host's conversation", () => {
       'plan',
       'review',
       'notes',
+      'orchestra',
     ])
     expect(tabAvailableInContext('vscode', { id: 'server-2/workspaces#conv-1' }, serves)).toBe(false)
     expect(sanitizeOpenTabs(['vscode', 'terminal'], remote, serves)).toEqual(['vscode', 'terminal'])
+  })
+})
+
+describe('the Orchestra tab', () => {
+  it('is offered for every conversation, here and on a remote host, chats included', () => {
+    expect(DEFAULT_MAIN_ORDER.at(-1)).toBe('orchestra')
+    expect(tabAvailableInContext('orchestra', { id: 'conv-1', scope: 'standalone' })).toBe(true)
+    expect(tabAvailableInContext('orchestra', { id: 'conv-1', scope: 'project' })).toBe(true)
+    expect(tabAvailableInContext('orchestra', { id: 'server-1/workspaces#conv-1', scope: 'standalone' })).toBe(true)
+    expect(tabAvailableInContext('orchestra', null)).toBe(false)
+    expect(mainTabsForContext(DEFAULT_MAIN_ORDER, { id: 'conv-1', scope: 'standalone' })).toContain('orchestra')
+  })
+
+  it('survives sanitizing of open tabs and tab orders', () => {
+    expect(sanitizeOpenTabs(['orchestra', 'notes'], { id: 'conv-1', scope: 'standalone' })).toEqual([
+      'orchestra',
+      'notes',
+    ])
+    expect(sanitizeOpenTabs(['orchestra'], { id: 'server-1/workspaces#conv-1' })).toEqual(['orchestra'])
+    // An order saved before the tab existed gets it at the end.
+    expect(sanitizeMainOrder(['notes', 'terminal']).at(-1)).toBe('orchestra')
+    expect(sanitizeMainOrder(['orchestra', 'terminal'])[0]).toBe('orchestra')
   })
 })
