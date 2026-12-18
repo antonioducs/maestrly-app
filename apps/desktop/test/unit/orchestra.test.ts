@@ -538,6 +538,28 @@ describe('Orchestra close', () => {
     expect(readFileSync(file, 'utf8')).toBe('unsaved work')
   })
 
+  it('applies consent to discard only to conversations that owned their worktree when the close started', async () => {
+    const { member, file } = dirtySharedWorktree()
+    const other = makeWorkspace()
+    const solo = checkout(other, 'solo')
+    writeFileSync(path.join(solo.cwd, 'scratch'), 'discard me')
+    const preview = await getOrchestraClosePreview(root.id, () => false)
+    expect(preview.root).toMatchObject({ ownsWorktree: false, uncommittedChanges: true })
+    expect(preview.members.find((entry) => entry.conversationId === solo.id)).toMatchObject({
+      ownsWorktree: true,
+      uncommittedChanges: true,
+    })
+    // The person consented for the solo worktree the dialog listed; the root only owns its worktree once the member
+    // sharing it has closed, so its changes are never discarded under that consent.
+    expect(await closeOrchestra({ ...request('delete'), discardUncommittedChanges: true }, deps)).toMatchObject({
+      closed: expect.arrayContaining([member.id, solo.id]),
+      failed: [{ conversationId: root.id, error: 'uncommitted-changes' }],
+    })
+    expect(existsSync(solo.cwd)).toBe(false)
+    expect(getConversation(root.id)?.cwd).toBe(root.cwd)
+    expect(readFileSync(file, 'utf8')).toBe('unsaved work')
+  })
+
   it('keeps a shared worktree until the last sibling closes, then removes a remote-tracked branch', async () => {
     const worker = checkout()
     const sibling = makeConversation(workspace.id, { cwd: worker.cwd, branch: worker.branch, archived: 1 })

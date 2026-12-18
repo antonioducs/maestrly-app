@@ -288,7 +288,10 @@ The preview is advisory. An `OrchestraClosePreviewEntry` reports uncommitted
 changes even in a shared worktree. The panel warns about discarding changes
 only when `ownsWorktree` is true. The host checks ownership again for each
 deletion. If all conversations sharing a worktree are selected, only the last
-one can remove it.
+one can remove it. Consent to discard changes covers only the worktrees whose
+conversation owned them when the close began, which are the ones the panel
+listed. A conversation that becomes the last owner during the same close keeps
+its changes and is refused.
 
 Before deleting an owned Git worktree, the host checks
 for uncommitted changes, including untracked files, and refuses them unless the

@@ -83,6 +83,11 @@ export async function inspectWorktrees(conversation: Conversation) {
   }
 }
 
+/** The conversation alone uses its worktree right now, so deleting it would remove the checkout. */
+export function ownsWorktreeNow(conversation: Conversation): boolean {
+  return conversation.mode === 'worktree' && countOtherConversationsInCwd(conversation.cwd, conversation.id) === 0
+}
+
 /** Preflight all repositories before stopping a turn or deleting any part of an aggregator. */
 export async function prepareRemoval(conversation: Conversation, discard: boolean) {
   const { checks, ownsWorktree, uncommittedChanges } = await inspectWorktrees(conversation)

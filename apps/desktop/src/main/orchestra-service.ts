@@ -24,7 +24,7 @@ import {
   listOrchestraMembers,
   type OrchestraRow,
 } from './store'
-import { inspectWorktrees, prepareRemoval, UncommittedChangesError } from './orchestra-worktrees'
+import { inspectWorktrees, ownsWorktreeNow, prepareRemoval, UncommittedChangesError } from './orchestra-worktrees'
 
 const idSchema = z
   .string()
@@ -211,13 +211,24 @@ export async function closeOrchestra(input: unknown, deps: ConversationIpcDeps):
     .sort((a, b) => b.depth - a.depth)
     .map((row) => row.conversation.id)
   targets.push(root.id)
+  // Consent to discard covers what the close dialog listed: worktrees their conversation owned when the close began.
+  // One that becomes the last owner during this close, because a conversation sharing its worktree closed first, keeps
+  // its changes and is refused like any dirty worktree without consent.
+  const discardable = new Set(
+    action === 'delete' && discardUncommittedChanges
+      ? targets.filter((id) => {
+          const conversation = getConversation(id)
+          return !keep.has(id) && !!conversation && ownsWorktreeNow(conversation)
+        })
+      : []
+  )
   for (const conversationId of targets) {
     if (keep.has(conversationId)) {
       result.kept.push(conversationId)
       continue
     }
     try {
-      await closeMember(root.id, conversationId, discardUncommittedChanges, deps, result)
+      await closeMember(root.id, conversationId, discardable.has(conversationId), deps, result)
       result.closed.push(conversationId)
     } catch (error) {
       result.failed.push({
