@@ -284,7 +284,13 @@ its views. Archive retains the history and files for restoration. Permanent
 deletion also removes conversation data and owned directories. Local checkouts
 and worktrees still shared with another conversation stay in place.
 
-The preview is advisory. Before deleting an owned Git worktree, the host checks
+The preview is advisory. An `OrchestraClosePreviewEntry` reports uncommitted
+changes even in a shared worktree. The panel warns about discarding changes
+only when `ownsWorktree` is true. The host checks ownership again for each
+deletion. If all conversations sharing a worktree are selected, only the last
+one can remove it.
+
+Before deleting an owned Git worktree, the host checks
 for uncommitted changes, including untracked files, and refuses them unless the
 person explicitly chose to discard changes. Git-ignored files are outside this
 check. The host retains branches with commits unreachable from both the workspace

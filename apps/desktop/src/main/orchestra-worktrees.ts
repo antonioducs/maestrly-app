@@ -88,9 +88,9 @@ export async function prepareRemoval(conversation: Conversation, discard: boolea
   const { checks, ownsWorktree, uncommittedChanges } = await inspectWorktrees(conversation)
   const preserved: OrchestraCloseResult['preservedBranches'] = []
   const options: DeleteConversationOptions = { preserveWorktree: !ownsWorktree }
-  if (uncommittedChanges && !discard) throw new UncommittedChangesError()
   if (conversation.isMulti && !ownsWorktree) throw new Error('Cannot verify multi-repository ownership.')
   if (!ownsWorktree) return { options, preserved }
+  if (uncommittedChanges && !discard) throw new UncommittedChangesError()
   const removals = new Map<string, CheckedRemoval>()
   for (const { cwd, branch, workspace, head, unpublished } of checks) {
     if (!workspace || !head || unpublished === null) throw new Error('Cannot verify worktree or branch safety.')

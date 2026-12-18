@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { app, net } from 'electron'
@@ -93,7 +93,7 @@ function link(source: Conversation, destination: Conversation, prompt = 'Task bo
     fingerprint: 'fp',
     title: 'Task title',
     prompt,
-    placement: 'worktree',
+    placement: source.cwd === destination.cwd ? 'shared' : 'worktree',
     settings: { providerId: 'before', modelId: 'before', reasoning: 'off', fastMode: false },
     inherited: [],
     sourceRef: null,
@@ -495,6 +495,44 @@ describe('Orchestra close', () => {
       preservedBranches: [{ conversationId: worker.id, workspaceId: workspace.id, branch: worker.branch }],
     })
     expect(git(workspace.path, 'rev-parse', worker.branch)).toBe(head)
+  })
+
+  function dirtySharedWorktree() {
+    const { worktreePath: cwd, branch } = addWorktree(workspace, 'shared')
+    root = makeConversation(workspace.id, { cwd, branch })
+    const member = makeConversation(workspace.id, { cwd, branch })
+    link(root, member)
+    const file = path.join(cwd, 'draft')
+    writeFileSync(file, 'unsaved work')
+    return { member, file }
+  }
+
+  it('deletes a member and keeps changes in the worktree shared with its source', async () => {
+    const { member, file } = dirtySharedWorktree()
+    const preview = await getOrchestraClosePreview(root.id, () => false)
+    expect(preview.members[0]).toMatchObject({ ownsWorktree: false, uncommittedChanges: true })
+    expect(await closeOrchestra(request('delete', [root.id]), deps)).toMatchObject({
+      closed: [member.id],
+      kept: [root.id],
+      failed: [],
+    })
+    expect(stopChat.mock.calls.flat()).toEqual([member.id])
+    expect(getConversation(member.id)).toBeUndefined()
+    expect(getConversation(root.id)?.cwd).toBe(root.cwd)
+    expect(readFileSync(file, 'utf8')).toBe('unsaved work')
+  })
+
+  it('rechecks ownership and refuses the last owner of a dirty worktree when both close', async () => {
+    const { member, file } = dirtySharedWorktree()
+    expect(await closeOrchestra(request('delete'), deps)).toMatchObject({
+      closed: [member.id],
+      kept: [],
+      failed: [{ conversationId: root.id, error: 'uncommitted-changes' }],
+    })
+    expect(stopChat.mock.calls.flat()).toEqual([member.id])
+    expect(getConversation(member.id)).toBeUndefined()
+    expect(getConversation(root.id)?.cwd).toBe(root.cwd)
+    expect(readFileSync(file, 'utf8')).toBe('unsaved work')
   })
 
   it('keeps a shared worktree until the last sibling closes, then removes a remote-tracked branch', async () => {
