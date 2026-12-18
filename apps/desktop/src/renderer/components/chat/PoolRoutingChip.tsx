@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
 import { useChatDocument, useChatOwnerWindow } from '@/lib/chat-window-context'
 import { useHostApi, useHostId } from '@/lib/hosts/host-context'
 import { fixedPanelPlacement } from '@/lib/fixed-panel-position'
+import { subscribeMaestroConfigChanged } from '@/lib/maestro-config-events'
 import { useSettings } from '@/lib/use-settings'
 import type { PoolRoutingState } from '../../../shared/pool-routing'
 
@@ -296,10 +297,13 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
     } catch {
       unsubscribe = undefined
     }
+    // Editing the Agent Pool ("Edit Agent Pool…") changes which resources the chat can route to.
+    const unsubscribePool = subscribeMaestroConfigChanged(load)
     return () => {
       alive = false
       requestRef.current += 1
       unsubscribe?.()
+      unsubscribePool()
     }
   }, [api, conversationId])
 
