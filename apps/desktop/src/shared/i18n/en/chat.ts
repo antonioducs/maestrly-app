@@ -534,6 +534,20 @@ export default {
     label: 'Fast',
     tooltip: '1.5× faster responses with higher usage.',
   },
+  poolRouting: {
+    title: 'Delegation',
+    buttonTitle: 'Delegation: how the conversations this chat starts choose their model',
+    intro: 'How the conversations this chat starts choose their model.',
+    chipOn: 'Model per task',
+    chipOff: "This chat's model",
+    perTask: 'Choose a model per task',
+    perTaskDesc: 'This chat picks an Agent Pool resource for each task.',
+    chatModel: "Use this chat's model",
+    chatModelDesc: "Tasks inherit this chat's model unless you ask for another.",
+    noResources: "The Agent Pool has no enabled resources, so tasks use this chat's model.",
+    editPool: 'Edit Agent Pool…',
+    saveFailed: "Couldn't change delegation. The previous choice is still active.",
+  },
   modelFallbackPin: {
     label: 'Pin this model (no fallback)',
     hint: 'When this model fails, the turn stops instead of continuing on a fallback model.',
@@ -852,6 +866,23 @@ export default {
       'Chat with a model using an AI subscription you already have, or a direct API. File and shell tools ask for approval before acting.',
     maestroEmptyState:
       'Describe the outcome you want. Maestro coordinates the Agent Pool and automatically routes executable work, tests and review.',
+    standaloneEmpty: {
+      title: 'What are we doing today?',
+      description: 'Explore ideas, solve problems, or coordinate agents across your workspaces.',
+      picksLabel: 'Ways to start',
+      explore: {
+        label: 'Explore an idea',
+        prompt: 'Help me explore an idea. Ask me a few questions before suggesting a direction. The idea:',
+      },
+      investigate: {
+        label: 'Investigate a problem',
+        prompt: 'Help me investigate a problem. Find the cause before changing anything. The problem:',
+      },
+      delegate: {
+        label: 'Delegate tasks',
+        prompt: 'Split this work into tasks and start a conversation for each one in the right workspace. The work:',
+      },
+    },
     generating: 'generating…',
     goToBottom: 'Go to bottom',
     interrupted: 'Response interrupted (the stream was cut off) — ask it to continue.',

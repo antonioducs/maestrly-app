@@ -539,6 +539,20 @@ export default {
     label: 'Fast',
     tooltip: 'Respostas 1,5× mais rápidas, com maior consumo.',
   },
+  poolRouting: {
+    title: 'Delegação',
+    buttonTitle: 'Delegação: como as conversas que este chat inicia escolhem o modelo',
+    intro: 'Como as conversas que este chat inicia escolhem o modelo.',
+    chipOn: 'Modelo por tarefa',
+    chipOff: 'Modelo deste chat',
+    perTask: 'Escolher modelo por tarefa',
+    perTaskDesc: 'Este chat escolhe um recurso do Pool de agentes para cada tarefa.',
+    chatModel: 'Usar o modelo deste chat',
+    chatModelDesc: 'As tarefas herdam o modelo deste chat, a menos que você peça outro.',
+    noResources: 'O Pool de agentes não tem recursos ativos, então as tarefas usam o modelo deste chat.',
+    editPool: 'Editar Pool de agentes…',
+    saveFailed: 'Não foi possível alterar a delegação. A escolha anterior continua ativa.',
+  },
   modelFallbackPin: {
     label: 'Fixar este modelo (sem fallback)',
     hint: 'Quando este modelo falhar, o turno para em vez de continuar em um modelo de fallback.',
@@ -859,6 +873,23 @@ export default {
       'Converse com um modelo usando uma assinatura de IA que você já tem, ou uma API direta. As ferramentas de arquivo e shell pedem aprovação antes de agir.',
     maestroEmptyState:
       'Descreva o resultado desejado. O Maestro coordena o Agent Pool e roteia automaticamente execução, testes e revisão.',
+    standaloneEmpty: {
+      title: 'O que vamos fazer hoje?',
+      description: 'Explore ideias, resolva problemas ou coordene agentes nos seus workspaces.',
+      picksLabel: 'Formas de começar',
+      explore: {
+        label: 'Explorar uma ideia',
+        prompt: 'Me ajude a explorar uma ideia. Faça algumas perguntas antes de sugerir um caminho. A ideia:',
+      },
+      investigate: {
+        label: 'Investigar um problema',
+        prompt: 'Me ajude a investigar um problema. Encontre a causa antes de mudar qualquer coisa. O problema:',
+      },
+      delegate: {
+        label: 'Delegar tarefas',
+        prompt: 'Divida este trabalho em tarefas e inicie uma conversa para cada uma no workspace certo. O trabalho:',
+      },
+    },
     generating: 'gerando…',
     goToBottom: 'Ir para o fim',
     interrupted: 'Resposta interrompida (o stream foi cortado) — peça para continuar.',

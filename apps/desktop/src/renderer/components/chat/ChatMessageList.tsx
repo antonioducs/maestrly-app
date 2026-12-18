@@ -58,6 +58,7 @@ import type { ConversationExperience } from '../../../shared/conversation-experi
 import type { SubagentAgentDto } from '../../../shared/subagent-profiles'
 import { pasteShortcutLabel } from '../../../shared/shortcuts'
 import { MentionEditor, type MentionEditorHandle } from './MentionEditor'
+import { StandaloneEmptyState } from './StandaloneEmptyState'
 import { TurnChanges, visibleTurnChanges, type TurnChangesEntry, type TurnChangesState } from './TurnChanges'
 
 function textOnly(m: ChatMessage): string {
@@ -850,6 +851,9 @@ interface Props extends EditCtx {
 
   readOnly?: boolean
   experience?: ConversationExperience
+  /** A standalone chat opens on its own empty state, which offers starter prompts through `onStarterPrompt`. */
+  scope?: 'standalone' | 'project'
+  onStarterPrompt?: (prompt: string, starters: string[]) => void
   streaming: boolean
   visible: boolean
 
@@ -894,6 +898,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   onRunRoutineAgain,
   messages,
   experience = 'standard',
+  scope,
+  onStarterPrompt,
   streaming,
   visible,
   agents,
@@ -1135,6 +1141,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   }, [messages])
 
   if (visibleMessages.length === 0 && menuRoutines.length === 0) {
+    if (scope === 'standalone' && experience !== 'maestro')
+      return <StandaloneEmptyState onPick={readOnly ? undefined : onStarterPrompt} />
     return (
       <div className="flex h-full items-center justify-center px-6 text-center text-[14px] text-muted-foreground">
         <div className="max-w-sm">

@@ -32,6 +32,8 @@ import { dropdownKit, contextKit } from '@/components/sidebar/menu-kit'
 import { activeSiblingSource, type useSidebarMenus } from '@/components/sidebar/use-sidebar-menus'
 import type { DispatchConversationGroupInfo, SharedConversationGroupInfo } from '@/components/sidebar/conv-top-nodes'
 import { compactAge } from '@/components/sidebar/relative-time'
+import { OrchestraCountBadge } from '@/components/sidebar/OrchestraCountBadge'
+import { orchestraRootStatus } from '@/lib/orchestra-roots'
 import type { MouseEvent } from 'react'
 
 export function useConvRows({
@@ -53,6 +55,7 @@ export function useConvRows({
   hideQuickTooltip,
   menus,
   routineOriginCounts,
+  orchestraMembers,
 }: {
   statuses: Record<string, AgentStatus>
   attention: Set<string>
@@ -72,6 +75,8 @@ export function useConvRows({
   hideQuickTooltip: () => void
   menus: ReturnType<typeof useSidebarMenus>
   routineOriginCounts?: ReadonlyMap<string, number>
+  /** Live members of every root conversation the window lists, by root id (shell keys). */
+  orchestraMembers?: ReadonlyMap<string, readonly Conversation[]>
 }) {
   const { t } = useTranslation('ui')
   const { t: tRoutines } = useTranslation('routines')
@@ -99,6 +104,15 @@ export function useConvRows({
     return parts.length ? parts.join(' · ') : undefined
   }
 
+  /** Names a root's summarized status when it comes from the conversations it started rather than from itself. */
+  const orchestraStatusLabel = (status: AgentStatus): string | undefined => {
+    if (status === 'waiting' || status === 'asking') return t('sidebar.orchestraStatusWaiting')
+    if (status === 'error') return t('sidebar.orchestraStatusError')
+    if (status === 'working') return t('sidebar.orchestraStatusWorking')
+    if (status === 'ready') return t('sidebar.orchestraStatusReady')
+    return undefined
+  }
+
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
 
   const convItem = (
@@ -114,7 +128,12 @@ export function useConvRows({
       swarmTask?: MaestroSwarmTask
     }
   ) => {
-    const status = statuses[conv.id] ?? conv.status
+    const ownStatus = statuses[conv.id] ?? conv.status
+    // A root row shows how many conversations it runs and what most needs the person among them and itself.
+    const members = orchestraMembers?.get(conv.id) ?? []
+    const isRoot = members.length > 0
+    const status = isRoot ? orchestraRootStatus(conv, members, statuses) : ownStatus
+    const statusLabel = isRoot && status !== ownStatus ? orchestraStatusLabel(status) : undefined
     const isArchived = conv.archived === 1
     const isRenaming = renaming?.instanceKey === opts.instanceKey
     const contextLabel = opts.contextLabel
@@ -122,6 +141,7 @@ export function useConvRows({
     const row = (
       <li
         {...opts.dnd}
+        data-orchestra-root={isRoot || undefined}
         onClick={() => !isRenaming && onSelect(conv)}
         onDoubleClick={() => startRename(conv, opts.instanceKey)}
         className={cn(
@@ -150,7 +170,7 @@ export function useConvRows({
               <ClipboardList className="size-3.5" />
             </span>
           ) : (
-            <StatusIcon status={status} />
+            <StatusIcon status={status} label={statusLabel} />
           )}
         </span>
         {conv.botOrigin && <BotConversationBadge conversation={conv} compact />}
@@ -218,6 +238,10 @@ export function useConvRows({
               contextLabel && 'mt-1.5'
             )}
           />
+        )}
+
+        {!isRenaming && isRoot && (
+          <OrchestraCountBadge count={members.length} className={cn(contextLabel && 'mt-0.5')} />
         )}
 
         {/* The time gives way to the menu on hover; its tooltip has the date and how the conversation runs. */}
@@ -452,7 +476,7 @@ export function useConvRows({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                  {dispatchFolderMenuItems(members, dropdownKit, originTarget)}
+                  {dispatchFolderMenuItems(members, dropdownKit, originTarget, info.rootId)}
                 </DropdownMenuContent>
               </DropdownMenu>
               <span className="shrink-0 rounded bg-white/[0.05] px-1 text-[10px] text-muted-foreground">
@@ -460,7 +484,9 @@ export function useConvRows({
               </span>
             </div>
           </ContextMenuTrigger>
-          <ContextMenuContent>{dispatchFolderMenuItems(members, contextKit, originTarget)}</ContextMenuContent>
+          <ContextMenuContent>
+            {dispatchFolderMenuItems(members, contextKit, originTarget, info.rootId)}
+          </ContextMenuContent>
         </ContextMenu>
         {open && (
           <ul>
