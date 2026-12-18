@@ -16,6 +16,7 @@ import {
   summarizeOrchestraStatus,
 } from '../../src/shared/orchestra'
 import { upsertChatMessage } from '../../src/main/chat/chat-store'
+import { getModelMeta } from '../../src/main/chat/model-meta'
 import { reserveConversationDispatch, transitionConversationDispatch } from '../../src/main/conversation-dispatch-store'
 import {
   closeOrchestra,
@@ -165,7 +166,9 @@ describe('Orchestra membership and reads', () => {
       link(excluded, makeConversation(workspace.id))
     }
     link(root, { ...last, id: 'unallocated' })
-    const group = await getOrchestraGroup(root.id)
+    // Labels come from the catalog already in memory (see chat-model-meta.test.ts); load it first.
+    await getModelMeta('current')
+    const group = getOrchestraGroup(root.id)
     expect(group.rootName).toBe(root.name)
     expect(group.members.map((m) => m.conversationId)).toEqual([first.id, second.id, last.id])
     expect(group.members[0]).toMatchObject({
@@ -195,7 +198,7 @@ describe('Orchestra membership and reads', () => {
       { workspaceId: workspace.id, name: workspace.name, memberCount: 2 },
       { workspaceId: other.id, name: other.name, memberCount: 1 },
     ])
-    await expect(getOrchestraGroup('unknown')).rejects.toThrow(/root conversation not found/)
+    expect(() => getOrchestraGroup('unknown')).toThrow(/root conversation not found/)
   })
 
   it('bounds depth and never includes or repeats the seed of a cycle', async () => {

@@ -10,7 +10,7 @@ import { getConversation, getConvUiPrefs, patchConvUiPrefs } from '../store'
 import { autonomousPolicy } from './autonomous'
 import { freezeMaestroTurn } from './maestro-config'
 import { currentMaestroWorkerTurn } from './maestro-worker-turn'
-import { getModelMeta } from './model-meta'
+import { catalogModelLabel } from './model-meta'
 import { remoteChatPolicy } from './remote-policy'
 import { conversationDispatchToolsAllowed } from './tool-policy'
 
@@ -47,15 +47,12 @@ export function freezePoolRoutingTurn(conversation: Conversation, mode: ChatBeha
   return routingFlags(conversation, mode).enabled ? enabledPool(conversation.id) : undefined
 }
 
-export async function getPoolRoutingState(conversation: Conversation): Promise<PoolRoutingState> {
+export function getPoolRoutingState(conversation: Conversation): PoolRoutingState {
   const flags = routingFlags(conversation)
-  const resources = await Promise.all(
-    enabledPool(conversation.id).map(async ({ id, label, description, mode, candidates }) => {
-      const first = candidates[0]
-      const modelLabel = first ? ((await getModelMeta(first.modelId))?.catalogName ?? first.modelId) : null
-      return { id, label, description, mode, modelLabel }
-    })
-  )
+  const resources = enabledPool(conversation.id).map(({ id, label, description, mode, candidates }) => {
+    const first = candidates[0]
+    return { id, label, description, mode, modelLabel: first ? catalogModelLabel(first.modelId) : null }
+  })
   return { ...flags, resources }
 }
 

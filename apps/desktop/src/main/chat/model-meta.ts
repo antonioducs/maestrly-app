@@ -8,18 +8,28 @@ import { net } from 'electron'
 import type { ChatModelMeta } from '../../shared/chat'
 import { grokReasoningMeta } from './grok-subscription/models'
 
-export async function catalogModelLabel(modelId: string, providerId?: string): Promise<string> {
-  const map = await loadCatalog()
-  const meta = catalogModelMeta(map, modelId, providerId) ?? catalogModelMeta(map, modelId)
-  return meta?.catalogName ?? modelId
-}
-
 const CATALOG_URL = 'https://models.dev/api.json'
 const TTL = 24 * 60 * 60 * 1000
 const CATALOG_TIMEOUT_MS = 10_000
 
 let cache: { at: number; map: Map<string, ChatModelMeta> } | null = null
 let inflight: Promise<Map<string, ChatModelMeta>> | null = null
+
+/**
+ * Display name from the catalog already in memory, falling back to the model id. Never waits for the network: a
+ * missing or stale catalog is refreshed in the background, so lists that label many models stay instant offline.
+ */
+export function __resetModelCatalogForTests(): void {
+  cache = null
+  inflight = null
+}
+
+export function catalogModelLabel(modelId: string, providerId?: string): string {
+  if (!cache || Date.now() - cache.at >= TTL) void loadCatalog()
+  const map = cache?.map
+  const meta = map ? (catalogModelMeta(map, modelId, providerId) ?? catalogModelMeta(map, modelId)) : null
+  return meta?.catalogName ?? modelId
+}
 let catalogStatus: 'available' | 'unavailable' = 'unavailable'
 
 const providerModelKey = (providerId: string, modelId: string): string => `\0${providerId}\0${modelId}`

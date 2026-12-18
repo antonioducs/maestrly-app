@@ -7,11 +7,11 @@ import { setGlobalMaestroConfig } from '../../src/main/chat/maestro-config'
 import { freezePoolRoutingTurn, getPoolRoutingState, registerPoolRoutingIpc } from '../../src/main/chat/pool-routing'
 import { renderPoolRoutingSection } from '../../src/main/chat/maestro-prompt'
 import { maestrlyDeveloperInstructions } from '../../src/main/chat/codex-subscription/runner'
-import { getModelMeta } from '../../src/main/chat/model-meta'
+import { catalogModelLabel } from '../../src/main/chat/model-meta'
 
 vi.mock('../../src/main/chat/model-meta', async (original) => ({
   ...(await original<typeof import('../../src/main/chat/model-meta')>()),
-  getModelMeta: vi.fn(async () => ({ catalogName: 'Example Model' })),
+  catalogModelLabel: vi.fn(() => 'Example Model'),
 }))
 
 function handlers() {
@@ -87,7 +87,7 @@ describe('Standard Agent Pool routing', () => {
       { id: 'explorer', modelLabel: 'Example Model' },
       { id: 'frontend', modelLabel: null },
     ])
-    expect(getModelMeta).toHaveBeenCalledWith('first')
+    expect(catalogModelLabel).toHaveBeenCalledWith('first')
     const frozen = freezePoolRoutingTurn(chat, 'ask')!
     config.pool[0].enabled = false
     patchConvUiPrefs(chat.id, { maestro: { config } })

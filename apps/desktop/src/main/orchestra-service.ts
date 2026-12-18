@@ -56,7 +56,7 @@ function dispatchAgent(conversation: Conversation) {
   return { id: task.resourceId, label: label ?? task.resourceId }
 }
 
-async function describeMember({ conversation, ...link }: OrchestraRow): Promise<OrchestraMember> {
+function describeMember({ conversation, ...link }: OrchestraRow): OrchestraMember {
   const chat = conversation.uiPrefs?.chat
   const agent = dispatchAgent(conversation)
   return {
@@ -73,7 +73,7 @@ async function describeMember({ conversation, ...link }: OrchestraRow): Promise<
     lastActivityAt: conversation.lastActivityAt,
     providerId: chat?.providerId ?? null,
     modelId: chat?.modelId ?? null,
-    modelLabel: chat?.modelId ? await catalogModelLabel(chat.modelId, chat.providerId) : null,
+    modelLabel: chat?.modelId ? catalogModelLabel(chat.modelId, chat.providerId) : null,
     reasoning: chat?.reasoning ?? null,
     fastMode: chat?.fastMode === true,
     chatMode: chat?.mode ?? null,
@@ -82,9 +82,9 @@ async function describeMember({ conversation, ...link }: OrchestraRow): Promise<
   }
 }
 
-export async function getOrchestraGroup(input: unknown): Promise<OrchestraGroup> {
+export function getOrchestraGroup(input: unknown): OrchestraGroup {
   const root = rootConversation(input)
-  const members = await Promise.all(listOrchestraMembers(root.id).map(describeMember))
+  const members = listOrchestraMembers(root.id).map(describeMember)
   const workspaces = new Map<string, OrchestraWorkspace>()
   for (const { workspaceId, workspaceName } of members) {
     if (!workspaceId || workspaceName === null) continue
