@@ -96,7 +96,7 @@ import { parseTaskComplexity, withTaskComplexity } from '../subagent-route'
 import { namespaceSubagentToolSet, type NormalizedAiUsage } from '../subagent-runner'
 import { SubagentCoordinator, type SubagentLease } from '../subagent-coordinator'
 import { recordModelCallUsage } from '../usage-diagnostics'
-import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { renderMaestroSwarmSection, renderPoolRoutingSection } from '../maestro-prompt'
 import { buildSubagentSupervisionTools } from '../maestro-supervision-tools'
 import type { SubagentSessionRecorder } from '../subagent-session'
 import { isClaudeSubscriptionProvider } from '../catalog'
@@ -196,6 +196,7 @@ export interface RunGitHubCopilotChatArgs {
   harness?: ResolvedHarness
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   permMode: ChatPermMode
   reasoningEffort?: string
   maestrlyUltra?: boolean
@@ -475,6 +476,7 @@ export function buildCopilotSystemPrompt(
     env: string
     maestrlyUltra: boolean
     maestro?: MaestroTurnSnapshotV1
+    poolRouting?: MaestroTurnSnapshotV1['pool']
     modelId: string
     copilot: ReturnType<typeof resolveGitHubCopilotHarness>
   }
@@ -488,7 +490,10 @@ export function buildCopilotSystemPrompt(
     input.conversationId,
     capabilityMode === 'plan' || capabilityMode === 'ask'
   )
-  const maestroSwarmContext = input.mode === 'maestro' && input.maestro ? renderMaestroSwarmSection(input.maestro) : ''
+  const dispatchContext =
+    input.mode === 'maestro' && input.maestro
+      ? renderMaestroSwarmSection(input.maestro)
+      : renderPoolRoutingSection(input.poolRouting)
   const ultra = input.maestrlyUltra
     ? input.mode === 'design'
       ? [renderDesignUltraGuidance(input.mode), profileUltra ?? ''].filter(Boolean).join('\n\n')
@@ -509,7 +514,7 @@ export function buildCopilotSystemPrompt(
     projectContext +
     (skillContext ? `\n\n# ${input.scope === 'standalone' ? 'Available' : 'Project'} skills\n${skillContext}` : '') +
     (agentContext ? `\n\n# Subagents\n${agentContext}` : '') +
-    (maestroSwarmContext ? `\n\n${maestroSwarmContext}` : '') +
+    (dispatchContext ? `\n\n${dispatchContext}` : '') +
     (ultra ? `\n\n# Ultra mode\n${ultra}` : '')
   let systemMessage = `${stableSystemMessage}\n\n# Environment\n${env}`
   // Copilot's legacy prompt key selects the textual axis only; it never enables advanced policies.
@@ -519,7 +524,7 @@ export function buildCopilotSystemPrompt(
       harness: copilot.harness,
       projectContext,
       skillsContext: skillContext,
-      agentsContext: [agentContext, maestroSwarmContext].filter(Boolean).join('\n\n'),
+      agentsContext: [agentContext, dispatchContext].filter(Boolean).join('\n\n'),
       envContext: env,
       ultraContext: ultra,
       nativeTools: { localShell: false, applyPatch: false },
@@ -588,7 +593,12 @@ async function prepareRuntime(
     maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
   })
   // Starting other conversations: only in a main turn admitted from text the person typed.
-  const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
+  const conversationDispatch = enableConversationDispatchTools(
+    enabledBuiltins,
+    args.conversationId,
+    args.mode,
+    args.poolRouting
+  )
   // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
   const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)
   // The assistant conversation's own tools: a turn the person typed there.
@@ -779,6 +789,7 @@ async function prepareRuntime(
       env,
       maestrlyUltra: Boolean(args.maestrlyUltra),
       ...(args.maestro ? { maestro: args.maestro } : {}),
+      poolRouting: args.poolRouting,
       modelId: args.selection.modelId,
       copilot,
     })

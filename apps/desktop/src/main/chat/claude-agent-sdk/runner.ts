@@ -118,7 +118,7 @@ import {
 import { createClaudeStreamMapper } from './stream-map'
 import { createClaudeTaskRuntime, type ClaudeManagedTaskRunner } from './task-runtime'
 import { withTaskComplexity } from '../subagent-route'
-import { renderMaestroSwarmSection } from '../maestro-prompt'
+import { renderMaestroSwarmSection, renderPoolRoutingSection } from '../maestro-prompt'
 import { buildSubagentSupervisionTools } from '../maestro-supervision-tools'
 import {
   buildClaudeToolBridge,
@@ -173,6 +173,7 @@ export interface RunClaudeChatArgs {
   frozenResolvedModelId?: string
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
   permMode: ChatPermMode
   reasoningEffort?: string
   fastMode?: boolean
@@ -518,6 +519,7 @@ export function buildClaudeSystemPrompt(
     env: string
     maestrlyUltra: boolean
     maestro?: MaestroTurnSnapshotV1
+    poolRouting?: MaestroTurnSnapshotV1['pool']
     autonomous: boolean
     nativeToolsAvailable: readonly string[]
   }
@@ -545,7 +547,9 @@ export function buildClaudeSystemPrompt(
     agents.length
       ? `# Maestrly subagents\nDelegate via \`task\`.\n${agentsCatalog(agents, input.conversationId, capabilityMode !== 'agent')}`
       : '',
-    input.mode === 'maestro' && input.maestro ? renderMaestroSwarmSection(input.maestro) : '',
+    input.mode === 'maestro' && input.maestro
+      ? renderMaestroSwarmSection(input.maestro)
+      : renderPoolRoutingSection(input.poolRouting),
     ultra ? `# Ultra mode\n${ultra}` : '',
     harness.prompts.environment.transient ? '' : `# Environment\n${env}`,
     input.autonomous ? AUTONOMOUS_INSTRUCTIONS : '',
@@ -620,7 +624,12 @@ async function prepareRuntime(
     maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
   })
   // Starting other conversations: only in a main turn admitted from text the person typed.
-  const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
+  const conversationDispatch = enableConversationDispatchTools(
+    enabledBuiltins,
+    args.conversationId,
+    args.mode,
+    args.poolRouting
+  )
   // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
   const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)
   // The assistant conversation's own tools: a turn the person typed there.
@@ -813,6 +822,7 @@ async function prepareRuntime(
       env,
       maestrlyUltra: Boolean(args.maestrlyUltra),
       ...(args.maestro ? { maestro: args.maestro } : {}),
+      poolRouting: args.poolRouting,
       autonomous: Boolean(autonomousPolicy(args.conversationId)),
       nativeToolsAvailable: bridge.nativeTools,
     })

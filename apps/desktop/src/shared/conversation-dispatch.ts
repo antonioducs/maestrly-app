@@ -138,7 +138,9 @@ export const conversationDispatchTaskSchema = z
       .describe('Per-task overrides of the batch defaults.'),
     agent: identifier
       .optional()
-      .describe('Maestro conversations only: id of the enabled Agent Pool resource that runs this task. Replaces settings.'),
+      .describe(
+        'Id of an enabled Agent Pool resource, accepted in Maestro conversations and in chats with Agent Pool routing on. Replaces settings.'
+      ),
     planFirst: z
       .boolean()
       .optional()
@@ -271,6 +273,7 @@ export function conversationDispatchFingerprintInput(input: {
   source?: ConversationDispatchSourceRef
   target?: ConversationDispatchTarget
   reportBack?: boolean
+  agent?: string
 }): string {
   const settings = input.settings
   return JSON.stringify([
@@ -288,6 +291,7 @@ export function conversationDispatchFingerprintInput(input: {
       : []),
     // Only when set, so fingerprints recorded before the option existed stay valid.
     ...(input.reportBack ? [{ reportBack: true }] : []),
+    ...(input.agent ? [{ agent: input.agent }] : []),
     ...(settings.mode && settings.mode !== 'agent' ? [{ mode: settings.mode }] : []),
   ])
 }

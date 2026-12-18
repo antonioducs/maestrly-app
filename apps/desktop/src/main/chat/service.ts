@@ -526,6 +526,7 @@ import { createMaestroSwarmGit } from './maestro-swarm-git'
 import { registerMaestroConfiguratorIpc } from './maestro-configurator-ipc'
 import { maestroConfiguratorService } from './maestro-configurator'
 import { freezeMaestroTurn } from './maestro-config'
+import { freezePoolRoutingTurn, registerPoolRoutingIpc } from './pool-routing'
 import { canReplayOpenAIInferenceState, getOpenAIInferenceState } from './openai/inference-store'
 import { tryAcquireCwdActivity } from '../cwd-activity-coordinator'
 import {
@@ -859,6 +860,7 @@ async function waitForEphemeralAttempts(
 }
 
 export interface ChatIpcDeps {
+  handle?: ChatIpcDeps['mhandle']
   mhandle: (channel: string, fn: (event: IpcMainInvokeEvent, ...args: any[]) => unknown) => void
   mon: (channel: string, fn: (event: IpcMainEvent, ...args: any[]) => void) => void
   emitStatus: (conversationId: string, status: ConversationStatus, opts?: { silent?: boolean }) => void
@@ -3265,6 +3267,7 @@ interface ContextPreflightResult {
 interface PreflightClaudeTurn {
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
 }
 
 /** Axes frozen at admission; the session check compares the binding against these, as the runner will. */
@@ -3313,6 +3316,7 @@ async function preflightContext(
         selection,
         resolvedModelId: model.resolvedModel ?? model.value,
         mode: claudeTurn?.mode ?? behaviorFor(conversationId),
+        poolRouting: claudeTurn?.poolRouting,
         ...(claudeTurn?.maestro ? { maestro: claudeTurn.maestro } : {}),
         permMode: permModeFor(conversationId),
         ...axes,
@@ -3762,7 +3766,9 @@ async function currentChatHistoryStats(
             cwd: conv.cwd,
             conversationId,
             mode,
-            ...(mode === 'maestro' ? { maestro: freezeMaestroTurn(conversationId) } : {}),
+            ...(mode === 'maestro'
+              ? { maestro: freezeMaestroTurn(conversationId) }
+              : { poolRouting: freezePoolRoutingTurn(conv, mode) }),
             modelId: resolvedModel.modelId,
             harness: harnessFor('cursor-subscription', selection.modelId, harnessMetadataOptions()),
             appToolsEnabled: appAccess.enabled,
@@ -4085,6 +4091,14 @@ async function startSendAttempt(
     return { ok: false, error: 'executor-active' }
   const turnBehavior: ChatBehavior = behaviorFor(conversationId)
   const maestroTurn = turnBehavior === 'maestro' ? freezeMaestroTurn(conversationId) : undefined
+  const poolRouting =
+    !maestroTurn &&
+    (isHumanTurnAdmission(opts) || isHostTurnAdmission(opts)) &&
+    !opts?.maestroWorker &&
+    !opts?.dispatchSeed &&
+    !(opts?.peerMessage && getConversation(opts.peerMessage.fromConversationId)?.experience === 'maestro')
+      ? freezePoolRoutingTurn(conv, turnBehavior)
+      : undefined
   // A review (or a check of the fixes it asked for) holds the conversation until it is handed off or ends.
   if (reviewService?.lockFor(conversationId)) return { ok: false, error: 'review-active' }
 
@@ -4696,7 +4710,7 @@ async function startSendAttempt(
       : undefined
     const preflightClaudeTurn: PreflightClaudeTurn = {
       mode: turnBehavior,
-      ...(maestroTurn ? { maestro: maestroTurn } : {}),
+      ...(maestroTurn ? { maestro: maestroTurn } : { poolRouting }),
     }
     const claudeRuntimeContract =
       claudeRuntimeTarget?.runtimeModelId ?? claudeModelAtAdmission?.resolvedModel ?? claudeModelAtAdmission?.value
@@ -5428,6 +5442,7 @@ async function startSendAttempt(
           selection,
           mode: turnBehavior,
           maestro: maestroTurn,
+          poolRouting,
           permMode: permModeFor(conversationId),
           reasoningEffort,
           maestrlyUltra,
@@ -5575,6 +5590,7 @@ async function startSendAttempt(
           harness: admittedHarness,
           mode: turnBehavior,
           maestro: maestroTurn,
+          poolRouting,
           permMode: permModeFor(conversationId),
           reasoningEffort,
           maestrlyUltra,
@@ -5698,6 +5714,7 @@ async function startSendAttempt(
           harness: admittedHarness,
           mode: turnBehavior,
           maestro: maestroTurn,
+          poolRouting,
           permMode: permModeFor(conversationId),
           reasoningEffort,
           fastMode,
@@ -5774,6 +5791,7 @@ async function startSendAttempt(
           harness: admittedHarness,
           permMode: permModeFor(conversationId),
           maestro: maestroTurn,
+          poolRouting,
           fastMode,
           reasoningEffort: resolved.reasoningEffort,
           maestrlyUltra: resolved.maestrlyUltra,
@@ -5829,6 +5847,7 @@ async function startSendAttempt(
           harness: admittedHarness,
           permMode: permModeFor(conversationId),
           maestro: maestroTurn,
+          poolRouting,
           reasoningEffort: resolved.reasoningEffort,
           maestrlyUltra: resolved.maestrlyUltra,
           dropImages: !supportsChatToolImages({
@@ -5883,7 +5902,7 @@ async function startSendAttempt(
           ? { reasoningOverride: fallbackTurnAxes.reasoning ?? 'off', fastModeOverride: fallbackTurnAxes.fastMode }
           : {}),
         ...modelFallbackRunnerHooks,
-        ...(maestroTurn ? { maestro: maestroTurn } : {}),
+        ...(maestroTurn ? { maestro: maestroTurn } : { poolRouting }),
       })
     }
 
@@ -9986,6 +10005,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
   }))
   getBroker() // Ensure broker + wiring.
   registerSubagentProfileIpc(deps)
+  registerPoolRoutingIpc({ handle: deps.handle ?? deps.mhandle, mhandle: deps.mhandle })
   registerMaestroIpc(deps, { getGlobalOrchestratorProfile: getGlobalMaestroOrchestratorProfile })
   deps.mhandle('chat:maestro:convert-to-standard', (_event, conversationId: unknown) =>
     typeof conversationId === 'string'

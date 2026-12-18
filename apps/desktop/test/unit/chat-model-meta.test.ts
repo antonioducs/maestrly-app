@@ -99,6 +99,7 @@ describe('parseCatalog (models.dev)', () => {
   it('indexes by model key AND provider/model id', () => {
     const m = parseCatalog(sample)
     expect(m.get('gpt-4o-mini')).toEqual({
+      catalogName: 'GPT-4o Mini',
       contextWindow: 128000,
       maxOutput: 16384,
       inputPer1M: 0.15,

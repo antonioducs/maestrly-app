@@ -478,7 +478,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(742)
+    expect(keys).toHaveLength(744)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -1717,6 +1717,13 @@ describe('preload API — chat pagination (#559)', () => {
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:subagent-profiles:model-catalog', 'p')
     api.chatSubagentProfilesModelMeta('p', 'm')
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:subagent-profiles:model-meta', 'p', 'm')
+  })
+
+  it('forwards Agent Pool routing reads and explicit choices for the selected chat', () => {
+    api.chatPoolRoutingGet('c1')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:get', 'c1')
+    api.chatPoolRoutingSet('c1', false)
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:set', 'c1', false)
   })
 
   it('Maestro configuration preserves global and conversation scope and argument order', () => {
