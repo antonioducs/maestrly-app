@@ -8,6 +8,12 @@ import { net } from 'electron'
 import type { ChatModelMeta } from '../../shared/chat'
 import { grokReasoningMeta } from './grok-subscription/models'
 
+export async function catalogModelLabel(modelId: string, providerId?: string): Promise<string> {
+  const map = await loadCatalog()
+  const meta = catalogModelMeta(map, modelId, providerId) ?? catalogModelMeta(map, modelId)
+  return meta?.catalogName ?? modelId
+}
+
 const CATALOG_URL = 'https://models.dev/api.json'
 const TTL = 24 * 60 * 60 * 1000
 const CATALOG_TIMEOUT_MS = 10_000

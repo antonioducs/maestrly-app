@@ -1,3 +1,4 @@
+import { notifyOrchestraChanged } from './store/orchestra-events'
 import { getDb, transaction } from './store'
 import type {
   ConversationDispatchPhase,
@@ -200,6 +201,7 @@ export function reserveConversationDispatch(value: NewConversationDispatch): {
       )
     result = { record: getConversationDispatch(value.dispatchId)!, created: true }
   })
+  if (result!.created) notifyOrchestraChanged(value.sourceConversationId)
   return result!
 }
 
@@ -219,9 +221,9 @@ export function renewDiscardedConversationDispatch(
       `UPDATE conversation_dispatches
        SET conversation_id=?, conversation_name=?, branch=?, base_revision=?, settings_json=?, inherited_json=?,
            workspace_id=?, phase='reserved', error=NULL, updated_at=?
-       WHERE dispatch_id=? AND phase='discarded'`
+       WHERE dispatch_id=? AND phase='discarded' RETURNING source_conversation_id`
     )
-    .run(
+    .get(
       next.conversationId,
       next.conversationName,
       next.branch,
@@ -232,7 +234,8 @@ export function renewDiscardedConversationDispatch(
       Date.now(),
       dispatchId
     )
-  return Number(changed.changes) > 0
+  if (changed) notifyOrchestraChanged(String(changed.source_conversation_id))
+  return !!changed
 }
 
 /**
@@ -249,8 +252,9 @@ export function transitionConversationDispatch(
   const changed = getDb()
     .prepare(
       `UPDATE conversation_dispatches SET phase=?, error=?, updated_at=?
-       WHERE dispatch_id=? AND phase IN (${from.map(() => '?').join(',')})`
+       WHERE dispatch_id=? AND phase IN (${from.map(() => '?').join(',')}) RETURNING source_conversation_id`
     )
-    .run(to, error, Date.now(), dispatchId, ...from)
-  return Number(changed.changes) > 0
+    .get(to, error, Date.now(), dispatchId, ...from)
+  if (changed) notifyOrchestraChanged(String(changed.source_conversation_id))
+  return !!changed
 }

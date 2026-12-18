@@ -12,6 +12,7 @@ import { conversationMigrationApi } from '../../src/preload/api-conversation-mig
 import { drawerApi, drawerHostApi } from '../../src/preload/api-drawer'
 import { memoryApi } from '../../src/preload/api-memory'
 import { notesApi } from '../../src/preload/api-notes'
+import { orchestraApi } from '../../src/preload/api-orchestra'
 import { planApi } from '../../src/preload/api-plan'
 import { popupApi } from '../../src/preload/api-popup'
 import { ptyApi } from '../../src/preload/api-pty'
@@ -73,6 +74,7 @@ const apiSlices: Array<[string, Record<string, unknown>]> = [
   ['drawerApi', drawerApi],
   ['drawerHostApi', drawerHostApi],
   ['popupApi', popupApi],
+  ['orchestraApi', orchestraApi],
   ['planApi', planApi],
   ['reviewApi', reviewApi],
   ['settingsApi', settingsApi],
@@ -478,7 +480,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(744)
+    expect(keys).toHaveLength(749)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -955,6 +957,30 @@ describe('preload API — channels and argument order (ipcRenderer.invoke)', () 
     expect(invokeSpy).toHaveBeenCalledWith('conversation:local-prepare', prepare)
     api.confirmLocalConversation({ token: 'opaque' })
     expect(invokeSpy).toHaveBeenCalledWith('conversation:local-confirm', { token: 'opaque' })
+  })
+
+  it('forwards Orchestra requests and unsubscribes the exact host event listener', () => {
+    const request = { rootConversationId: 'r', action: 'archive', keepConversationIds: [], discardUncommittedChanges: false }
+    api.orchestraGet('r')
+    api.orchestraMemberDetail('m')
+    api.orchestraClosePreview('r')
+    api.orchestraClose(request)
+    expect(invokeSpy.mock.calls).toEqual([
+      ['orchestra:get', 'r'],
+      ['orchestra:member-detail', 'm'],
+      ['orchestra:close-preview', 'r'],
+      ['orchestra:close', request],
+    ])
+    const callback = vi.fn()
+    const off = api.onOrchestraChanged(callback) as () => void
+    expect(onSpy).toHaveBeenCalledWith('orchestra:changed', expect.any(Function))
+    const listener = onSpy.mock.calls[0]![1] as (event: unknown, payload: unknown) => void
+    const payload = { rootConversationIds: ['r'] }
+    listener({}, payload)
+    expect(callback).toHaveBeenCalledWith(payload)
+    off()
+    expect(removeListenerSpy).toHaveBeenCalledWith('orchestra:changed', listener)
+    expect(mainText).toContain("broadcast('orchestra:changed'")
   })
 
   it('migration wrappers preserve payloads and static channels', () => {

@@ -7,6 +7,7 @@ import { hostFsApi, makeHostFsApi } from './api-host-fs'
 import { localDataApi, makeLocalDataApi } from './api-local-data'
 import { makeMemoryApi, memoryApi } from './api-memory'
 import { makeNotesApi, notesApi } from './api-notes'
+import { makeOrchestraApi, orchestraApi } from './api-orchestra'
 import { makePlanApi, planApi } from './api-plan'
 import { makePluginsApi, pluginsApi } from './api-plugins'
 import { makeProjectSetupApi, projectSetupApi } from './api-project-setup'
@@ -29,6 +30,7 @@ export function makeHostApi(ipcRenderer: IpcTransport) {
     ...makeMemoryApi(ipcRenderer),
     ...makeNotesApi(ipcRenderer),
     ...makeDrawerHostApi(ipcRenderer),
+    ...makeOrchestraApi(ipcRenderer),
     ...makePlanApi(ipcRenderer),
     ...makeAppHostApi(ipcRenderer),
     ...makeLocalDataApi(ipcRenderer),
@@ -54,6 +56,7 @@ export const localHostApi: HostApi = {
   ...memoryApi,
   ...notesApi,
   ...drawerHostApi,
+  ...orchestraApi,
   ...planApi,
   ...appHostApi,
   ...localDataApi,

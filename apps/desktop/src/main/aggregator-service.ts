@@ -4,6 +4,7 @@ import { app } from 'electron'
 import { createWorktree, removeWorktree, deleteBranch, listWorktrees } from './git-service'
 import { externalWorktreeDir } from './app-paths'
 import { symlinkDirType } from './platform'
+import { removeCheckedWorktree, type CheckedRemoval } from './orchestra-worktrees'
 import type { ConvRepo } from './store'
 
 /**
@@ -101,15 +102,25 @@ export async function createAggregator(convId: string, repos: RepoSpec[]): Promi
  * depend on isSymbolicLink: unlink/rmdir remove the reparse point without traversing its target. Only
  * recursively remove the final directory after verifying no links/reparse points remain.
  */
-export async function cleanupAggregator(convId: string, repos: ConvRepo[]): Promise<void> {
+export async function cleanupAggregator(
+  convId: string,
+  repos: ConvRepo[],
+  checked?: ReadonlyMap<string, CheckedRemoval>
+): Promise<void> {
+  // Keep the links and conversation row available for recovery if a guarded removal fails.
+  if (checked) {
+    for (const r of repos) await removeCheckedWorktree(checked, r.repoTop, r.worktreePath, r.branch)
+  }
   const aggDir = aggregatorDir(convId)
   // Remove links by name before recursive deletion; do not rely on isSymbolicLink.
   for (const r of repos) await removeDirLink(path.join(aggDir, r.linkName))
   // Remove worktrees through Git and branches with per-repository best effort, preserving original
   // repositories.
-  for (const r of repos) {
-    await removeWorktree(r.repoTop, r.worktreePath, true).catch(() => {})
-    await deleteBranch(r.repoTop, r.branch).catch(() => {})
+  if (!checked) {
+    for (const r of repos) {
+      await removeWorktree(r.repoTop, r.worktreePath, true).catch(() => {})
+      await deleteBranch(r.repoTop, r.branch).catch(() => {})
+    }
   }
   // Remove the aggregator directory through the guarded removeAggregatorDir path.
   await removeAggregatorDir(aggDir)
