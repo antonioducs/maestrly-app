@@ -21,13 +21,16 @@ import {
   PinOff,
   ArrowRightLeft,
   ArrowUpRight,
+  AudioLines,
+  ListX,
 } from 'lucide-react'
 import type { Conversation, WorkspaceGroup, WorkspaceWithConversations } from '../../../preload'
 import type { MenuKit } from '@/components/sidebar/menu-kit'
 import { isApparentlyMigrationEligible } from '@/components/conversation-migration/flow'
 import { isApparentlyMoveEligible, type MoveTarget } from '@/lib/conversation-move/flow'
-import type { HostId } from '../../../shared/host-key'
+import { type HostId, parseHostKey } from '../../../shared/host-key'
 import { isRemoteKey } from '@/lib/hosts/shell-keys'
+import { openOrchestraClose, openOrchestraPanel } from '@/lib/orchestra-events'
 
 export interface OpenTargets {
   vscode: boolean
@@ -61,6 +64,7 @@ export function useSidebarMenus({
   startRenameGroup,
   onDeleteGroup,
   newSiblingConversation,
+  orchestraMembers,
 }: {
   openTargets: OpenTargets
   onOpenExternal: (scope: 'conv' | 'workspace', id: string, target: OpenExternalTarget) => void
@@ -90,6 +94,8 @@ export function useSidebarMenus({
   onDeleteGroup: (id: string) => void
 
   newSiblingConversation: (sourceConvId: string) => Promise<void>
+  /** Live members of every root conversation the window lists, by root id (shell keys). */
+  orchestraMembers?: ReadonlyMap<string, readonly Conversation[]>
 }) {
   const { t } = useTranslation('ui')
 
@@ -189,6 +195,24 @@ export function useSidebarMenus({
     )
   }
 
+  /** The orchestra events take the root's id on its own host, with that host. */
+  const orchestraTarget = (rootKey: string) => {
+    const { hostId, id } = parseHostKey(rootKey)
+    return [hostId, id] as const
+  }
+  const closeGroupItem = (rootKey: string, m: MenuKit, className?: string) => (
+    <m.Item
+      className={className}
+      onClick={(e: MouseEvent) => {
+        e.stopPropagation()
+        openOrchestraClose(...orchestraTarget(rootKey))
+      }}
+    >
+      <ListX className={className ? 'size-3.5' : undefined} /> {t('sidebar.closeGroup')}
+    </m.Item>
+  )
+  const isOrchestraRoot = (conv: Conversation) => (orchestraMembers?.get(conv.id)?.length ?? 0) > 0
+
   const convMenuItems = (conv: Conversation, isArchived: boolean, instanceKey: string, m: MenuKit) => (
     <>
       {!isArchived && (
@@ -199,6 +223,16 @@ export function useSidebarMenus({
           }}
         >
           <ExternalLink /> {t('chatWindow.open')}
+        </m.Item>
+      )}
+      {isOrchestraRoot(conv) && (
+        <m.Item
+          onClick={(e: MouseEvent) => {
+            e.stopPropagation()
+            openOrchestraPanel(...orchestraTarget(conv.id))
+          }}
+        >
+          <AudioLines /> {t('sidebar.openOrchestra')}
         </m.Item>
       )}
       <m.Item
@@ -245,6 +279,7 @@ export function useSidebarMenus({
           </>
         )}
       </m.Item>
+      {isOrchestraRoot(conv) && closeGroupItem(conv.id, m)}
       {openSubmenu('conv', conv.id, m)}
       <m.Separator />
       <m.Item
@@ -290,7 +325,9 @@ export function useSidebarMenus({
   const dispatchFolderMenuItems = (
     members: Conversation[],
     m: MenuKit,
-    origin?: { conv: Conversation; onOpen: (conv: Conversation) => void }
+    origin?: { conv: Conversation; onOpen: (conv: Conversation) => void },
+    /** The root the folder's conversations were started from, to close its whole group across workspaces. */
+    rootId?: string
   ) => (
     <>
       {origin && (
@@ -301,6 +338,7 @@ export function useSidebarMenus({
           <m.Separator />
         </>
       )}
+      {rootId && closeGroupItem(rootId, m, 'gap-2 text-xs')}
       <m.Item onClick={() => onArchiveSiblings(members, true)} className="gap-2 text-xs">
         <Archive className="size-3.5" /> {t('sidebar.archiveAll', { count: members.length })}
       </m.Item>

@@ -18,7 +18,13 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X, Pencil, ArrowDown, Lock } from 'lucide-react'
-import { COMPOSER_DRAFT_EVENT, clearComposerPrefill, joinDraft, peekComposerPrefill } from '@/lib/composer-prefill'
+import {
+  COMPOSER_DRAFT_EVENT,
+  clearComposerPrefill,
+  joinDraft,
+  peekComposerPrefill,
+  withStarterPrompt,
+} from '@/lib/composer-prefill'
 import { scrollChatSearchResult } from '@/lib/chat-search-scroll'
 import { subscribeSubagentProfilesChanged } from '@/lib/subagent-catalog-events'
 import { useHostApi, useHostId } from '@/lib/hosts/host-context'
@@ -113,6 +119,7 @@ import { PermissionPrompt } from './PermissionPrompt'
 import { ChatModelChip, type ChatModelChipHandle } from './ChatModelChip'
 import { ChatPermModePicker } from './ChatPermModePicker'
 import { ChatModePicker } from './ChatModePicker'
+import { PoolRoutingChip } from './PoolRoutingChip'
 import { ChatSkillsMenu } from './ChatSkillsMenu'
 import { ChatReasoningPicker } from './ChatReasoningPicker'
 import { ChatFastModeToggle } from './ChatFastModeToggle'
@@ -319,6 +326,11 @@ export function ChatView({
     window.addEventListener(COMPOSER_DRAFT_EVENT, onDraft)
     return () => window.removeEventListener(COMPOSER_DRAFT_EVENT, onDraft)
   }, [conversationId])
+  // A starter prompt picked in a new chat's empty state goes into the composer, focused, for the person to finish.
+  const applyStarterPrompt = useCallback((prompt: string, starters: string[]) => {
+    setDraft((current) => withStarterPrompt(current, prompt, starters))
+    requestAnimationFrame(() => composerRef.current?.focus())
+  }, [])
 
   // Promoted attachments are handled by ChatComposer.
   const [draftMentions, setDraftMentions] = useState<StructuredAgentMentionDraft[]>([])
@@ -2195,6 +2207,8 @@ export function ChatView({
                     onRunRoutineAgain={onRunRoutineAgain}
                     messages={messages}
                     experience={currentExperience}
+                    scope={isRoutineRun ? undefined : workspaceId === null ? 'standalone' : 'project'}
+                    onStarterPrompt={botBlocked || keyMissing ? undefined : applyStarterPrompt}
                     streaming={streaming}
                     visible={visible}
                     agents={subagents}
@@ -2565,6 +2579,7 @@ export function ChatView({
                               requestAnimationFrame(() => composerRef.current?.focus())
                             }}
                           />
+                          {!isRoutineRun && <PoolRoutingChip conversationId={conversationId} />}
                         </>
                       )}
                     </>

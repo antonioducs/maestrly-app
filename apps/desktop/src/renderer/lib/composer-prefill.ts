@@ -31,6 +31,16 @@ export function joinDraft(current: string, offered: string): string {
   return current.trim() ? `${current.trimEnd()}\n\n${offered}` : offered
 }
 
+/**
+ * The composer's text once a starter prompt is picked: it replaces an empty draft or another starter left as it was,
+ * and follows anything else the person wrote, so that nothing typed is lost.
+ */
+export function withStarterPrompt(current: string, starter: string, starters: readonly string[]): string {
+  const written = current.trim()
+  if (!written || starters.some((known) => known.trim() === written)) return starter
+  return joinDraft(current, starter)
+}
+
 /** The composer's text with the offered draft, if any, added after it; the offer is consumed. */
 export function takeComposerDraft(conversationId: string, current: string): string {
   const offered = pending.get(conversationId)

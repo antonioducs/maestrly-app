@@ -146,8 +146,20 @@ test('standalone chats: first use, streaming, isolation, persistence and lifecyc
     expect(first.uiPrefs.chat).toMatchObject({ mode: 'ask', permMode: 'ask' })
     await expect(page.locator('.chat-input:visible')).toBeFocused()
     await call('chatSetSelection', first.id, { providerId: provider.id, modelId: 'standalone-fixture' })
-    // A late agent catalog must leave the selection in the live draft alone.
+    // A new chat says what it can do; a quick pick starts the request in the focused composer and sends nothing.
     const editor = page.locator('.chat-input:visible')
+    const empty = page.getByTestId('standalone-empty-state')
+    await expect(empty.getByRole('heading', { name: 'What are we doing today?', exact: true })).toBeVisible()
+    await empty.getByRole('button', { name: 'Investigate a problem', exact: true }).click()
+    await expect(editor).toBeFocused()
+    await expect(editor).toHaveText(/^Help me investigate a problem\..*The problem:\s*$/)
+    // A starter left as it was gives way to the next one picked.
+    await empty.getByRole('button', { name: 'Explore an idea', exact: true }).click()
+    await expect(editor).toBeFocused()
+    await expect(editor).toHaveText(/^Help me explore an idea\..*The idea:\s*$/)
+    expect(requests).toHaveLength(0)
+    expect(await call('chatHistoryPage', first.id)).toMatchObject({ messages: [] })
+    // A late agent catalog must leave the selection in the live draft alone.
     await editor.fill('alpha-first-turn')
     await editor.evaluate((el) => el.ownerDocument.getSelection()?.collapse(el.firstChild, 6))
     await page.evaluate(async (id) => {
@@ -359,6 +371,12 @@ test('standalone first use is localized in Portuguese', async () => {
     await page.getByRole('button', { name: 'Pular', exact: true }).click()
     await page.getByRole('button', { name: 'Novo chat', exact: true }).first().click()
     await expect(page.locator('.conv-item').filter({ hasText: 'Novo chat' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'O que vamos fazer hoje?', exact: true })).toBeVisible()
+    // No account is connected yet, so the composer is disabled and offers no quick picks to fill it.
+    await expect(
+      page.getByText('Explore ideias, resolva problemas ou coordene agentes nos seus workspaces.', { exact: true })
+    ).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Delegar tarefas', exact: true })).toHaveCount(0)
     expect(await page.evaluate(() => window.api.hostApi('local').listWorkspaces())).toEqual([])
     const chats = await page.evaluate(() => window.api.hostApi('local').listStandaloneConversations())
     expect(chats).toHaveLength(1)
