@@ -323,7 +323,11 @@ describe('chats tab sections', () => {
     expect(resources['pt-BR'].ui.sidebar.chatsRecent).toBe('Recentes')
     expect(resources.en.ui.sidebar.closeGroup).toBe('Close group…')
     expect(resources['pt-BR'].ui.sidebar.closeGroup).toBe('Encerrar grupo…')
-    expect((resources.en.ui as Record<string, unknown>).orchestra).toBeUndefined()
+    // The sidebar menus and the Orchestra panel's footer name the same action the same way.
+    for (const lang of ['en', 'pt-BR'] as const) {
+      const ui = resources[lang].ui as unknown as { sidebar: { closeGroup: string }; orchestra: { closeGroup: string } }
+      expect(ui.orchestra.closeGroup).toBe(ui.sidebar.closeGroup)
+    }
   })
 })
 
