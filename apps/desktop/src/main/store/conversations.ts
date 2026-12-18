@@ -576,8 +576,8 @@ export function patchConvUiPrefs(id: string, patch: Partial<ConvUiPrefs>): void 
   const next = { ...current, ...patch }
   // Chat selection replacements must preserve routing and the original dispatch attribution.
   if (patch.chat && current.chat) {
-    const { poolRouting, dispatchAgent } = current.chat
-    next.chat = { poolRouting, dispatchAgent, ...patch.chat }
+    const { poolRouting, poolRoutingProfileId, dispatchAgent } = current.chat
+    next.chat = { poolRouting, poolRoutingProfileId, dispatchAgent, ...patch.chat }
   }
   getDb().prepare('UPDATE conversations SET ui_prefs = ? WHERE id = ?').run(JSON.stringify(next), id)
 }

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import type { ChatMessage } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
-import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
+import type { MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../../shared/maestro'
 import type { AppToolGroup } from '../../../shared/app-tool-groups'
 import { getConversation } from '../../store'
 import { gitEnvInfo } from '../../git-service'
@@ -94,7 +94,7 @@ export interface BuildCursorHarnessContextArgs {
   conversationId: string
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
   modelId: string
   maestrlyUltra?: boolean
   harness?: ResolvedHarness

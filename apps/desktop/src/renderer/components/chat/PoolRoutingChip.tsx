@@ -10,17 +10,53 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AudioLines, Check, ChevronDown, SlidersHorizontal } from 'lucide-react'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { useChatDocument, useChatOwnerWindow } from '@/lib/chat-window-context'
 import { useHostApi, useHostId } from '@/lib/hosts/host-context'
 import { fixedPanelPlacement } from '@/lib/fixed-panel-position'
 import { subscribeMaestroConfigChanged } from '@/lib/maestro-config-events'
 import { useSettings } from '@/lib/use-settings'
+import type { MaestroStrategy } from '../../../shared/maestro'
 import type { PoolRoutingState } from '../../../shared/pool-routing'
+
+export type PoolRoutingProfile = NonNullable<PoolRoutingState['profiles']>[number]
 
 type PoolRoutingApi = {
   chatPoolRoutingGet?: (conversationId: string) => Promise<PoolRoutingState>
-  chatPoolRoutingSet?: (conversationId: string, enabled: boolean) => Promise<PoolRoutingState>
+  chatPoolRoutingSet?: (conversationId: string, enabled: boolean, profileId?: string) => Promise<PoolRoutingState>
+}
+
+type Translate = (key: string, values?: Record<string, unknown>) => string
+
+const STRATEGIES: ReadonlySet<string> = new Set<MaestroStrategy>(['balanced', 'best-quality', 'fast', 'economy'])
+const PROFILE_SOURCES: ReadonlySet<string> = new Set<PoolRoutingProfile['source']>([
+  'global',
+  'builtin',
+  'custom',
+  'conversation',
+])
+
+function isPoolRoutingProfile(value: unknown): value is PoolRoutingProfile {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const item = value as Partial<PoolRoutingProfile>
+  return (
+    typeof item.id === 'string' &&
+    item.id.trim().length > 0 &&
+    typeof item.name === 'string' &&
+    typeof item.source === 'string' &&
+    PROFILE_SOURCES.has(item.source) &&
+    typeof item.strategy === 'string' &&
+    STRATEGIES.has(item.strategy)
+  )
 }
 
 /** What the chip shows for a host's answer: nothing unless it is a usable state of a conversation that can route. */
@@ -28,7 +64,43 @@ export function shownPoolRouting(value: unknown): PoolRoutingState | null {
   if (!value || typeof value !== 'object') return null
   const state = value as Partial<PoolRoutingState>
   if (state.available !== true || typeof state.enabled !== 'boolean') return null
-  return { ...(state as PoolRoutingState), resources: Array.isArray(state.resources) ? state.resources : [] }
+  const next: PoolRoutingState = {
+    ...(state as PoolRoutingState),
+    resources: Array.isArray(state.resources) ? state.resources : [],
+  }
+  if (state.profileId !== undefined) {
+    if (typeof state.profileId === 'string' && state.profileId.trim()) next.profileId = state.profileId
+    else delete next.profileId
+  }
+  if (state.profiles !== undefined) {
+    if (Array.isArray(state.profiles)) next.profiles = state.profiles.filter(isPoolRoutingProfile)
+    else delete next.profiles
+  }
+  return next
+}
+
+/** Resolves the active delegation profile from the host's list, falling back to global default when absent. */
+export function activePoolRoutingProfile(state: PoolRoutingState): PoolRoutingProfile | null {
+  const profiles = state.profiles
+  if (!profiles || profiles.length === 0) return null
+  if (state.profileId) {
+    const exact = profiles.find((profile) => profile.id === state.profileId)
+    if (exact) return exact
+  }
+  return profiles.find((profile) => profile.source === 'global') ?? profiles[0] ?? null
+}
+
+/** Localized strategy label shared with Maestro settings. */
+export function poolRoutingStrategyLabel(strategy: MaestroStrategy, t: Translate): string {
+  return t(`maestro.strategies.${strategy}`)
+}
+
+/** Localized profile name for chip labels and options. */
+export function poolRoutingProfileLabel(profile: PoolRoutingProfile, t: Translate): string {
+  if (profile.source === 'global') return t('maestro.strategyProfiles.global')
+  if (profile.source === 'builtin') return poolRoutingStrategyLabel(profile.strategy, t)
+  if (profile.source === 'conversation') return t('poolRouting.profileConversation')
+  return profile.name.trim() || profile.id
 }
 
 /** Reads routing without ever throwing: a host without the handlers, or any failure, hides the chip. */
@@ -46,13 +118,14 @@ export type PoolRoutingChoice = 'unchanged' | 'saved' | 'hidden' | 'failed' | 's
 /**
  * Applies a choice at once and confirms it with the host: `show` gets the optimistic state, then what the host
  * answered, or the previous state back when it refused or failed. `isLatest` drops answers that a later read or
- * choice, or another conversation, made obsolete.
+ * choice, or another conversation, made obsolete. Omitting `profileId` preserves the conversation's selected profile.
  */
 export async function choosePoolRouting({
   api,
   conversationId,
   current,
   enabled,
+  profileId,
   show,
   isLatest = () => true,
 }: {
@@ -60,15 +133,24 @@ export async function choosePoolRouting({
   conversationId: string
   current: PoolRoutingState
   enabled: boolean
+  profileId?: string
   show: (state: PoolRoutingState | null) => void
   isLatest?: () => boolean
 }): Promise<PoolRoutingChoice> {
-  if (current.enabled === enabled) return 'unchanged'
-  show({ ...current, enabled, explicit: true })
+  const sameProfile = profileId === undefined || current.profileId === profileId
+  if (current.enabled === enabled && sameProfile) return 'unchanged'
+  show(
+    profileId === undefined
+      ? { ...current, enabled, explicit: true }
+      : { ...current, enabled, explicit: true, profileId }
+  )
   let answer: unknown
   try {
     if (typeof api.chatPoolRoutingSet !== 'function') throw new Error('Agent Pool routing is unavailable.')
-    answer = await api.chatPoolRoutingSet(conversationId, enabled)
+    answer =
+      profileId === undefined
+        ? await api.chatPoolRoutingSet(conversationId, enabled)
+        : await api.chatPoolRoutingSet(conversationId, enabled, profileId)
   } catch {
     answer = undefined
   }
@@ -94,22 +176,24 @@ export interface PoolRoutingChipViewProps {
   compact?: boolean
   panelStyle?: CSSProperties
   triggerRef?: Ref<HTMLButtonElement>
+  profileMenuRef?: Ref<HTMLDivElement>
   onToggle: () => void
   onChoose: (enabled: boolean) => void
+  onChooseProfile?: (profileId: string) => void
   onEditPool: () => void
   onClose: () => void
 }
 
 const PANEL_WIDTH = 320
-/** Enough for every row, the note and a failure; the panel scrolls only where the window is shorter. */
-const PANEL_HEIGHT = 380
+/** Enough for the mode choices, profile picker, notes and an error; the panel scrolls where the window is shorter. */
+const PANEL_HEIGHT = 480
 /** Toolbar width under which the chip leaves its label to the model chip beside it. */
 const COMPACT_BELOW = 520
 
 /**
  * The composer's Delegation chip: whether the conversations this chat starts get a model per task from the Agent Pool
- * or this chat's model. A dialog with a radio group, like the composer's other pickers in look; arrows move between
- * the two choices and Escape returns to the chip.
+ * (using the selected Maestro profile while this chat stays coordinator) or this chat's model. A dialog with a radio
+ * group and optional profile selector; arrows move between the two mode choices and Escape returns to the chip.
  */
 export function PoolRoutingChipView({
   state,
@@ -118,8 +202,10 @@ export function PoolRoutingChipView({
   compact = false,
   panelStyle,
   triggerRef,
+  profileMenuRef,
   onToggle,
   onChoose,
+  onChooseProfile,
   onEditPool,
   onClose,
 }: PoolRoutingChipViewProps) {
@@ -127,11 +213,36 @@ export function PoolRoutingChipView({
   const id = useId()
   const headingId = `${id}-heading`
   const panelId = `${id}-panel`
-  const label = state.enabled ? t('poolRouting.chipOn') : t('poolRouting.chipOff')
+  const profileSelectId = `${id}-profile`
+  const profileDescId = `${id}-profile-desc`
+  const profiles = state.profiles ?? []
+  const activeProfile = state.enabled ? activePoolRoutingProfile(state) : null
+  const label = !state.enabled
+    ? t('poolRouting.chipOff')
+    : activeProfile && activeProfile.source !== 'global'
+      ? poolRoutingProfileLabel(activeProfile, t)
+      : t('poolRouting.chipOn')
+  const buttonTitle =
+    activeProfile?.source === 'builtin'
+      ? `${t('poolRouting.title')}: ${label}`
+      : activeProfile
+        ? t('poolRouting.buttonTitleProfile', {
+            profile: poolRoutingProfileLabel(activeProfile, t),
+            strategy: poolRoutingStrategyLabel(activeProfile.strategy, t),
+          })
+        : t('poolRouting.buttonTitle')
   const options = [
     { enabled: true, label: t('poolRouting.perTask'), desc: t('poolRouting.perTaskDesc') },
     { enabled: false, label: t('poolRouting.chatModel'), desc: t('poolRouting.chatModelDesc') },
   ]
+  const profileOption = (profile: PoolRoutingProfile) => (
+    <SelectItem key={profile.id} value={profile.id} className="text-xs [overflow-wrap:anywhere]">
+      {poolRoutingProfileLabel(profile, t)}
+    </SelectItem>
+  )
+  const defaultProfiles = profiles.filter((profile) => profile.source === 'conversation' || profile.source === 'global')
+  const builtinProfiles = profiles.filter((profile) => profile.source === 'builtin')
+  const customProfiles = profiles.filter((profile) => profile.source === 'custom')
 
   const onRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -159,7 +270,7 @@ export function PoolRoutingChipView({
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={`${t('poolRouting.title')}: ${label}`}
-        title={t('poolRouting.buttonTitle')}
+        title={buttonTitle}
         onClick={onToggle}
         className={cn(
           'flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] hover:bg-white/[0.05]',
@@ -180,14 +291,14 @@ export function PoolRoutingChipView({
           data-testid="pool-routing-panel"
           style={panelStyle}
           onKeyDown={(event) => {
-            if (event.key !== 'Escape') return
+            if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node)) return
             event.preventDefault()
             event.stopPropagation()
             onClose()
           }}
           className={cn(
             'z-[80] overflow-auto rounded-lg border border-white/[0.1] bg-[#161618] p-1 shadow-2xl',
-            panelStyle ? 'fixed' : 'absolute bottom-full left-0 mb-1 w-80'
+            panelStyle ? 'fixed' : 'absolute bottom-full left-0 mb-1 w-80 max-w-[calc(100vw-1rem)]'
           )}
         >
           <div id={headingId} className="px-2.5 py-1 text-[10px] uppercase tracking-wide text-muted-foreground/60">
@@ -221,7 +332,73 @@ export function PoolRoutingChipView({
               )
             })}
           </div>
-          {state.resources.length === 0 && (
+          {state.enabled && profiles.length > 0 && (
+            <>
+              <div className="mx-2 my-1 h-px bg-white/[0.08]" />
+              <div data-testid="pool-routing-profile-section" className="px-2.5 py-1.5">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <label
+                    htmlFor={profileSelectId}
+                    className="text-[10px] uppercase tracking-wide text-muted-foreground/60"
+                  >
+                    {t('poolRouting.profileLabel')}
+                  </label>
+                  {activeProfile && (
+                    <span
+                      data-testid="pool-routing-strategy"
+                      className="max-w-full truncate rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                    >
+                      {t('poolRouting.strategyBadge', {
+                        strategy: poolRoutingStrategyLabel(activeProfile.strategy, t),
+                      })}
+                    </span>
+                  )}
+                </div>
+                <Select value={activeProfile?.id} onValueChange={onChooseProfile}>
+                  <SelectTrigger
+                    id={profileSelectId}
+                    data-testid="pool-routing-profile"
+                    aria-describedby={profileDescId}
+                    className="h-8 text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent ref={profileMenuRef} className="z-[90] w-[var(--radix-select-trigger-width)]">
+                    {defaultProfiles.map(profileOption)}
+                    {builtinProfiles.length > 0 && (
+                      <SelectGroup>
+                        <SelectLabel>{t('poolRouting.profileGroupBuiltin')}</SelectLabel>
+                        {builtinProfiles.map(profileOption)}
+                      </SelectGroup>
+                    )}
+                    {customProfiles.length > 0 && (
+                      <SelectGroup>
+                        <SelectLabel>{t('poolRouting.profileGroupCustom')}</SelectLabel>
+                        {customProfiles.map(profileOption)}
+                      </SelectGroup>
+                    )}
+                  </SelectContent>
+                </Select>
+                <div id={profileDescId}>
+                  {activeProfile && (
+                    <p
+                      data-testid="pool-routing-strategy-hint"
+                      className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground"
+                    >
+                      {t(`maestro.strategyHints.${activeProfile.strategy}`)}
+                    </p>
+                  )}
+                  <p
+                    data-testid="pool-routing-coordinator-note"
+                    className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80"
+                  >
+                    {t('poolRouting.coordinatorNote')}
+                  </p>
+                </div>
+              </div>
+            </>
+          )}
+          {state.enabled && state.resources.length === 0 && (
             <p
               data-testid="pool-routing-empty"
               className="mx-2.5 mb-1 mt-0.5 text-[11px] leading-relaxed text-amber-300/90"
@@ -274,20 +451,29 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
   const [compact, setCompact] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  // The profile menu lives in a portal outside the delegation panel.
+  const profileMenuRef = useRef<HTMLDivElement>(null)
+  const insidePicker = (node: Node) => rootRef.current?.contains(node) || profileMenuRef.current?.contains(node)
   // Every read and write takes a number; an answer that is no longer the latest is dropped.
   const requestRef = useRef(0)
+  // Last host-confirmed state so overlapping failed writes never revert to an unconfirmed optimistic state.
+  const confirmedRef = useRef<PoolRoutingState | null>(null)
   // Opened by the person, the dialog takes the focus; reopened to show a failure, it leaves the focus where it is.
   const focusOnOpenRef = useRef(false)
 
   useEffect(() => {
     let alive = true
+    confirmedRef.current = null
     setState(null)
     setOpen(false)
     setError(null)
     const load = () => {
       const request = ++requestRef.current
       void readPoolRouting(api, conversationId).then((value) => {
-        if (alive && request === requestRef.current) setState(value)
+        if (alive && request === requestRef.current) {
+          confirmedRef.current = value
+          setState(value)
+        }
       })
     }
     load()
@@ -297,7 +483,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
     } catch {
       unsubscribe = undefined
     }
-    // Editing the Agent Pool ("Edit Agent Pool…") changes which resources the chat can route to.
+    // Editing the Agent Pool or saved Maestro profiles ("Edit Agent Pool…") changes what this chat can route to.
     const unsubscribePool = subscribeMaestroConfigChanged(load)
     return () => {
       alive = false
@@ -321,7 +507,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
     if (!root) return
     setPanelStyle(
       fixedPanelPlacement(root, {
-        width: Math.min(PANEL_WIDTH, ownerWindow.innerWidth - 16),
+        width: Math.min(PANEL_WIDTH, Math.max(0, ownerWindow.innerWidth - 16)),
         estimatedHeight: PANEL_HEIGHT,
         constrainHeight: true,
       }).style
@@ -331,7 +517,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
   useEffect(() => {
     if (!open) return
     const onDoc = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false)
+      if (!insidePicker(event.target as Node)) setOpen(false)
     }
     const reposition = () => place()
     ownerDocument.addEventListener('mousedown', onDoc)
@@ -348,31 +534,66 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
     }
   }, [open, ownerDocument, ownerWindow, place])
 
+  useEffect(() => {
+    if (open) place()
+  }, [open, place, state?.enabled, state?.profiles?.length, state?.resources.length, error])
+
   const close = () => {
     setOpen(false)
     triggerRef.current?.focus()
   }
 
-  const choose = (enabled: boolean) => {
+  const applyChoice = ({
+    enabled,
+    profileId,
+    keepOpen,
+  }: {
+    enabled: boolean
+    profileId?: string
+    keepOpen: boolean
+  }) => {
     if (!state) return
-    close()
-    if (state.enabled === enabled) return
+    if (!keepOpen) close()
+    const sameProfile = profileId === undefined || state.profileId === profileId
+    if (state.enabled === enabled && sameProfile) return
     const request = ++requestRef.current
     setError(null)
+    let latestShown: PoolRoutingState | null = null
     void choosePoolRouting({
       api,
       conversationId,
       current: state,
       enabled,
-      show: setState,
+      profileId,
+      show: (next) => {
+        latestShown = next
+        setState(next)
+      },
       isLatest: () => request === requestRef.current,
     }).then((outcome) => {
+      if (request !== requestRef.current) return
+      if (outcome === 'saved' || outcome === 'hidden') {
+        confirmedRef.current = latestShown
+        return
+      }
       if (outcome !== 'failed') return
-      // The chip went back to the previous choice; the dialog reopens to say so.
+      // The chip went back to the previous choice; restore the last host-confirmed state and show the error.
+      if (confirmedRef.current) setState(confirmedRef.current)
       setError(t('poolRouting.saveFailed'))
       place()
       setOpen(true)
     })
+  }
+
+  const choose = (enabled: boolean) => {
+    if (!state) return
+    const hasProfiles = (state.profiles?.length ?? 0) > 0
+    applyChoice({ enabled, keepOpen: enabled && !state.enabled && hasProfiles })
+  }
+
+  const chooseProfile = (profileId: string) => {
+    if (!state || !profileId) return
+    applyChoice({ enabled: true, profileId, keepOpen: true })
   }
 
   if (!state) return null
@@ -383,7 +604,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
       onBlur={(event) => {
         // Tabbing out closes it; a click elsewhere is handled on mousedown, and one on its own text keeps it open.
         const next = event.relatedTarget as Node | null
-        if (open && next && !event.currentTarget.contains(next)) setOpen(false)
+        if (open && next && !insidePicker(next)) setOpen(false)
       }}
     >
       <PoolRoutingChipView
@@ -393,6 +614,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
         compact={compact}
         panelStyle={panelStyle}
         triggerRef={triggerRef}
+        profileMenuRef={profileMenuRef}
         onToggle={() => {
           if (open) return setOpen(false)
           setError(null)
@@ -401,6 +623,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
           setOpen(true)
         }}
         onChoose={choose}
+        onChooseProfile={chooseProfile}
         onEditPool={() => {
           setOpen(false)
           openSettings('chat', { chatTab: 'maestro', hostId })

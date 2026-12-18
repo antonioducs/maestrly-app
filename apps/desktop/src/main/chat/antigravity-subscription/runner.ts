@@ -24,7 +24,7 @@ import type {
 } from '../../../shared/chat'
 import { applyChatEvent, toolOutputText } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
-import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
+import type { MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../../shared/maestro'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { tMain } from '../../i18n'
 import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
@@ -198,7 +198,7 @@ export interface RunAntigravitySubscriptionChatArgs {
   permMode?: ChatPermMode
   harness?: ResolvedHarness
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
   reasoningEffort?: string
   maestrlyUltra?: boolean
   dropImages?: boolean
@@ -510,7 +510,7 @@ export async function runAntigravitySubscriptionChat(
       enabledBuiltins,
       args.conversationId,
       args.mode,
-      args.poolRouting
+      args.poolRouting?.pool
     )
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)

@@ -571,6 +571,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
         orchestrator: orchestratorDraft,
       })
       if (!result.ok) return profileError(result.error)
+      notifyMaestroConfigChanged()
       setProfileCatalog(result.catalog)
       setSelectedProfileId(result.profile.id)
       setProfileName(result.profile.name)
@@ -604,6 +605,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
         orchestrator: orchestratorDraft,
       })
       if (!result.ok) throw new Error(profileError(result.error))
+      notifyMaestroConfigChanged()
       setProfileCatalog(result.catalog)
       setProfileName(result.profile.name)
       setDraft(cloneMaestroConfig(result.profile.config))
@@ -624,6 +626,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
     try {
       const result = await api.chatMaestroStrategyProfilesDelete(selectedProfile.id)
       if (!result.ok) throw new Error('maestro-strategy-profile-not-found')
+      notifyMaestroConfigChanged()
       setProfileCatalog(result.catalog)
       const global = result.catalog.items.find((item) => item.id === GLOBAL_MAESTRO_STRATEGY_PROFILE_ID)
       if (global) loadProfile(global)

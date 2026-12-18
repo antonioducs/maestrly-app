@@ -364,8 +364,10 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
     /** Agent Pool routing of a Standard conversation (handlers in main: `chat:pool-routing:*`). */
     chatPoolRoutingGet: (conversationId: string): Promise<PoolRoutingState> =>
       ipcRenderer.invoke('chat:pool-routing:get', conversationId),
-    chatPoolRoutingSet: (conversationId: string, enabled: boolean): Promise<PoolRoutingState> =>
-      ipcRenderer.invoke('chat:pool-routing:set', conversationId, enabled),
+    chatPoolRoutingSet: (conversationId: string, enabled: boolean, profileId?: string): Promise<PoolRoutingState> =>
+      profileId === undefined
+        ? ipcRenderer.invoke('chat:pool-routing:set', conversationId, enabled)
+        : ipcRenderer.invoke('chat:pool-routing:set', conversationId, enabled, profileId),
     /** Ends Maestro orchestration for this idle conversation; history/configuration stay preserved. */
     chatMaestroConvertToStandard: (conversationId: string): Promise<MaestroToStandardResult> =>
       ipcRenderer.invoke('chat:maestro:convert-to-standard', conversationId),

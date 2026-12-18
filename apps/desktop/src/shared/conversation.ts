@@ -64,6 +64,8 @@ export interface ConvUiPrefs {
      * conversations. Ignored in Maestro, which always routes through the pool.
      */
     poolRouting?: boolean
+    /** Saved Maestro pool and strategy for Standard delegation. The chat keeps its own model. */
+    poolRoutingProfileId?: string
     /**
      * Agent Pool resource that chose this conversation's starting selection when another conversation started it.
      * Recorded once at dispatch, with the label it had then; later model changes do not clear it.

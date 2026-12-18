@@ -23,7 +23,7 @@ import type {
 } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
-import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
+import type { MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../../shared/maestro'
 import { applyChatEvent } from '../../../shared/chat'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { getConversation, getConvUiPrefs } from '../../store'
@@ -196,7 +196,7 @@ export interface RunGitHubCopilotChatArgs {
   harness?: ResolvedHarness
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
   permMode: ChatPermMode
   reasoningEffort?: string
   maestrlyUltra?: boolean
@@ -476,7 +476,7 @@ export function buildCopilotSystemPrompt(
     env: string
     maestrlyUltra: boolean
     maestro?: MaestroTurnSnapshotV1
-    poolRouting?: MaestroTurnSnapshotV1['pool']
+    poolRouting?: PoolRoutingTurn
     modelId: string
     copilot: ReturnType<typeof resolveGitHubCopilotHarness>
   }
@@ -597,7 +597,7 @@ async function prepareRuntime(
     enabledBuiltins,
     args.conversationId,
     args.mode,
-    args.poolRouting
+    args.poolRouting?.pool
   )
   // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
   const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)

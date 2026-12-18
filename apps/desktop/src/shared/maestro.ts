@@ -93,6 +93,8 @@ export interface MaestroTurnSnapshotV1 {
   frozenAt: number
 }
 
+export type PoolRoutingTurn = Pick<MaestroTurnSnapshotV1, 'strategy' | 'pool'>
+
 const defaultPool = (): MaestroResourceV1[] => [
   {
     id: 'explorer',

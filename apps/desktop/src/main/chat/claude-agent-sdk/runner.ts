@@ -21,7 +21,7 @@ import type {
 } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
-import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
+import type { MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../../shared/maestro'
 import { applyChatEvent, toolOutputText } from '../../../shared/chat'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { getConversation, getConvUiPrefs } from '../../store'
@@ -173,7 +173,7 @@ export interface RunClaudeChatArgs {
   frozenResolvedModelId?: string
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
   permMode: ChatPermMode
   reasoningEffort?: string
   fastMode?: boolean
@@ -519,7 +519,7 @@ export function buildClaudeSystemPrompt(
     env: string
     maestrlyUltra: boolean
     maestro?: MaestroTurnSnapshotV1
-    poolRouting?: MaestroTurnSnapshotV1['pool']
+    poolRouting?: PoolRoutingTurn
     autonomous: boolean
     nativeToolsAvailable: readonly string[]
   }
@@ -628,7 +628,7 @@ async function prepareRuntime(
     enabledBuiltins,
     args.conversationId,
     args.mode,
-    args.poolRouting
+    args.poolRouting?.pool
   )
   // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
   const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)

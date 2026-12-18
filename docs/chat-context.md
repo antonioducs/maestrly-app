@@ -543,9 +543,18 @@ asked. If you state a number ("open 3 conversations"), no more than that are
 started for that message.
 
 **Agent Pool routing** is on by default in standalone chats and off in Standard
-project conversations. You can change it for each conversation. With routing on,
-the agent chooses an enabled resource for each task from the pool in effect at
-the start of the turn. The resource supplies the role instructions, working mode
+project conversations. Open **Delegation** and choose **Choose a model per task**
+to select a Maestro profile for this chat. The global default uses your global
+pool and strategy. Balanced, Best quality, Fast and Economy apply a different
+selection strategy to that pool. Custom profiles provide their own pool and
+strategy. Use **Edit Agent Pool…** to create or edit them in Maestro settings.
+The chat keeps its current model as coordinator, even when the profile lists
+another orchestrator. Switching to the chat's model for delegation remembers
+your profile for the next time you enable routing.
+
+With routing on, the strategy guides the agent as it chooses an enabled
+resource for each task from the pool in effect at the start of the turn.
+The resource supplies the role instructions, working mode
 and the first available model, effort and Fast combination from its list. A
 resource with no candidates inherits the current model settings. Changes to the
 pool or routing take effect on the next turn. An empty pool has no effect.
