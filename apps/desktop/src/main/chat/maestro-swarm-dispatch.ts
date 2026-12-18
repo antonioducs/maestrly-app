@@ -25,19 +25,21 @@ export const MAESTRO_PLAN_WORKER_FOOTER: string = [
   '- Calling `review_plan` ends this turn and sends your plan to the Maestro orchestrator, who will approve (starting implementation in this conversation), request revisions, or cancel it.',
 ].join('\n')
 
-export function composeMaestroWorkerPrompt(input: {
-  instructions?: string
-  task: string
-  mode?: ChatMode
-}): string {
+export function composePoolTaskPrompt(input: { instructions?: string; task: string }): string {
   const sections: string[] = []
   const instructions = input.instructions?.trim()
   if (instructions) {
     sections.push(`# Role\n${instructions}`)
   }
   sections.push(`# Task\n${input.task.trim()}`)
-  sections.push(input.mode === 'plan' ? MAESTRO_PLAN_WORKER_FOOTER : MAESTRO_WORKER_FOOTER)
   return sections.join('\n\n')
+}
+
+export function composeMaestroWorkerPrompt(input: { instructions?: string; task: string; mode?: ChatMode }): string {
+  return [
+    composePoolTaskPrompt(input),
+    input.mode === 'plan' ? MAESTRO_PLAN_WORKER_FOOTER : MAESTRO_WORKER_FOOTER,
+  ].join('\n\n')
 }
 
 export type MaestroDispatchAgentError = 'unknown-agent' | 'agent-unavailable' | 'mode-unavailable'

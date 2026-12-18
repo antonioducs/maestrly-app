@@ -29,7 +29,10 @@ function formatResourceInstructions(instructions: string | undefined): string {
   return collapsed.length > 300 ? `${collapsed.slice(0, 300)}…` : collapsed
 }
 
-export function renderMaestroPoolCatalog(turn: MaestroTurnSnapshotV1): string {
+export function renderMaestroPoolCatalog(
+  turn: Pick<MaestroTurnSnapshotV1, 'pool'>,
+  heading = '# Maestro Agent Pool\nEach task in `start_conversations` names one of these enabled resource ids in `agent`.'
+): string {
   const enabled = turn.pool.filter((resource) => resource.enabled)
   const blocks = enabled.map((resource) =>
     [
@@ -41,11 +44,20 @@ export function renderMaestroPoolCatalog(turn: MaestroTurnSnapshotV1): string {
       `  instructions: ${formatResourceInstructions(resource.instructions)}`,
     ].join('\n')
   )
-  return [
-    '# Maestro Agent Pool',
-    'Each task in `start_conversations` names one of these enabled resource ids in `agent`.',
-    ...blocks,
-  ].join('\n')
+  return [heading, ...blocks].join('\n')
+}
+
+export function renderPoolRoutingSection(pool?: MaestroResourceV1[]): string {
+  if (!pool?.some((resource) => resource.enabled)) return ''
+  return renderMaestroPoolCatalog(
+    { pool },
+    [
+      '# Agent Pool routing',
+      'For each `start_conversations` task, set `agent` to the best-fit enabled resource id below. Never invent ids.',
+      'If the person named a model, effort or Fast for a task, use `settings` and omit `agent` for it. Never combine `agent` with task `settings` or batch `defaults`.',
+      'Targets, placement and reportBack work as usual. `planFirst` is unavailable.',
+    ].join('\n')
+  )
 }
 
 export const MAESTRO_SWARM_CONTRACT = `# Maestro swarm contract

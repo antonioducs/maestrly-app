@@ -115,6 +115,8 @@ exports[`preload API — exposure > preserves the public preload API inventory 1
   "chatOpenAttachmentMedia",
   "chatOpenAttachmentPdf",
   "chatPermissionRespond",
+  "chatPoolRoutingGet",
+  "chatPoolRoutingSet",
   "chatPromptAdd",
   "chatPromptRemove",
   "chatPromptUpdate",

@@ -1195,6 +1195,13 @@ inherit explicit execution profiles and cannot silently become a separate
 authority. Context budgeting and redaction reduce accidental disclosure but
 cannot determine whether user-authored prompt content is sensitive.
 
+With Agent Pool routing enabled, a Standard chat can choose a resource from the
+person's pool for each requested task, including its model, effort, Fast setting,
+mode and role instructions. The host validates the resource against the enabled
+pool shown at the start of the turn and checks model availability. Dispatch
+authorization, confirmation, workspace restrictions and reporting rules stay
+the same. Routing alone never authorizes starting a conversation.
+
 A Maestro orchestrator starts worker conversations from enabled Agent Pool
 resources without asking for dispatch confirmation, including on host turns
 woken by worker results; the host forces isolated worktrees branched from the

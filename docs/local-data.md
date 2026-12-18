@@ -49,6 +49,15 @@ Each entry records the effective chat `mode` frozen for that work (`agent`,
   as unknown in exports (`mode: null`) and grouped usage aggregation
   (`'unknown'`).
 
+## Agent Pool routing
+
+Conversation preferences in `conversations.ui_prefs` store an explicit routing
+choice as `uiPrefs.chat.poolRouting`. When absent, standalone chats default to
+on and project conversations to off. Maestro uses its own pool rules.
+When a resource starts a Standard conversation or a Maestro worker, the
+destination stores its original ID and label in `uiPrefs.chat.dispatchAgent`.
+Changing the model or renaming the resource leaves that record intact.
+
 ## Maestro swarm state
 
 `maestro_swarm_tasks` in the app database (`maestrly-agents.db`) stores the task
