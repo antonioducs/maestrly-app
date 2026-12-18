@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import {
+  AudioLines,
   ClipboardList,
   Code2,
   Files,
@@ -26,6 +27,7 @@ const TAB_ICON: Record<DrawerTab, ReactNode> = {
   plan: <ClipboardList className="size-4" />,
   review: <GitPullRequest className="size-4" />,
   notes: <StickyNote className="size-4" />,
+  orchestra: <AudioLines className="size-4" />,
 }
 
 export function TabOrderSection({
@@ -50,6 +52,7 @@ export function TabOrderSection({
     plan: t('drawer.tabPlan'),
     review: t('drawer.tabReview'),
     notes: t('drawer.tabNotes'),
+    orchestra: t('orchestra.tab'),
   }
 
   return (
