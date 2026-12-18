@@ -668,6 +668,7 @@ export interface ChatFileHit {
 }
 
 export interface ChatModelMeta extends UsagePricing {
+  catalogName?: string
   contextWindow?: number
   maxOutput?: number
   inputPer1M?: number

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Conversation, ProjectConversation } from '../shared/conversation'
+import type { PoolRoutingResource } from '../shared/pool-routing'
 import {
   conversationDispatchBranchSlug,
   conversationDispatchFingerprintInput,
@@ -29,6 +30,9 @@ import {
 } from './conversation-dispatch-store'
 import { sameDispatchSettings, type ResolvedConversationDispatchSettings } from './conversation-dispatch-settings'
 import type { ConversationDispatchGrant } from './chat/conversation-dispatch-authorization'
+import { getConvUiPrefs, patchConvUiPrefs } from './store/conversations'
+
+type DispatchAgent = Pick<PoolRoutingResource, 'id' | 'label'>
 
 /**
  * Starts persistent Standard conversations from a source conversation — an approved plan handed off from the Plan
@@ -121,6 +125,7 @@ export interface PrepareDispatchInput {
   title: string
   prompt: string
   placement: ConversationDispatchPlacement
+  dispatchAgent?: DispatchAgent
   /** Requested settings (fingerprinted). Plans pass fully explicit settings. */
   settings: ConversationDispatchSettingsRequest
   target?: ConversationDispatchTarget
@@ -158,6 +163,7 @@ function fingerprintOf(input: PrepareDispatchInput): string {
         prompt: input.prompt,
         placement: input.placement,
         settings: input.settings,
+        agent: input.dispatchAgent?.id,
         source: input.sourceRef,
         target: input.target,
         reportBack: input.reportBack,
@@ -246,6 +252,10 @@ export function createConversationDispatchService(deps: ConversationDispatchServ
             })
       if (created.id !== record.conversationId) throw new Error('The destination was created with another id.')
       deps.applySettings(created.id, record.settings)
+      if (input.dispatchAgent) {
+        const chat = getConvUiPrefs(created.id).chat
+        patchConvUiPrefs(created.id, { chat: { ...chat, dispatchAgent: input.dispatchAgent } })
+      }
       if (!sameDispatchSettings(deps.readSettings(created.id), record.settings)) {
         throw new ConversationDispatchError(
           'settings-mismatch',
@@ -655,6 +665,8 @@ export function createConversationDispatchService(deps: ConversationDispatchServ
   async function dispatchBatch(input: {
     grant: ConversationDispatchGrant
     batch: ConversationDispatchBatch
+    /** Main-resolved attribution by request key, never accepted from the tool schema. */
+    dispatchAgents?: ReadonlyMap<string, DispatchAgent>
     signal?: AbortSignal
     assertCurrent: () => void
   }): Promise<ConversationDispatchBatchResult> {
@@ -667,6 +679,7 @@ export function createConversationDispatchService(deps: ConversationDispatchServ
     const tasks = batch.tasks.map((task) => ({
       ...task,
       placement: task.placement ?? defaultPlacement,
+      dispatchAgent: input.dispatchAgents?.get(task.requestKey),
       settings: { ...(batch.defaults ?? {}), ...(task.settings ?? {}) },
       target: { ...batch.target, ...task.target },
       reportBack: task.reportBack ?? batch.reportBack ?? false,
@@ -799,6 +812,7 @@ export function createConversationDispatchService(deps: ConversationDispatchServ
           prompt: task.prompt,
           placement: task.placement,
           settings: task.settings,
+          dispatchAgent: task.dispatchAgent,
           ...(task.source ? { sourceRef: task.source } : {}),
           ...(resolved.has(task.requestKey) ? { resolved: resolved.get(task.requestKey) } : {}),
           target: task.target,

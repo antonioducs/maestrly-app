@@ -20,9 +20,10 @@ import {
   X,
   Plus,
   LayoutGrid,
+  AudioLines,
 } from 'lucide-react'
 import type { Conversation, DrawerPlacement, PlanReceived } from '../../preload'
-import type { DrawerTab } from '../../shared/tool-tabs'
+import { type DrawerTab, isFloatTab } from '../../shared/tool-tabs'
 import { cn } from '@/lib/utils'
 import { useHostApi } from '@/lib/hosts/host-context'
 import { isRemoteKey, rawId } from '@/lib/hosts/shell-keys'
@@ -59,6 +60,9 @@ interface Props {
   onReorderOpenTabs: (from: number, to: number) => void
   /** Catalog order used by the "+" palette (Settings → tab order). */
   catalogOrder: Tab[]
+
+  /** The Orchestra tab's content, rendered in the drawer's DOM (it has no native view). */
+  orchestra?: React.ReactNode
 }
 
 export interface TermTab {
@@ -82,6 +86,7 @@ const mainTabDefs = (t: TFunction): Record<Tab, { label: string; icon: React.Rea
   plan: { label: t('drawer.tabPlan'), icon: <ClipboardList className="size-4" /> },
   review: { label: t('drawer.tabReview'), icon: <GitPullRequest className="size-4" /> },
   notes: { label: t('drawer.tabNotes'), icon: <StickyNote className="size-4" /> },
+  orchestra: { label: t('orchestra.tab'), icon: <AudioLines className="size-4" /> },
 })
 
 export function Drawer({
@@ -97,6 +102,7 @@ export function Drawer({
   onCloseTab,
   onReorderOpenTabs,
   catalogOrder,
+  orchestra,
 }: Props) {
   const { t } = useTranslation('ui')
   const api = useHostApi()
@@ -151,11 +157,12 @@ export function Drawer({
   const [restarting, setRestarting] = useState(false)
   // Closing a floating tab reattaches it first so the native view returns to the drawer slot.
   const closeTab = (t: Tab): void => {
-    if (convId && floating.has(t)) window.api.drawerReattach(convId, t)
+    if (convId && isFloatTab(t) && floating.has(t)) window.api.drawerReattach(convId, t)
     onCloseTab(t)
   }
   const toggleDetach = (t: Tab): void => {
-    if (!convId || !DETACHABLE.has(t)) return
+    // Only native tools float: the Orchestra lives in this window's DOM.
+    if (!convId || !isFloatTab(t) || !DETACHABLE.has(t)) return
     if (floating.has(t)) {
       window.api.drawerReattach(convId, t)
       return
@@ -220,8 +227,8 @@ export function Drawer({
   }, [convId])
 
   useLayoutEffect(() => {
-    const kind =
-      visible && tab && SLOT_TABS.has(tab) && !suspended && !paletteOpen && convId && !floating.has(tab) ? tab : null
+    const slotTab = tab !== null && isFloatTab(tab) && SLOT_TABS.has(tab) ? tab : null
+    const kind = visible && slotTab && !suspended && !paletteOpen && convId && !floating.has(slotTab) ? slotTab : null
     const el = slotRef.current
     if (!kind || !el || !convId) {
       window.api.drawerLayout({ convId, visibleKind: null })
@@ -400,6 +407,8 @@ export function Drawer({
         {tab === 'computer' && remoteConv && hostConvId && remoteComputerDocked && (
           <ConversationComputer key={convId} convId={hostConvId} active={visible} />
         )}
+
+        {tab === 'orchestra' && convId && orchestra}
 
         {tab && SLOT_TABS.has(tab) && convId && !isFloating(tab) && !(tab === 'browser' && remoteConv) && (
           <div ref={slotRef} className="absolute inset-0 bg-[#0A0A0B]">

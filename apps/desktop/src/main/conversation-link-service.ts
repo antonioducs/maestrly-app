@@ -39,7 +39,11 @@ import {
 } from '../shared/conversation-link'
 import type { SequencedChatMessage, StoredChatMessage } from './chat/chat-store'
 import { portableContextOutputReserveTokens } from './chat/portable-context'
-import { latestMeasuredContextSnapshot, isConversationContextMessage } from './chat/chat-store'
+import {
+  latestMeasuredContextSnapshot,
+  isConversationContextMessage,
+  listSequencedChatMessagesBefore,
+} from './chat/chat-store'
 import type { ConversationPeerTurnInput } from './chat/service'
 import { getConversationDispatchByDestination } from './conversation-dispatch-store'
 import {
@@ -185,6 +189,22 @@ export function transcriptFromMessages(
       return { entries, lastReply, hasMore: hasMore || index > 0 || opts.olderExist, complete: true }
   }
   return { entries, lastReply, hasMore, complete: false }
+}
+
+/** Same visibility, text extraction and scan budget as read_conversation, retaining the answer timestamp. */
+export function latestConversationReply(conversationId: string): { text: string; at: number } | null {
+  let before: number | undefined
+  for (let page = 0; page < MAX_SCAN_PAGES; page++) {
+    const { messages, hasMore } = listSequencedChatMessagesBefore(conversationId, before, PAGE)
+    const { lastReply } = transcriptFromMessages(messages, { messages: 0, wantsReply: true, olderExist: hasMore })
+    if (lastReply) {
+      const answer = messages.find((entry) => entry.seq === lastReply.seq)!
+      return { text: lastReply.text, at: answer.message.createdAt }
+    }
+    if (!hasMore || !messages.length) break
+    before = messages[0].seq
+  }
+  return null
 }
 
 export function createConversationLinkService(deps: ConversationLinkServiceDeps) {

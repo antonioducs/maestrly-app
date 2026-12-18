@@ -1,0 +1,115 @@
+{
+  "schema": "maestrly-prototype/v1",
+  "title": "Maestrly · Orquestra",
+  "tokens": [
+    "tokens.css"
+  ],
+  "screens": [
+    {
+      "id": "overview",
+      "name": "Orquestra",
+      "path": "index.html#overview",
+      "viewport": "desktop"
+    },
+    {
+      "id": "new",
+      "name": "Novo chat",
+      "path": "index.html#new",
+      "viewport": "desktop"
+    },
+    {
+      "id": "work",
+      "name": "Chat principal",
+      "path": "index.html#work",
+      "viewport": "desktop"
+    },
+    {
+      "id": "agent-0",
+      "name": "Conversa do agente",
+      "path": "index.html#agent-0",
+      "viewport": "desktop"
+    },
+    {
+      "id": "diff-0",
+      "name": "Revisar código",
+      "path": "index.html#diff-0",
+      "viewport": "desktop"
+    },
+    {
+      "id": "context",
+      "name": "Contexto compartilhado",
+      "path": "index.html#context",
+      "viewport": "desktop"
+    },
+    {
+      "id": "settings",
+      "name": "Configurar Maestro",
+      "path": "index.html#settings",
+      "viewport": "desktop"
+    },
+    {
+      "id": "complete",
+      "name": "Trabalho concluído",
+      "path": "index.html#complete",
+      "viewport": "desktop"
+    },
+    {
+      "id": "close",
+      "name": "Encerrar grupo",
+      "path": "index.html#close",
+      "viewport": "desktop"
+    },
+    {
+      "id": "deleted",
+      "name": "Grupo excluído",
+      "path": "index.html#deleted",
+      "viewport": "desktop"
+    },
+    {
+      "id": "archived",
+      "name": "Grupo arquivado",
+      "path": "index.html#archived",
+      "viewport": "desktop"
+    },
+    {
+      "id": "mobile-chat",
+      "name": "Chat no celular",
+      "path": "index.html#work",
+      "viewport": "mobile"
+    },
+    {
+      "id": "mobile-agents",
+      "name": "Agentes no celular",
+      "path": "index.html#overview",
+      "viewport": "mobile"
+    },
+    {
+      "id": "mobile-diff",
+      "name": "Código no celular",
+      "path": "index.html#diff-0",
+      "viewport": "mobile"
+    }
+  ],
+  "componentTokens": {
+    "OrchestraMap": [
+      "--color-fill-card",
+      "--color-border",
+      "--radius-lg"
+    ],
+    "AgentRow": [
+      "--space-3",
+      "--color-tool-running",
+      "--color-status-ready",
+      "--color-warn"
+    ],
+    "AgentDecision": [
+      "--color-warn",
+      "--space-4"
+    ],
+    "CodeReview": [
+      "--font-mono",
+      "--color-status-ready",
+      "--color-destructive"
+    ]
+  }
+}

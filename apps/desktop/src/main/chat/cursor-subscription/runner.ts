@@ -107,6 +107,7 @@ export interface RunCursorSubscriptionChatArgs {
   permMode?: import('../../../shared/chat').ChatPermMode
   harness?: import('../harness/types').ResolvedHarness
   maestro?: MaestroTurnSnapshotV1
+  poolRouting?: MaestroTurnSnapshotV1['pool']
 
   fastMode?: boolean
 
@@ -467,7 +468,12 @@ async function runCursorSubscriptionChatInScope(
       maestroWorker: Boolean(currentMaestroWorkerTurn(args.conversationId)),
     })
     // Starting other conversations: only in a main turn admitted from text the person typed.
-    const conversationDispatch = enableConversationDispatchTools(enabledBuiltins, args.conversationId, args.mode)
+    const conversationDispatch = enableConversationDispatchTools(
+      enabledBuiltins,
+      args.conversationId,
+      args.mode,
+      args.poolRouting
+    )
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)
     // The assistant conversation's own tools: a turn the person typed there.
@@ -538,6 +544,7 @@ async function runCursorSubscriptionChatInScope(
         conversationId: args.conversationId,
         mode: args.mode,
         maestro: args.maestro,
+        poolRouting: args.poolRouting,
         modelId: resolvedModel.modelId,
         maestrlyUltra: args.maestrlyUltra,
         harness: args.harness,

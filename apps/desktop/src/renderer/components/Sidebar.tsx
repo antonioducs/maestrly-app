@@ -1,5 +1,6 @@
 import { StandaloneChatList } from './sidebar/StandaloneChatList'
 import { filterStandaloneConversations } from '@/lib/standalone-conversations'
+import { mergeSectionOrder, orchestraMembersByRoot, partitionStandaloneChats } from '@/lib/orchestra-roots'
 import type { StandaloneConversation } from '../../shared/conversation'
 /** Local workspaces, virtual groups, and pinned conversations.
  * Apply drag sorting only to the complete list so filtered searches cannot corrupt persisted order. */
@@ -31,6 +32,8 @@ import {
   SquareArrowOutUpRight,
   Clock,
   CheckCheck,
+  AudioLines,
+  History,
 } from 'lucide-react'
 import { DndContext } from '@dnd-kit/core'
 import { SortableContext, type useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
@@ -49,7 +52,7 @@ import { ContextMenu, ContextMenuTrigger, ContextMenuContent } from '@/component
 import type { AgentStatus } from '@/components/sidebar/StatusIcon'
 import { buildConvTopNodes } from '@/components/sidebar/conv-top-nodes'
 import { buildPinnedWorkspaceLabels, collectPinnedConversations } from '@/components/sidebar/pinned-conversations'
-import { WorkspaceConvList } from '@/components/sidebar/WorkspaceConvList'
+import { WorkspaceConvList, type DragHandle } from '@/components/sidebar/WorkspaceConvList'
 import { Sortable } from '@/components/sidebar/Sortable'
 import { Droppable } from '@/components/sidebar/Droppable'
 import { dropdownKit, contextKit } from '@/components/sidebar/menu-kit'
@@ -570,7 +573,19 @@ export function Sidebar({
     }
   }
 
+  // The conversations each root started that are still listed, across every machine's workspaces (shell keys).
+  const orchestraMembers = useMemo(
+    () =>
+      orchestraMembersByRoot(
+        [...workspaces, ...hostSections.flatMap((section) => section.shell?.workspaces ?? [])].flatMap(
+          (ws) => ws.conversations
+        )
+      ),
+    [workspaces, hostSections]
+  )
+
   const menus = useSidebarMenus({
+    orchestraMembers,
     onOpenChatWindow: (conversation) => {
       onSelect(conversation)
       requestChatWindow({ kind: 'conversation', id: conversation.id })
@@ -638,6 +653,7 @@ export function Sidebar({
     hideQuickTooltip,
     menus,
     routineOriginCounts,
+    orchestraMembers,
   })
 
   const renderConvFlat = (convs: Conversation[]) =>
@@ -975,6 +991,80 @@ export function Sidebar({
     </div>
   )
 
+  const chatSectionHeading = (kind: 'in-progress' | 'recent', count: number, id: string) => (
+    <div className="flex items-center gap-1.5 px-2 py-1">
+      {kind === 'in-progress' ? (
+        <AudioLines className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      ) : (
+        <History className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      )}
+      <span id={id} className="truncate text-[11px] font-medium text-muted-foreground">
+        {t(kind === 'in-progress' ? 'sidebar.chatsInProgress' : 'sidebar.chatsRecent')}
+      </span>
+      <span className="shrink-0 rounded bg-white/[0.05] px-1 text-[10px] text-muted-foreground">{count}</span>
+    </div>
+  )
+
+  /**
+   * One machine's unpinned chats. Outside a search, the chats running conversations they started come first under
+   * "In progress", the rest under "Recent", each sorted by dragging inside its section; the whole stored order is sent
+   * so that the other chats keep their places. A search lists every match in one list, without sorting.
+   */
+  const renderChatSections = ({
+    hostId,
+    chats,
+    allChats,
+    pinnedShown,
+    enabled,
+    onReorder,
+  }: {
+    hostId: HostId
+    chats: StandaloneConversation[]
+    allChats: readonly StandaloneConversation[]
+    pinnedShown: boolean
+    enabled: boolean
+    onReorder: (ids: string[]) => void
+  }) => {
+    const renderConv = (conv: StandaloneConversation, dnd: DragHandle | undefined, isOver: boolean) =>
+      convItem(conv, { pl: 'pl-3', dnd, isOver, instanceKey: `chat:${conv.id}` })
+    if (q)
+      return <StandaloneChatList conversations={chats} enabled={false} onReorder={onReorder} renderConv={renderConv} />
+    const { inProgress, recent } = partitionStandaloneChats(chats, orchestraMembers)
+    const reorder = (ids: string[]) => onReorder(mergeSectionOrder(allChats.map((chat) => chat.id), ids))
+    const headingId = (kind: string) => `sidebar-chats-${kind}-${hostId.replace(/[^a-zA-Z0-9-]/g, '-')}`
+    return (
+      <>
+        {inProgress.length > 0 && (
+          <div className={cn(recent.length > 0 && 'mb-1 border-b border-border/40 pb-1')}>
+            {chatSectionHeading('in-progress', inProgress.length, headingId('in-progress'))}
+            <StandaloneChatList
+              section="in-progress"
+              labelledBy={headingId('in-progress')}
+              conversations={inProgress}
+              enabled={enabled}
+              onReorder={reorder}
+              renderConv={renderConv}
+            />
+          </div>
+        )}
+        {recent.length > 0 && (
+          <>
+            {/* A lone list needs no label; under other sections, "Recent" says what the rest is. */}
+            {(pinnedShown || inProgress.length > 0) && chatSectionHeading('recent', recent.length, headingId('recent'))}
+            <StandaloneChatList
+              section="recent"
+              labelledBy={pinnedShown || inProgress.length > 0 ? headingId('recent') : undefined}
+              conversations={recent}
+              enabled={enabled}
+              onReorder={reorder}
+              renderConv={renderConv}
+            />
+          </>
+        )}
+      </>
+    )
+  }
+
   /**
    * The listed machine's workspaces in its groups, outside a search: dragged to sort them, to move them into or out of a
    * group, and to sort the groups themselves.
@@ -1113,14 +1203,14 @@ export function Sidebar({
               </div>
             )}
             {kind === 'chats' ? (
-              <StandaloneChatList
-                conversations={chats.filter((chat) => q || chat.pinnedAt === null)}
-                enabled={!q && renaming === null && online}
-                onReorder={shell.actions.reorderStandaloneConversations}
-                renderConv={(conv, dnd, isOver) =>
-                  convItem(conv, { pl: 'pl-3', dnd, isOver, instanceKey: `chat:${conv.id}` })
-                }
-              />
+              renderChatSections({
+                hostId: host.id,
+                chats: chats.filter((chat) => q || chat.pinnedAt === null),
+                allChats: shell.standaloneConversations,
+                pinnedShown: hostPinnedChats.length > 0,
+                enabled: !q && renaming === null && online,
+                onReorder: shell.actions.reorderStandaloneConversations,
+              })
             ) : q ? (
               trees.map((ws) => renderWorkspace(ws))
             ) : (
@@ -1257,14 +1347,14 @@ export function Sidebar({
                         </ul>
                       </div>
                     )}
-                    <StandaloneChatList
-                      conversations={filteredChats}
-                      enabled={!q && renaming === null}
-                      onReorder={onReorderStandaloneConversations}
-                      renderConv={(conv, dnd, isOver) =>
-                        convItem(conv, { pl: 'pl-3', dnd, isOver, instanceKey: `chat:${conv.id}` })
-                      }
-                    />
+                    {renderChatSections({
+                      hostId: LOCAL_HOST_ID,
+                      chats: filteredChats,
+                      allChats: standaloneConversations,
+                      pinnedShown: !q && pinnedChats.length > 0,
+                      enabled: !q && renaming === null,
+                      onReorder: onReorderStandaloneConversations,
+                    })}
                     {standaloneConversations.length === 0 && !q && (
                       <p className="px-3 pb-1 text-xs text-muted-foreground">{t('sidebar.noChats')}</p>
                     )}

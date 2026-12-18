@@ -6,6 +6,7 @@ import { hostApi } from './hosts/host-context'
 import { i18n } from './i18n'
 import type { Conversation, WorkspaceGroup, WorkspaceWithConversations } from '../../preload'
 import { type HostId, LOCAL_HOST_ID } from '../../shared/host-key'
+import type { OrchestraCloseRequest, OrchestraCloseResult } from '../../shared/orchestra'
 
 type UseWorkspacesParams = {
   active: Conversation | null
@@ -213,6 +214,35 @@ export function useWorkspaces({
     [active, whileDeleting, forgetConvDrawerState, api]
   )
 
+  /**
+   * "Close group…": the host archives or deletes the orchestra (deepest members first, the root last) and says what it
+   * closed. Deleting hides what is expected to go while it works, as the other deletes do; afterwards the lists are
+   * read again and a conversation that closed is left, with its drawer state, like after an ordinary delete.
+   */
+  const handleCloseOrchestra = useCallback(
+    async (request: OrchestraCloseRequest, expectedClosedIds: string[]): Promise<OrchestraCloseResult> => {
+      let result: OrchestraCloseResult | null = null
+      const run = async () => {
+        result = await api.orchestraClose(request)
+      }
+      if (request.action === 'delete') await whileDeleting(expectedClosedIds, run)
+      else {
+        try {
+          await run()
+        } finally {
+          await refreshWorkspaces()
+        }
+      }
+      const done = result as OrchestraCloseResult | null
+      if (!done) throw new Error('The host did not report the result.')
+      const closed = new Set(done.closed)
+      setActive((current) => (current && closed.has(current.id) ? null : current))
+      for (const id of done.closed) forgetConvDrawerState(id)
+      return done
+    },
+    [api, whileDeleting, refreshWorkspaces, setActive, forgetConvDrawerState]
+  )
+
   const handleReorderWorkspaces = useCallback(
     (ids: string[]) => {
       setWorkspaces((wss) => reorderByIds(wss, ids))
@@ -308,6 +338,7 @@ export function useWorkspaces({
     handleDelete,
     handleArchiveSiblings,
     handleDeleteSiblings,
+    handleCloseOrchestra,
     handleReorderWorkspaces,
     handleReorderConversations,
     handleCreateGroup,

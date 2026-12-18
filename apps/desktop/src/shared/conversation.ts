@@ -58,6 +58,17 @@ export interface ConvUiPrefs {
     reasoning?: string
     /** Fast/Priority for embedded Codex; absent means Standard. */
     fastMode?: boolean
+    /**
+     * Agent Pool routing for `start_conversations` in a Standard conversation: the manager names an enabled Agent
+     * Pool resource per task instead of model settings. Absent: on for standalone chats, off for project
+     * conversations. Ignored in Maestro, which always routes through the pool.
+     */
+    poolRouting?: boolean
+    /**
+     * Agent Pool resource that chose this conversation's starting selection when another conversation started it.
+     * Recorded once at dispatch, with the label it had then; later model changes do not clear it.
+     */
+    dispatchAgent?: { id: string; label: string }
     /** Pinned model: failures never move this conversation's turns to the model fallback list. */
     modelFallbackPinned?: boolean
     /**

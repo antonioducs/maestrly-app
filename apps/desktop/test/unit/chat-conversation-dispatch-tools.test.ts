@@ -400,6 +400,7 @@ describe('conversation dispatch tool surface', () => {
         settings: { providerId: 'claude', modelId: 'sonnet', reasoning: 'high', fastMode: false },
       })
       expect('agent' in call.batch.tasks[0]).toBe(false)
+      expect(call.dispatchAgents.get('T-1')).toEqual({ id: 'builder', label: 'Builder' })
       expect(call.batch.tasks[0].prompt).toContain('# Role\nWrite clean TypeScript and unit tests.')
       expect(call.batch.tasks[0].prompt).toContain('# Task\nAdd /health endpoint.')
       expect(call.batch.tasks[0].prompt).toContain('# Delivery contract')
@@ -614,7 +615,130 @@ describe('conversation dispatch tool surface', () => {
       expect(h.ensureSwarmTasks).not.toHaveBeenCalled()
     })
 
-    it('refuses the whole batch when agent is passed outside Maestro', async () => {
+    it('routes Standard tasks through the frozen pool without changing placement, reporting or grants', async () => {
+      setupMaestro()
+      humanTurn('Abra uma conversa para esse card.')
+      const runtime = enableConversationDispatchTools(new Set(), 'source', 'agent', POOL)!
+      h.getConversationMaestroConfig.mockReturnValue({ config: { pool: [] } })
+      const confirm = vi.fn(async () => [['Start']])
+      const result = await runtime.startConversations(
+        {
+          tasks: [{ ...BATCH.tasks[0], agent: 'designer', placement: 'shared', reportBack: false }],
+        },
+        context().signal,
+        confirm
+      )
+      expect(result.ok).toBe(true)
+      const call = h.dispatchBatch.mock.calls[0][0]
+      expect(call.grant.maxConversations).toBe(1)
+      expect(call.batch.tasks[0]).toMatchObject({
+        settings: { providerId: 'claude', modelId: 'opus', reasoning: 'high', fastMode: false, mode: 'design' },
+        placement: 'shared',
+        reportBack: false,
+        prompt: '# Role\nFocus on visual polish.\n\n# Task\nImplement PROJ-1 with tests.',
+      })
+      expect(call.dispatchAgents.get('PROJ-1')).toEqual({ id: 'designer', label: 'Designer' })
+      expect(h.getConversationMaestroConfig).not.toHaveBeenCalled()
+      expect(h.ensureSwarmTasks).not.toHaveBeenCalled()
+      expect(confirm).not.toHaveBeenCalled()
+    })
+
+    it('keeps Standard confirmation and targets, and reports individual routing errors in order', async () => {
+      setupMaestro()
+      humanTurn('Review this.')
+      const runtime = conversationDispatchRuntimeFor('source', 'ask', [POOL[0], { ...POOL[1], enabled: false }])!
+      const task = { ...BATCH.tasks[0], agent: 'builder' }
+      const confirm = vi.fn(async () => [['Start']])
+      const result = await runtime.startConversations(
+        {
+          target: { workspaceId: 'other' },
+          tasks: [
+            { ...task, agent: 'unknown', requestKey: 'bad' },
+            task,
+            { ...task, agent: 'designer', requestKey: 'disabled' },
+            { ...task, settings: {}, requestKey: 'settings' },
+            { ...task, planFirst: false, requestKey: 'plan' },
+            { ...task, prompt: 'x'.repeat(CONVERSATION_DISPATCH_MAX_PROMPT), requestKey: 'long' },
+            { ...BATCH.tasks[0], settings: { reasoning: 'high' }, requestKey: 'manual' },
+          ],
+        },
+        context().signal,
+        confirm
+      )
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(result.items).toMatchObject([
+        { requestKey: 'bad', error: expect.stringContaining('Unknown Agent Pool') },
+        { requestKey: 'PROJ-1', status: 'started' },
+        { requestKey: 'disabled', error: expect.stringContaining('Unknown Agent Pool') },
+        { requestKey: 'settings', error: expect.stringContaining('settings') },
+        { requestKey: 'plan', error: expect.stringContaining('planFirst') },
+        { requestKey: 'long', error: expect.stringContaining('character limit') },
+        { requestKey: 'manual', status: 'started' },
+      ])
+      const call = h.dispatchBatch.mock.calls[0][0]
+      expect(call.batch.target).toEqual({ workspaceId: 'other' })
+      expect(call.batch.tasks[1].settings).toEqual({ reasoning: 'high' })
+      expect(call.dispatchAgents.has('manual')).toBe(false)
+    })
+
+    it.each(['agent', 'design', 'plan', 'ask'] as const)(
+      'uses the first available candidate and %s mode without Maestro contracts',
+      async (mode) => {
+        setupMaestro()
+        humanTurn('Open a conversation.')
+        const candidates = [
+          ...POOL[0].candidates,
+          { providerId: 'codex', modelId: 'example', effort: 'low', fastMode: true },
+        ]
+        const runtime = conversationDispatchRuntimeFor('source', 'agent', [{ ...POOL[0], mode, candidates }])!
+        h.resolveConversationDispatchSettingsFor.mockResolvedValueOnce({ ok: false, message: 'Offline' })
+        const tasks = [{ ...BATCH.tasks[0], agent: 'builder' }]
+        await runtime.startConversations({ tasks }, context().signal, async () => [['Start']])
+        const routed = h.dispatchBatch.mock.calls[0][0].batch.tasks[0]
+        expect(routed.settings).toEqual({
+          providerId: 'codex',
+          modelId: 'example',
+          reasoning: 'low',
+          fastMode: true,
+          mode,
+        })
+        expect(routed.prompt).not.toContain('from Maestro')
+        expect(h.ensureSwarmTasks).not.toHaveBeenCalled()
+      }
+    )
+
+    it('checks an explicit refusal before resolving a resource and honors declined confirmation', async () => {
+      setupMaestro()
+      const tasks = [{ ...BATCH.tasks[0], agent: 'builder' }]
+      const confirm = vi.fn(async () => [])
+      humanTurn('Do not open any new conversations.')
+      const refused = conversationDispatchRuntimeFor('source', 'agent', POOL)!
+      expect((await refused.startConversations({ tasks }, context().signal, confirm)).ok).toBe(false)
+      expect(h.resolveConversationDispatchSettingsFor).not.toHaveBeenCalled()
+      expect(confirm).not.toHaveBeenCalled()
+      humanTurn('Review this.')
+      const prompted = conversationDispatchRuntimeFor('source', 'agent', POOL)!
+      expect((await prompted.startConversations({ tasks }, context().signal, confirm)).ok).toBe(false)
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(h.dispatchBatch).not.toHaveBeenCalled()
+    })
+
+    it('rejects defaults and unavailable candidates before allocating', async () => {
+      setupMaestro()
+      humanTurn('Open a conversation.')
+      const runtime = conversationDispatchRuntimeFor('source', 'agent', POOL)!
+      const tasks = [{ ...BATCH.tasks[0], agent: 'builder' }]
+      const confirm = vi.fn(async () => [['Start']])
+      const conflict = await runtime.startConversations({ tasks, defaults: {} }, context().signal, confirm)
+      expect(conflict.items[0].error).toContain('defaults')
+      h.resolveConversationDispatchSettingsFor.mockResolvedValueOnce({ ok: false, message: 'Offline' })
+      const unavailable = await runtime.startConversations({ tasks }, context().signal, confirm)
+      expect(unavailable.items[0].error).toContain('Offline')
+      expect(confirm).not.toHaveBeenCalled()
+      expect(h.dispatchBatch).not.toHaveBeenCalled()
+    })
+
+    it('refuses an agent when routing is off', async () => {
       setupMaestro()
       humanTurn('Abra uma conversa para esse card.')
       const runtime = conversationDispatchRuntimeFor('source', 'agent')!
@@ -625,8 +749,8 @@ describe('conversation dispatch tool surface', () => {
       )
       expect(res).toEqual({
         ok: false,
-        error: 'agent is only accepted in Maestro conversations',
-        items: [],
+        error: expect.stringContaining('requires Agent Pool routing'),
+        items: [expect.objectContaining({ requestKey: 'T-1', status: 'failed' })],
       })
       expect(confirm).not.toHaveBeenCalled()
       expect(h.dispatchBatch).not.toHaveBeenCalled()
@@ -643,7 +767,7 @@ describe('conversation dispatch tool surface', () => {
       expect(outside).toEqual({
         ok: false,
         error: 'planFirst is only accepted in Maestro conversations',
-        items: [],
+        items: [expect.objectContaining({ requestKey: 'T-1', status: 'failed' })],
       })
 
       h.getConversationMaestroConfig.mockReturnValue({

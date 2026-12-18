@@ -3,6 +3,7 @@ import type { Conversation, PlanReceived, WorkspaceGroup, WorkspaceWithConversat
 import type { StandaloneConversation } from '../../../shared/conversation'
 import { type HostId, hostKey } from '../../../shared/host-key'
 import type { RemoteConversationLabel } from '../../../shared/hosts'
+import type { OrchestraCloseRequest, OrchestraCloseResult } from '../../../shared/orchestra'
 import type { Tab as DrawerTab } from '@/components/Drawer'
 import type { AgentStatus } from '@/components/sidebar/StatusIcon'
 import { useAgentStatuses } from '@/lib/use-agent-statuses'
@@ -37,6 +38,8 @@ export interface HostShellActions {
   deleteConversation: (conversation: Conversation) => void
   archiveSiblings: (members: Conversation[], archived: boolean) => void
   deleteSiblings: (members: Conversation[]) => void
+  /** "Close group…" on the host. The request and result are the host's own, as its close preview gave them. */
+  closeOrchestra: (request: OrchestraCloseRequest, expectedClosedIds: string[]) => Promise<OrchestraCloseResult>
   reorderStandaloneConversations: (keys: string[]) => void
   reorderConversations: (workspaceKey: string, keys: string[]) => void
   reorderWorkspaces: (keys: string[]) => void
@@ -229,6 +232,7 @@ export function RemoteHostRuntime({
       archiveSiblings: (members, archived) =>
         void latest.current.handleArchiveSiblings(members.map(hostConversation), archived),
       deleteSiblings: (members) => void latest.current.handleDeleteSiblings(members.map(hostConversation)),
+      closeOrchestra: (request, expectedClosedIds) => latest.current.handleCloseOrchestra(request, expectedClosedIds),
       reorderStandaloneConversations: (keys) => void latest.current.handleReorderStandaloneConversations(rawIds(keys)),
       reorderConversations: (workspaceKey, keys) =>
         latest.current.handleReorderConversations(rawId(workspaceKey), rawIds(keys)),

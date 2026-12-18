@@ -14,6 +14,22 @@ const CATALOG_TIMEOUT_MS = 10_000
 
 let cache: { at: number; map: Map<string, ChatModelMeta> } | null = null
 let inflight: Promise<Map<string, ChatModelMeta>> | null = null
+
+/**
+ * Display name from the catalog already in memory, falling back to the model id. Never waits for the network: a
+ * missing or stale catalog is refreshed in the background, so lists that label many models stay instant offline.
+ */
+export function __resetModelCatalogForTests(): void {
+  cache = null
+  inflight = null
+}
+
+export function catalogModelLabel(modelId: string, providerId?: string): string {
+  if (!cache || Date.now() - cache.at >= TTL) void loadCatalog()
+  const map = cache?.map
+  const meta = map ? (catalogModelMeta(map, modelId, providerId) ?? catalogModelMeta(map, modelId)) : null
+  return meta?.catalogName ?? modelId
+}
 let catalogStatus: 'available' | 'unavailable' = 'unavailable'
 
 const providerModelKey = (providerId: string, modelId: string): string => `\0${providerId}\0${modelId}`
@@ -84,6 +100,7 @@ export function parseCatalog(json: unknown): Map<string, ChatModelMeta> {
     for (const [key, raw] of Object.entries(models as Record<string, unknown>)) {
       const m = raw as {
         id?: unknown
+        name?: unknown
         reasoning?: unknown
         reasoning_options?: unknown
         interleaved?: unknown
@@ -126,6 +143,7 @@ export function parseCatalog(json: unknown): Map<string, ChatModelMeta> {
         interleavedReasoning = { field: 'reasoning_content', format: 'text' }
       }
       const meta: ChatModelMeta = {
+        ...(typeof m?.name === 'string' && m.name.trim() ? { catalogName: m.name.trim() } : {}),
         contextWindow: num(m?.limit?.context),
         maxOutput: num(m?.limit?.output),
         inputPer1M: num(m?.cost?.input),

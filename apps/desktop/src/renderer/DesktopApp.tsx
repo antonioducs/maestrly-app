@@ -80,6 +80,11 @@ import { CHAT_VIEW_COLD_TTL_MS, pruneMountedChatViews } from '@/lib/conversation
 import { useMemoryAutoReclaim } from '@/lib/use-memory-auto-reclaim'
 import { hostApi, HostProvider } from '@/lib/hosts/host-context'
 import { ReviewHeaderButton } from '@/components/chat/review/ReviewHeaderButton'
+import { openConversationById } from '@/components/chat/ConversationDispatchCard'
+import { OrchestraPanel } from '@/components/orchestra/OrchestraPanel'
+import { OrchestraHeaderButton, showOrchestraHeaderButton } from '@/components/orchestra/OrchestraHeaderButton'
+import { type CloseOrchestraGroup, OrchestraCloseDialog } from '@/components/orchestra/OrchestraCloseDialog'
+import { countLiveOrchestraMembers, useOrchestraCloseTarget, useOrchestraOpenRequests } from '@/lib/use-orchestra'
 import { useHosts } from '@/lib/hosts/use-hosts'
 import { type RemoteHostShell, RemoteHostRuntime, remoteConversationLabels } from '@/lib/hosts/remote-host-runtime'
 import {
@@ -1101,9 +1106,47 @@ function DesktopShell({
     }
   }, [active])
 
+  // Orchestra: what the conversation on screen started, shown in the drawer, and closed as a group from anywhere.
+  const orchestraClose = useOrchestraCloseTarget()
+  const { handleCloseOrchestra } = ws
+  const closeOrchestraGroup = useCallback<CloseOrchestraGroup>(
+    (hostId, request, expectedClosedIds) => {
+      if (hostId === LOCAL_HOST_ID) return handleCloseOrchestra(request, expectedClosedIds)
+      const shell = remoteRef.current[hostId]
+      return shell
+        ? shell.actions.closeOrchestra(request, expectedClosedIds)
+        : Promise.reject(new Error(t('orchestra.close.hostAway')))
+    },
+    [handleCloseOrchestra, t]
+  )
+  useOrchestraOpenRequests(({ hostId, rootConversationId }) => {
+    const key = hostKey(hostId, rootConversationId)
+    openConversationById(hostId, rootConversationId)
+    setDrawerOpenByConv((previous) => (previous[key] ? previous : { ...previous, [key]: true }))
+    openDrawerTab(key, 'orchestra')
+  })
+  const orchestraCount = useMemo(
+    () => (active ? countLiveOrchestraMembers(allConversations, active.id) : 0),
+    [allConversations, active?.id]
+  )
+  const orchestraTabOpen = drawerOpen && drawerTab === 'orchestra'
+  const orchestraButton =
+    active && showOrchestraHeaderButton(orchestraCount, orchestraTabOpen) ? (
+      <OrchestraHeaderButton
+        count={orchestraCount}
+        open={orchestraTabOpen}
+        onToggle={() => {
+          if (orchestraTabOpen) return setDrawerOpen(false)
+          openDrawerTab(active.id, 'orchestra')
+          setDrawerOpen(true)
+        }}
+      />
+    ) : null
+
   const [aboutOpen, setAboutOpen] = useState(false)
 
   const overlaysSuspendNativeViews =
+    orchestraClose.target !== null ||
     dialogWs !== null ||
     projectSetup.state.open ||
     aboutOpen ||
@@ -1722,6 +1765,7 @@ function DesktopShell({
                       }}
                       rightExtra={
                         <>
+                          {orchestraButton}
                           {!activeRemote && <ChatWindowButton target={{ kind: 'conversation', id: active.id }} />}
                           <Button
                             variant={drawerOpen ? 'secondary' : 'ghost'}
@@ -1775,6 +1819,7 @@ function DesktopShell({
                     })()}
                   </div>
                   <div className="no-drag flex min-w-0 items-center gap-2">
+                    {orchestraButton}
                     {active && !activeRemote && <ChatWindowButton target={{ kind: 'conversation', id: active.id }} />}
                     {active?.botOrigin && (
                       <HostProvider hostId={activeHostId}>
@@ -2051,6 +2096,15 @@ function DesktopShell({
                       onCloseTab={closeDrawerTab}
                       onReorderOpenTabs={reorderOpenTabs}
                       catalogOrder={mainTabOrder}
+                      orchestra={
+                        <OrchestraPanel
+                          key={active.id}
+                          hostId={activeHostId}
+                          rootConversationId={rawId(active.id)}
+                          statuses={statuses}
+                          pendingPlanIds={pendingPlanIds}
+                        />
+                      }
                     />
                   </HostProvider>
                 </div>
@@ -2066,6 +2120,12 @@ function DesktopShell({
               onIgnoredChange={migration.toggleIgnored}
               onSensitiveConfirmationChange={migration.confirmSensitive}
               onExecute={() => void migration.execute()}
+            />
+
+            <OrchestraCloseDialog
+              target={orchestraClose.target}
+              onDismiss={orchestraClose.dismiss}
+              onClose={closeOrchestraGroup}
             />
 
             <ConversationMoveDialog

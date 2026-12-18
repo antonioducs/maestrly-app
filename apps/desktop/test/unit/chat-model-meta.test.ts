@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { net } from 'electron'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
+  __resetModelCatalogForTests,
+  catalogModelLabel,
   catalogModelMeta,
   catalogModelMetaWithStatus,
   catalogProviderForBaseURL,
@@ -7,6 +10,7 @@ import {
   composeEffectiveMeta,
   filterChatModels,
   filterChatModelsSnapshot,
+  getModelMeta,
   parseCatalog,
   selectProviderModelMeta,
 } from '../../src/main/chat/model-meta'
@@ -99,6 +103,7 @@ describe('parseCatalog (models.dev)', () => {
   it('indexes by model key AND provider/model id', () => {
     const m = parseCatalog(sample)
     expect(m.get('gpt-4o-mini')).toEqual({
+      catalogName: 'GPT-4o Mini',
       contextWindow: 128000,
       maxOutput: 16384,
       inputPer1M: 0.15,
@@ -526,5 +531,30 @@ describe('chat model name heuristics for uncataloged IDs', () => {
       'claude-opus-4',
     ])
     expect(out).toEqual(['gpt-4o', 'mimo-v2.5', 'claude-opus-4'])
+  })
+})
+
+describe('catalogModelLabel', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    __resetModelCatalogForTests()
+  })
+
+  it('never waits for the network and labels from the catalog once it is loaded', async () => {
+    __resetModelCatalogForTests()
+    let release!: (response: Response) => void
+    const fetch = vi.spyOn(net, 'fetch').mockReturnValue(
+      new Promise<Response>((resolve) => {
+        release = resolve
+      })
+    )
+    expect(catalogModelLabel('gpt-4o-mini')).toBe('gpt-4o-mini')
+    expect(catalogModelLabel('gpt-4o-mini')).toBe('gpt-4o-mini')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    release(Response.json(sample))
+    await getModelMeta('gpt-4o-mini')
+    expect(catalogModelLabel('gpt-4o-mini')).toBe('GPT-4o Mini')
+    expect(catalogModelLabel('unknown-model')).toBe('unknown-model')
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })
