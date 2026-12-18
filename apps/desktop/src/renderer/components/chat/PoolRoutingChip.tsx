@@ -10,6 +10,15 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AudioLines, Check, ChevronDown, SlidersHorizontal } from 'lucide-react'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { useChatDocument, useChatOwnerWindow } from '@/lib/chat-window-context'
 import { useHostApi, useHostId } from '@/lib/hosts/host-context'
@@ -167,6 +176,7 @@ export interface PoolRoutingChipViewProps {
   compact?: boolean
   panelStyle?: CSSProperties
   triggerRef?: Ref<HTMLButtonElement>
+  profileMenuRef?: Ref<HTMLDivElement>
   onToggle: () => void
   onChoose: (enabled: boolean) => void
   onChooseProfile?: (profileId: string) => void
@@ -192,6 +202,7 @@ export function PoolRoutingChipView({
   compact = false,
   panelStyle,
   triggerRef,
+  profileMenuRef,
   onToggle,
   onChoose,
   onChooseProfile,
@@ -225,9 +236,9 @@ export function PoolRoutingChipView({
     { enabled: false, label: t('poolRouting.chatModel'), desc: t('poolRouting.chatModelDesc') },
   ]
   const profileOption = (profile: PoolRoutingProfile) => (
-    <option key={profile.id} value={profile.id} className="bg-[#1e1e21] text-foreground">
+    <SelectItem key={profile.id} value={profile.id} className="text-xs [overflow-wrap:anywhere]">
       {poolRoutingProfileLabel(profile, t)}
-    </option>
+    </SelectItem>
   )
   const defaultProfiles = profiles.filter((profile) => profile.source === 'conversation' || profile.source === 'global')
   const builtinProfiles = profiles.filter((profile) => profile.source === 'builtin')
@@ -280,7 +291,7 @@ export function PoolRoutingChipView({
           data-testid="pool-routing-panel"
           style={panelStyle}
           onKeyDown={(event) => {
-            if (event.key !== 'Escape') return
+            if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node)) return
             event.preventDefault()
             event.stopPropagation()
             onClose()
@@ -343,38 +354,31 @@ export function PoolRoutingChipView({
                     </span>
                   )}
                 </div>
-                <div className="relative">
-                  <select
+                <Select value={activeProfile?.id} onValueChange={onChooseProfile}>
+                  <SelectTrigger
                     id={profileSelectId}
                     data-testid="pool-routing-profile"
                     aria-describedby={profileDescId}
-                    value={activeProfile?.id ?? ''}
-                    onChange={(event) => onChooseProfile?.(event.target.value)}
-                    className="w-full min-w-0 appearance-none truncate rounded-md border border-white/[0.1] bg-[#1e1e21] py-1.5 pl-2.5 pr-7 text-[12px] text-foreground transition-colors hover:border-white/[0.18] focus-visible:border-white/[0.24] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [color-scheme:dark]"
+                    className="h-8 text-xs"
                   >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent ref={profileMenuRef} className="z-[90] w-[var(--radix-select-trigger-width)]">
                     {defaultProfiles.map(profileOption)}
                     {builtinProfiles.length > 0 && (
-                      <optgroup
-                        label={t('poolRouting.profileGroupBuiltin')}
-                        className="bg-[#1e1e21] text-muted-foreground"
-                      >
+                      <SelectGroup>
+                        <SelectLabel>{t('poolRouting.profileGroupBuiltin')}</SelectLabel>
                         {builtinProfiles.map(profileOption)}
-                      </optgroup>
+                      </SelectGroup>
                     )}
                     {customProfiles.length > 0 && (
-                      <optgroup
-                        label={t('poolRouting.profileGroupCustom')}
-                        className="bg-[#1e1e21] text-muted-foreground"
-                      >
+                      <SelectGroup>
+                        <SelectLabel>{t('poolRouting.profileGroupCustom')}</SelectLabel>
                         {customProfiles.map(profileOption)}
-                      </optgroup>
+                      </SelectGroup>
                     )}
-                  </select>
-                  <ChevronDown
-                    aria-hidden="true"
-                    className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-                  />
-                </div>
+                  </SelectContent>
+                </Select>
                 <div id={profileDescId}>
                   {activeProfile && (
                     <p
@@ -447,6 +451,9 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
   const [compact, setCompact] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  // The profile menu lives in a portal outside the delegation panel.
+  const profileMenuRef = useRef<HTMLDivElement>(null)
+  const insidePicker = (node: Node) => rootRef.current?.contains(node) || profileMenuRef.current?.contains(node)
   // Every read and write takes a number; an answer that is no longer the latest is dropped.
   const requestRef = useRef(0)
   // Last host-confirmed state so overlapping failed writes never revert to an unconfirmed optimistic state.
@@ -510,7 +517,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
   useEffect(() => {
     if (!open) return
     const onDoc = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false)
+      if (!insidePicker(event.target as Node)) setOpen(false)
     }
     const reposition = () => place()
     ownerDocument.addEventListener('mousedown', onDoc)
@@ -597,7 +604,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
       onBlur={(event) => {
         // Tabbing out closes it; a click elsewhere is handled on mousedown, and one on its own text keeps it open.
         const next = event.relatedTarget as Node | null
-        if (open && next && !event.currentTarget.contains(next)) setOpen(false)
+        if (open && next && !insidePicker(next)) setOpen(false)
       }}
     >
       <PoolRoutingChipView
@@ -607,6 +614,7 @@ export function PoolRoutingChip({ conversationId }: { conversationId: string }) 
         compact={compact}
         panelStyle={panelStyle}
         triggerRef={triggerRef}
+        profileMenuRef={profileMenuRef}
         onToggle={() => {
           if (open) return setOpen(false)
           setError(null)

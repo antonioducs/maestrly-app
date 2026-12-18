@@ -15,6 +15,7 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }))
 
+import { Select, SelectItem, SelectLabel, SelectTrigger } from '../../src/renderer/components/ui/select'
 import { useConvRows } from '../../src/renderer/components/sidebar/conv-rows'
 import { useSidebarMenus } from '../../src/renderer/components/sidebar/use-sidebar-menus'
 import type { MenuKit } from '../../src/renderer/components/sidebar/menu-kit'
@@ -563,15 +564,8 @@ describe('Agent Pool routing chip', () => {
     })
     expect(html).toContain('data-testid="pool-routing-profile-section"')
     expect(html).toContain('data-testid="pool-routing-profile"')
-    expect(html).toContain('<select')
+    expect(html).toContain('role="combobox"')
     expect(html).toContain('poolRouting.profileLabel')
-    expect(html).toContain('poolRouting.profileGroupBuiltin')
-    expect(html).toContain('poolRouting.profileGroupCustom')
-    expect(html).toContain('value="global"')
-    expect(html).toContain('maestro.strategyProfiles.global')
-    expect(html).toContain('value="builtin:fast"')
-    expect(html).toContain('maestro.strategies.fast')
-    expect(html).toContain('value="custom-ui"')
     expect(html).toContain('Avatar specialists')
     expect(html).toContain('data-testid="pool-routing-strategy"')
     expect(html).toContain('poolRouting.strategyBadge {&quot;strategy&quot;:&quot;maestro.strategies.economy&quot;}')
@@ -597,7 +591,6 @@ describe('Agent Pool routing chip', () => {
         ],
       }),
     })
-    expect(noCustom).toContain('value="local:conversation"')
     expect(noCustom).toContain('poolRouting.profileConversation')
     expect(noCustom).not.toContain('poolRouting.profileGroupCustom')
   })
@@ -637,20 +630,32 @@ describe('Agent Pool routing chip', () => {
       })
     )
     const nodes = elements(tree)
-    const select = nodes.find((el) => el.type === 'select')
+    expect(nodes.some((el) => el.type === 'select')).toBe(false)
+    const select = nodes.find((el) => el.type === Select)
+    const trigger = nodes.find((el) => el.type === SelectTrigger)
+    expect(nodes.filter((el) => el.type === SelectLabel).map(textOf)).toEqual([
+      'poolRouting.profileGroupBuiltin',
+      'poolRouting.profileGroupCustom',
+    ])
+    const items = nodes.filter((el) => el.type === SelectItem)
+    expect(items.map((item) => (item.props as { value: string }).value)).toEqual(profiles.map((p) => p.id))
+    expect(items.map(textOf)).toEqual([
+      'maestro.strategyProfiles.global',
+      'maestro.strategies.balanced',
+      'maestro.strategies.best-quality',
+      'maestro.strategies.fast',
+      'maestro.strategies.economy',
+      'Avatar specialists',
+    ])
     const label = nodes.find((el) => el.type === 'label')
     expect(select).toBeDefined()
     expect(label).toBeDefined()
-    const selectProps = select!.props as {
-      id: string
-      value: string
-      'aria-describedby': string
-      onChange: (event: { target: { value: string } }) => void
-    }
-    expect((label!.props as { htmlFor: string }).htmlFor).toBe(selectProps.id)
+    const triggerProps = trigger!.props as { id: string; 'aria-describedby': string }
+    const selectProps = select!.props as { value: string; onValueChange: (id: string) => void }
+    expect((label!.props as { htmlFor: string }).htmlFor).toBe(triggerProps.id)
     expect(selectProps.value).toBe('global')
-    expect(nodes.some((el) => (el.props as { id?: string }).id === selectProps['aria-describedby'])).toBe(true)
-    selectProps.onChange({ target: { value: 'custom-ui' } })
+    expect(nodes.some((el) => (el.props as { id?: string }).id === triggerProps['aria-describedby'])).toBe(true)
+    selectProps.onValueChange('custom-ui')
     expect(onChooseProfile).toHaveBeenCalledWith('custom-ui')
   })
 
