@@ -5,6 +5,25 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+### Added
+
+- **Orchestra for chats that delegate work**: a chat that starts conversations
+  in other workspaces now shows them as one group. An `Orchestra` drawer tab
+  and header button list every conversation it started, directly or through
+  another one, across workspaces, by state (waiting for you, in progress, done)
+  with workspace, model and Agent Pool resource; each one opens in place with
+  its task, latest answer and code changes. `Close group…` archives or deletes
+  the whole group with a choice per conversation, refuses to delete worktrees
+  with uncommitted changes unless you explicitly discard them, and keeps
+  branches with unpublished commits. The Chats sidebar lists chats with live
+  agents under `In progress` with an agent count and a combined status, and a
+  new chat opens on starter prompts.
+- **Agent Pool routing in Standard chats**: a chat can pick an Agent Pool
+  resource (model, effort, mode and role instructions) for each conversation it
+  starts in any workspace, without Maestro's branches and merges. On by default
+  in standalone chats and off in project conversations; a `Delegation` chip in
+  the composer switches it.
+
 ## [0.49.0] - 2026-12-17
 
 ### Added
