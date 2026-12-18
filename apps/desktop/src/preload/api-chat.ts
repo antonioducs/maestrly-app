@@ -7,6 +7,7 @@ import type { AsrLanguage, AsrSupport, TranscribeError } from '../shared/asr'
 import type { DictationApiProvider, DictationConfig, DictationEngine } from '../shared/dictation'
 import { ARTIFACT_OPEN_REQUEST_CHANNEL, type ArtifactOpenRequest, parseArtifactOpenRequest } from '../shared/artifacts'
 import type { IpcTransport } from './ipc-transport'
+import type { PoolRoutingState } from '../shared/pool-routing'
 import type { PluginScope } from '../shared/plugins'
 import type {
   McpOAuthConnectOptions,
@@ -360,6 +361,11 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
       config: MaestroConfigV1 | null
     ): Promise<{ ok: boolean; value?: MaestroConfigPayload; errors?: MaestroConfigPayload['diagnostics'] }> =>
       ipcRenderer.invoke('chat:maestro:set-conversation', conversationId, config),
+    /** Agent Pool routing of a Standard conversation (handlers in main: `chat:pool-routing:*`). */
+    chatPoolRoutingGet: (conversationId: string): Promise<PoolRoutingState> =>
+      ipcRenderer.invoke('chat:pool-routing:get', conversationId),
+    chatPoolRoutingSet: (conversationId: string, enabled: boolean): Promise<PoolRoutingState> =>
+      ipcRenderer.invoke('chat:pool-routing:set', conversationId, enabled),
     /** Ends Maestro orchestration for this idle conversation; history/configuration stay preserved. */
     chatMaestroConvertToStandard: (conversationId: string): Promise<MaestroToStandardResult> =>
       ipcRenderer.invoke('chat:maestro:convert-to-standard', conversationId),
