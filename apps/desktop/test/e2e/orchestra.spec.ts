@@ -74,6 +74,8 @@ test('follows the conversations a chat started from its Orchestra tab and archiv
   let app: ElectronApplication | undefined
   let page!: Page
   let dispatched = ''
+  let coordinatorModel = ''
+  let coordinatorPrompt = ''
   const model = createServer(async (req, res) => {
     if (req.url === '/v1/models') {
       res.setHeader('content-type', 'application/json')
@@ -95,6 +97,8 @@ test('follows the conversations a chat started from its Orchestra tab and archiv
     )
     res.setHeader('content-type', 'text/event-stream')
     if (lastUser.includes(REQUEST)) {
+      coordinatorModel = input.model
+      coordinatorPrompt = input.messages.map((message: any) => text(message.content)).join('\n')
       if (!results.dispatch)
         return call(res, 'dispatch', 'start_conversations', {
           tasks: [
@@ -103,7 +107,7 @@ test('follows the conversations a chat started from its Orchestra tab and archiv
               title: 'Update avatar on the web',
               prompt: WEB_TASK,
               target: { workspaceId: webId, baseBranch: 'main' },
-              settings: { providerId, modelId: 'orchestra-secondary' },
+              agent: 'avatar-web',
             },
             {
               requestKey: 'api',
@@ -166,11 +170,40 @@ test('follows the conversations a chat started from its Orchestra tab and archiv
     await api('chatSetDefault', { providerId, modelId: 'orchestra-primary' })
     webId = (await api('addWorkspace', webRepository)).id
     apiId = (await api('addWorkspace', apiRepository)).id
+    const { config } = await api('chatMaestroGetGlobal')
+    const profile = await api('chatMaestroStrategyProfilesCreate', {
+      name: 'Avatar specialists',
+      orchestrator: { providerId, modelId: 'orchestra-secondary', reasoning: 'off', fastMode: false },
+      config: {
+        ...config,
+        strategy: 'economy',
+        pool: [
+          {
+            ...config.pool.find((resource: { id: string }) => resource.id === 'frontend'),
+            id: 'avatar-web',
+            label: 'Avatar specialist',
+            candidates: [{ providerId, modelId: 'orchestra-secondary', effort: 'off' }],
+          },
+        ],
+      },
+    })
+    expect(profile.ok).toBe(true)
     const source = await api('createStandaloneConversation', { name: 'Avatar sync' })
     await page.reload()
     await page.waitForFunction(() => Boolean((window as any).api))
     await page.getByRole('tab', { name: 'Chats', exact: true }).click()
     await page.locator('li.conv-item', { hasText: 'Avatar sync' }).first().click()
+
+    await page.getByTestId('pool-routing-chip').click()
+    const delegation = page.getByTestId('pool-routing-panel')
+    const picker = delegation.getByRole('combobox', { name: 'Maestro profile' })
+    await expect(picker).toHaveValue('global')
+    await picker.selectOption(profile.profile.id)
+    await expect.poll(async () => (await api('chatPoolRoutingGet', source.id)).profileId).toBe(profile.profile.id)
+    await expect(delegation.getByTestId('pool-routing-strategy')).toContainText('Economy')
+    await capture('00-delegation')
+    await page.keyboard.press('Escape')
+    await expect(delegation).toBeHidden()
 
     // A chat that started nothing shows no Orchestra button.
     await expect(page.getByTestId('orchestra-header-button')).toHaveCount(0)
@@ -178,6 +211,9 @@ test('follows the conversations a chat started from its Orchestra tab and archiv
     await page.locator('button[title="Send"]:visible').click()
     await expect(page.getByText('Started two conversations.')).toBeVisible({ timeout: 60_000 })
     await idle(source.id)
+    expect(coordinatorModel).toBe('orchestra-primary')
+    expect(coordinatorPrompt).toContain('Strategy: economy')
+    expect(coordinatorPrompt).toContain('avatar-web')
     expect(JSON.parse(dispatched), dispatched).toMatchObject({ ok: true })
     const [web] = await api('listConversations', webId)
     const [apiMember] = await api('listConversations', apiId)
@@ -208,6 +244,7 @@ test('follows the conversations a chat started from its Orchestra tab and archiv
     await expect(panel).toContainText('Version the photo URL')
     await expect(panel).toContainText('atlas-api')
     await expect(panel).toContainText('orchestra-secondary')
+    await expect(panel).toContainText('Avatar specialist')
     await expect(panel).toContainText('2 agents in 2 workspaces')
     await expect(panel.getByRole('region', { name: 'Done' })).toBeVisible()
     await capture('02-panel-list')

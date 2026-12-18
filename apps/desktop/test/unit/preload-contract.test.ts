@@ -1750,6 +1750,8 @@ describe('preload API — chat pagination (#559)', () => {
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:get', 'c1')
     api.chatPoolRoutingSet('c1', false)
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:set', 'c1', false)
+    api.chatPoolRoutingSet('c1', true, 'builtin:fast')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:set', 'c1', true, 'builtin:fast')
   })
 
   it('Maestro configuration preserves global and conversation scope and argument order', () => {

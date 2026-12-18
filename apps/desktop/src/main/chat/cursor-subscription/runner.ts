@@ -14,7 +14,7 @@ import type {
   ToolState,
 } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
-import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
+import type { MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../../shared/maestro'
 import { applyChatEvent } from '../../../shared/chat'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { getConvUiPrefs } from '../../store'
@@ -107,7 +107,7 @@ export interface RunCursorSubscriptionChatArgs {
   permMode?: import('../../../shared/chat').ChatPermMode
   harness?: import('../harness/types').ResolvedHarness
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
 
   fastMode?: boolean
 
@@ -472,7 +472,7 @@ async function runCursorSubscriptionChatInScope(
       enabledBuiltins,
       args.conversationId,
       args.mode,
-      args.poolRouting
+      args.poolRouting?.pool
     )
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(enabledBuiltins, args.conversationId, args.mode)

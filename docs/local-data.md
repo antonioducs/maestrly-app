@@ -53,7 +53,12 @@ Each entry records the effective chat `mode` frozen for that work (`agent`,
 
 Conversation preferences in `conversations.ui_prefs` store an explicit routing
 choice as `uiPrefs.chat.poolRouting`. When absent, standalone chats default to
-on and project conversations to off. Maestro uses its own pool rules.
+on and project conversations to off. The optional `uiPrefs.chat.poolRoutingProfileId`
+references a Maestro profile. Edits apply on the next turn. If the profile is
+deleted, the chat falls back to the global default. With no explicit selection,
+a chat converted from Maestro retains its conversation-specific configuration
+when present. Choosing a delegation profile leaves that configuration and
+Maestro's last-used profile untouched.
 When a resource starts a Standard conversation or a Maestro worker, the
 destination stores its original ID and label in `uiPrefs.chat.dispatchAgent`.
 Changing the model or renaming the resource leaves that record intact.

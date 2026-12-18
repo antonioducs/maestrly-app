@@ -21,8 +21,9 @@ User-visible changes by version. Downloads are on
 - **Agent Pool routing in Standard chats**: a chat can pick an Agent Pool
   resource (model, effort, mode and role instructions) for each conversation it
   starts in any workspace, without Maestro's branches and merges. On by default
-  in standalone chats and off in project conversations; a `Delegation` chip in
-  the composer switches it.
+  in standalone chats and off in project conversations. The `Delegation` chip
+  lets you choose a built-in or saved Maestro profile for each chat. Its pool
+  and strategy guide delegation while the chat keeps its own model.
 
 ## [0.49.0] - 2026-12-17
 

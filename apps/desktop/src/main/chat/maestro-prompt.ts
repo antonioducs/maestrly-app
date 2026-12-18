@@ -1,4 +1,4 @@
-import type { MaestroResourceV1, MaestroStrategy, MaestroTurnSnapshotV1 } from '../../shared/maestro'
+import type { MaestroResourceV1, MaestroStrategy, MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../shared/maestro'
 
 export function maestroStrategyGuidance(strategy: MaestroStrategy): string {
   switch (strategy) {
@@ -47,12 +47,22 @@ export function renderMaestroPoolCatalog(
   return [heading, ...blocks].join('\n')
 }
 
-export function renderPoolRoutingSection(pool?: MaestroResourceV1[]): string {
-  if (!pool?.some((resource) => resource.enabled)) return ''
+// Standard chats use the profile's selection policy without Maestro's branch and merge workflow.
+const routingGuidance: Record<MaestroStrategy, string> = {
+  balanced:
+    'Balance quality, speed and cost. Prefer lighter resources for routine tasks and stronger ones for complex or uncertain work.',
+  'best-quality': 'Prefer the strongest suitable resources and review non-trivial results in depth.',
+  fast: 'Favor fast suitable resources and dispatch independent tasks together.',
+  economy: 'Prefer economical resources. Escalate only after a failure, a hard uncertainty or an important finding.',
+}
+
+export function renderPoolRoutingSection(turn?: PoolRoutingTurn): string {
+  if (!turn?.pool.some((resource) => resource.enabled)) return ''
   return renderMaestroPoolCatalog(
-    { pool },
+    turn,
     [
       '# Agent Pool routing',
+      `Strategy: ${turn.strategy}. ${routingGuidance[turn.strategy]}`,
       'For each `start_conversations` task, set `agent` to the best-fit enabled resource id below. Never invent ids.',
       'If the person named a model, effort or Fast for a task, use `settings` and omit `agent` for it. Never combine `agent` with task `settings` or batch `defaults`.',
       'Targets, placement and reportBack work as usual. `planFirst` is unavailable.',

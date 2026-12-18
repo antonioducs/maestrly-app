@@ -16,7 +16,7 @@ import { streamText, stepCountIs, tool, jsonSchema, type ToolSet, type ModelMess
 import type { SharedV3ProviderOptions } from '@ai-sdk/provider'
 import type { ChatBehavior } from '../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../shared/chat-mode'
-import type { MaestroTurnSnapshotV1 } from '../../shared/maestro'
+import type { MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../shared/maestro'
 import {
   applyChatEvent,
   buildProviderOptions,
@@ -464,7 +464,7 @@ export interface RunChatArgs {
   behaviorOverride?: ChatBehavior
   /** Frozen at turn admission; renders the Maestro swarm contract, pool catalog, and strategy. */
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
   /** Frozen Fast Mode (isolated execution); when defined, runner does NOT reread ui_prefs. */
   fastModeOverride?: boolean
   /** Isolated internal turn: transcript = execution; metadata centralized on bubble. */
@@ -686,7 +686,12 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   })
 
   // Starting other conversations: only in a main turn admitted from text the person typed.
-  const conversationDispatch = enableConversationDispatchTools(enabledNames, conversationId, mode, args.poolRouting)
+  const conversationDispatch = enableConversationDispatchTools(
+    enabledNames,
+    conversationId,
+    mode,
+    args.poolRouting?.pool
+  )
   // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
   const conversationLink = enableConversationLinkTools(enabledNames, conversationId, mode)
   // The assistant conversation's own tools: a turn the person typed there.

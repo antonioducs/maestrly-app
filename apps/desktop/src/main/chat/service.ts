@@ -515,7 +515,7 @@ import type {
 } from '../../shared/chat'
 import type { ConvUiPrefs } from '../../shared/conversation'
 import { isChatMode, normalizeChatMode } from '../../shared/chat-mode'
-import type { MaestroOrchestratorProfileV1, MaestroTurnSnapshotV1 } from '../../shared/maestro'
+import type { MaestroOrchestratorProfileV1, MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../shared/maestro'
 import { tFor, tMain } from '../i18n'
 import { getMainWebContents, sendToConversation } from '../window-ipc'
 import { isRemoteUiTarget, sendToRemoteMains } from '../remote-ui-targets'
@@ -3267,7 +3267,7 @@ interface ContextPreflightResult {
 interface PreflightClaudeTurn {
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
 }
 
 /** Axes frozen at admission; the session check compares the binding against these, as the runner will. */

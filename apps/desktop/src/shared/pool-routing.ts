@@ -1,4 +1,4 @@
-import type { MaestroResourceMode } from './maestro'
+import type { MaestroResourceMode, MaestroStrategy, MaestroStrategyProfileCatalogItem } from './maestro'
 
 /** An enabled Agent Pool resource a routed conversation can name with `agent` in `start_conversations`. */
 export interface PoolRoutingResource {
@@ -20,6 +20,14 @@ export interface PoolRoutingState {
   explicit: boolean
   /** Enabled resources of the pool this conversation uses. Routing has no effect while this is empty. */
   resources: PoolRoutingResource[]
+  /** Older hosts only support toggling delegation. */
+  profileId?: string
+  profiles?: Array<{
+    id: string
+    name: string
+    source: MaestroStrategyProfileCatalogItem['source'] | 'conversation'
+    strategy: MaestroStrategy
+  }>
 }
 
 /** Default when `uiPrefs.chat.poolRouting` is absent: on for standalone chats, off for project conversations. */

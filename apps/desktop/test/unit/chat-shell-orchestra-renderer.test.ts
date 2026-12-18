@@ -22,9 +22,11 @@ import { StandaloneChatList } from '../../src/renderer/components/sidebar/Standa
 import { orchestraMembersByRoot } from '../../src/renderer/lib/orchestra-roots'
 import { StandaloneEmptyState } from '../../src/renderer/components/chat/StandaloneEmptyState'
 import {
+  activePoolRoutingProfile,
   choosePoolRouting,
   PoolRoutingChipView,
   type PoolRoutingChipViewProps,
+  type PoolRoutingProfile,
   readPoolRouting,
   shownPoolRouting,
 } from '../../src/renderer/components/chat/PoolRoutingChip'
@@ -544,12 +546,239 @@ describe('Agent Pool routing chip', () => {
     expect(chip).toContain("openSettings('chat', { chatTab: 'maestro', hostId })")
   })
 
+  const sampleProfiles = (): PoolRoutingProfile[] => [
+    { id: 'global', name: 'Global default', source: 'global', strategy: 'balanced' },
+    { id: 'builtin:balanced', name: 'Balanced', source: 'builtin', strategy: 'balanced' },
+    { id: 'builtin:best-quality', name: 'Best quality', source: 'builtin', strategy: 'best-quality' },
+    { id: 'builtin:fast', name: 'Fast', source: 'builtin', strategy: 'fast' },
+    { id: 'builtin:economy', name: 'Economy', source: 'builtin', strategy: 'economy' },
+    { id: 'custom-ui', name: 'Avatar specialists', source: 'custom', strategy: 'economy' },
+  ]
+
+  it('offers global, built-in and saved custom Maestro profiles when routing is on', () => {
+    const profiles = sampleProfiles()
+    const html = chipHtml({
+      open: true,
+      state: routing({ enabled: true, profileId: 'custom-ui', profiles }),
+    })
+    expect(html).toContain('data-testid="pool-routing-profile-section"')
+    expect(html).toContain('data-testid="pool-routing-profile"')
+    expect(html).toContain('<select')
+    expect(html).toContain('poolRouting.profileLabel')
+    expect(html).toContain('poolRouting.profileGroupBuiltin')
+    expect(html).toContain('poolRouting.profileGroupCustom')
+    expect(html).toContain('value="global"')
+    expect(html).toContain('maestro.strategyProfiles.global')
+    expect(html).toContain('value="builtin:fast"')
+    expect(html).toContain('maestro.strategies.fast')
+    expect(html).toContain('value="custom-ui"')
+    expect(html).toContain('Avatar specialists')
+    expect(html).toContain('data-testid="pool-routing-strategy"')
+    expect(html).toContain('poolRouting.strategyBadge {&quot;strategy&quot;:&quot;maestro.strategies.economy&quot;}')
+    expect(html).toContain('maestro.strategyHints.economy')
+    expect(html).toContain('data-testid="pool-routing-coordinator-note"')
+    expect(html).toContain('poolRouting.coordinatorNote')
+    expect(html).toContain('poolRouting.editPool')
+    // Non-global active profile shows its name on the chip and strategy in its title.
+    expect(html).toContain('aria-label="poolRouting.title: Avatar specialists"')
+    expect(html).toContain(
+      'title="poolRouting.buttonTitleProfile {&quot;profile&quot;:&quot;Avatar specialists&quot;,&quot;strategy&quot;:&quot;maestro.strategies.economy&quot;}"'
+    )
+
+    // Without saved custom profiles, the custom optgroup is omitted; conversation override uses its localized label.
+    const noCustom = chipHtml({
+      open: true,
+      state: routing({
+        enabled: true,
+        profileId: 'local:conversation',
+        profiles: [
+          { id: 'local:conversation', name: '', source: 'conversation', strategy: 'best-quality' },
+          ...profiles.filter((profile) => profile.source !== 'custom'),
+        ],
+      }),
+    })
+    expect(noCustom).toContain('value="local:conversation"')
+    expect(noCustom).toContain('poolRouting.profileConversation')
+    expect(noCustom).not.toContain('poolRouting.profileGroupCustom')
+  })
+
+  it('hides the profile picker when routing is off or on legacy hosts without profiles', () => {
+    const offHtml = chipHtml({
+      open: true,
+      state: routing({ enabled: false, profileId: 'custom-ui', profiles: sampleProfiles() }),
+    })
+    expect(offHtml).not.toContain('pool-routing-profile')
+    expect(offHtml).not.toContain('<select')
+    expect(offHtml).toContain('poolRouting.chipOff')
+
+    const legacyHtml = chipHtml({ open: true, state: routing({ enabled: true }) })
+    expect(legacyHtml).not.toContain('pool-routing-profile')
+    expect(legacyHtml).not.toContain('<select')
+    expect(legacyHtml).toContain('poolRouting.chipOn')
+  })
+
+  it('notifies onChooseProfile when a profile is selected from the picker and wires accessible labels', () => {
+    const onChooseProfile = vi.fn()
+    const profiles = sampleProfiles()
+    let tree: ReactNode = null
+    renderToStaticMarkup(
+      createElement(() => {
+        tree = PoolRoutingChipView({
+          state: routing({ enabled: true, profileId: 'global', profiles }),
+          open: true,
+          error: null,
+          onToggle: noop,
+          onChoose: noop,
+          onChooseProfile,
+          onEditPool: noop,
+          onClose: noop,
+        })
+        return null
+      })
+    )
+    const nodes = elements(tree)
+    const select = nodes.find((el) => el.type === 'select')
+    const label = nodes.find((el) => el.type === 'label')
+    expect(select).toBeDefined()
+    expect(label).toBeDefined()
+    const selectProps = select!.props as {
+      id: string
+      value: string
+      'aria-describedby': string
+      onChange: (event: { target: { value: string } }) => void
+    }
+    expect((label!.props as { htmlFor: string }).htmlFor).toBe(selectProps.id)
+    expect(selectProps.value).toBe('global')
+    expect(nodes.some((el) => (el.props as { id?: string }).id === selectProps['aria-describedby'])).toBe(true)
+    selectProps.onChange({ target: { value: 'custom-ui' } })
+    expect(onChooseProfile).toHaveBeenCalledWith('custom-ui')
+  })
+
+  it('sanitizes profile fields in shownPoolRouting and falls back to global when profileId is missing', () => {
+    const profiles = sampleProfiles()
+    expect(activePoolRoutingProfile(routing({ profileId: 'removed-id', profiles }))).toEqual(profiles[0])
+    expect(activePoolRoutingProfile(routing())).toBeNull()
+
+    const sanitized = shownPoolRouting({
+      ...routing(),
+      profileId: '   ',
+      profiles: [
+        profiles[0],
+        { id: '', name: 'Bad', source: 'custom', strategy: 'fast' },
+        { id: 'bad-strategy', name: 'Bad', source: 'custom', strategy: 'unknown' },
+        profiles[5],
+      ],
+    })
+    expect(sanitized?.profileId).toBeUndefined()
+    expect(sanitized?.profiles).toEqual([profiles[0], profiles[5]])
+
+    const badProfiles = shownPoolRouting({ ...routing(), profiles: 'not-an-array' })
+    expect(badProfiles?.profiles).toBeUndefined()
+  })
+
+  it('preserves selection on enable toggle, sends true and id on profile select, and handles failures and stale writes', async () => {
+    const profiles = sampleProfiles()
+    const base = routing({ enabled: false, profileId: 'custom-ui', profiles })
+
+    // Re-enabling omits the third argument so the host keeps the saved profile selection.
+    const enableSet = vi.fn(async () => ({ ...base, enabled: true, explicit: true }))
+    const shown: (PoolRoutingState | null)[] = []
+    expect(
+      await choosePoolRouting({
+        api: { chatPoolRoutingSet: enableSet },
+        conversationId: 'chat-1',
+        current: base,
+        enabled: true,
+        show: (state) => shown.push(state),
+      })
+    ).toBe('saved')
+    expect(enableSet).toHaveBeenCalledTimes(1)
+    expect(enableSet.mock.calls[0]).toEqual(['chat-1', true])
+    expect(shown[0]?.profileId).toBe('custom-ui')
+
+    // Selecting a profile sends (conversationId, true, profileId) and applies optimistic + host state.
+    const active = routing({ enabled: true, profileId: 'global', profiles })
+    const savedCustom = routing({
+      enabled: true,
+      explicit: true,
+      profileId: 'custom-ui',
+      profiles,
+      resources: [{ id: 'avatar-web', label: 'Avatar', description: '', mode: 'agent', modelLabel: null }],
+    })
+    const profileSet = vi.fn(async () => savedCustom)
+    shown.length = 0
+    expect(
+      await choosePoolRouting({
+        api: { chatPoolRoutingSet: profileSet },
+        conversationId: 'chat-1',
+        current: active,
+        enabled: true,
+        profileId: 'custom-ui',
+        show: (state) => shown.push(state),
+      })
+    ).toBe('saved')
+    expect(profileSet).toHaveBeenCalledWith('chat-1', true, 'custom-ui')
+    expect(shown).toEqual([{ ...active, enabled: true, explicit: true, profileId: 'custom-ui' }, savedCustom])
+
+    // Selecting the already-active profile is a no-op.
+    profileSet.mockClear()
+    shown.length = 0
+    expect(
+      await choosePoolRouting({
+        api: { chatPoolRoutingSet: profileSet },
+        conversationId: 'chat-1',
+        current: savedCustom,
+        enabled: true,
+        profileId: 'custom-ui',
+        show: (state) => shown.push(state),
+      })
+    ).toBe('unchanged')
+    expect(profileSet).not.toHaveBeenCalled()
+    expect(shown).toHaveLength(0)
+
+    // Failed profile save reverts to the previous state.
+    shown.length = 0
+    expect(
+      await choosePoolRouting({
+        api: { chatPoolRoutingSet: () => Promise.reject(new Error('Unknown delegation profile.')) },
+        conversationId: 'chat-1',
+        current: active,
+        enabled: true,
+        profileId: 'custom-ui',
+        show: (state) => shown.push(state),
+      })
+    ).toBe('failed')
+    expect(shown.at(-1)).toEqual(active)
+
+    // Stale profile response does not overwrite a newer selection.
+    shown.length = 0
+    expect(
+      await choosePoolRouting({
+        api: { chatPoolRoutingSet: async () => savedCustom },
+        conversationId: 'chat-1',
+        current: active,
+        enabled: true,
+        profileId: 'custom-ui',
+        show: (state) => shown.push(state),
+        isLatest: () => false,
+      })
+    ).toBe('stale')
+    expect(shown).toHaveLength(1)
+  })
+
   it('has its copy in both languages', () => {
     expect(resources.en.chat.poolRouting.title).toBe('Delegation')
     expect(resources.en.chat.poolRouting.perTask).toBe('Choose a model per task')
     expect(resources.en.chat.poolRouting.chatModel).toBe("Use this chat's model")
     expect(resources.en.chat.poolRouting.editPool).toBe('Edit Agent Pool…')
+    expect(resources.en.chat.poolRouting.profileLabel).toBe('Maestro profile')
+    expect(resources.en.chat.poolRouting.coordinatorNote).toContain('coordinator')
     expect(resources['pt-BR'].chat.poolRouting.title).toBe('Delegação')
     expect(resources['pt-BR'].chat.poolRouting.editPool).toBe('Editar Pool de agentes…')
+    expect(resources['pt-BR'].chat.poolRouting.profileLabel).toBe('Perfil Maestro')
+    expect(resources['pt-BR'].chat.poolRouting.coordinatorNote).toContain('coordenador')
+    for (const language of ['en', 'pt-BR'] as const) {
+      expect(JSON.stringify(resources[language].chat.poolRouting)).not.toContain('!')
+    }
   })
 })

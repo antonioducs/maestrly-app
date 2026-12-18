@@ -37,7 +37,7 @@ import type {
 } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import { capabilityBehaviorFor } from '../../../shared/chat-mode'
-import type { MaestroTurnSnapshotV1 } from '../../../shared/maestro'
+import type { MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../../shared/maestro'
 import { applyChatEvent, MAESTRLY_ULTRA_EFFORT, toolOutputMedia } from '../../../shared/chat'
 import { responseDurationMs } from '../../../shared/response-duration'
 import { getConvUiPrefs } from '../../store'
@@ -345,7 +345,7 @@ export interface RunCodexSubscriptionChatArgs {
   logicalSelection?: ChatModelRef
   mode: ChatBehavior
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
   permMode: ChatPermMode
   reasoningEffort?: string
   /** Effective Fast Mode of this parent turn, resolved by the service before entering the runner. */
@@ -745,14 +745,14 @@ function subagentCatalog(agents: readonly ChatAgent[], conversationId: string, f
 interface CodexPromptOptions {
   conversationId?: string
   maestro?: MaestroTurnSnapshotV1
-  poolRouting?: MaestroTurnSnapshotV1['pool']
+  poolRouting?: PoolRoutingTurn
   generatedInterfaces?: boolean
   memoryToolsEnabled?: boolean
   appToolsEnabled?: boolean
   disabledAppToolGroups?: MaestrlyBasePromptInput['disabledAppToolGroups']
 }
 
-type HostInput = HostTurnGuidanceInput & { conversationId: string; poolRouting?: MaestroTurnSnapshotV1['pool'] }
+type HostInput = HostTurnGuidanceInput & { conversationId: string; poolRouting?: PoolRoutingTurn }
 
 function turnSections(
   input: HostInput,
@@ -799,7 +799,7 @@ function combinedInstructions(
 }
 
 export function codexStandaloneInstructions(
-  input: MaestrlyBasePromptInput & { conversationId: string; poolRouting?: MaestroTurnSnapshotV1['pool'] },
+  input: MaestrlyBasePromptInput & { conversationId: string; poolRouting?: PoolRoutingTurn },
   skills: readonly ChatSkill[],
   agents: readonly ChatAgent[]
 ): string {
@@ -2004,7 +2004,7 @@ async function buildDynamicTools(
       bridgeNames,
       args.conversationId,
       args.mode,
-      args.poolRouting
+      args.poolRouting?.pool
     )
     // Reading and messaging other conversations: a turn typed by the person or started by another conversation.
     const conversationLink = enableConversationLinkTools(bridgeNames, args.conversationId, args.mode)
