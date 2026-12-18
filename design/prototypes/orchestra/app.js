@@ -26,6 +26,21 @@ const active = () => !['new','deleted','archived','talk'].includes(route) && !ro
 const state = i => finished || (!i && choice) ? 'done' : jobs[i].state
 const selected = i => overrides[i] ?? (automatic ? pool[i] : manager)
 const badge = value => `<span class="state ${value}" data-ds="StatusIcon" data-ds-props="state=${value}" title="${status[value][1]}" aria-label="${status[value][1]}">${icon(status[value][0],value==='live'?'spin':'')}</span>`
+const routes = [
+  'new','talk','work','overview','context','settings','close','deleted','archived','complete',
+  'agent-0','agent-1','agent-2','agent-3','diff-0','diff-1','diff-2','diff-3',
+  'chat-0','chat-1','chat-2','chat-3','chat-4','chat-5'
+]
+const repos = ['all', ...new Set(jobs.map(j => j.repo))]
+let textSlots = []
+const textSlot = value => `data-text-slot="${textSlots.push(String(value)) - 1}"`
+function applyTextSlots(root) {
+  for (const el of root.querySelectorAll('[data-text-slot]')) {
+    el.textContent = textSlots[Number(el.dataset.textSlot)] ?? ''
+    el.removeAttribute('data-text-slot')
+  }
+  textSlots = []
+}
 const scene = () => location.hash.slice(1)
 function go(id) {
   if(id==='overview' && route==='work' && !scene())filter='all'
@@ -34,9 +49,10 @@ function go(id) {
 }
 function load(){
   if (modal.open) modal.close()
-  let id = scene() || (matchMedia('(max-width: 860px)').matches?'work':'overview')
-  if(!/^(new|talk|work|overview|context|settings|close|deleted|archived|complete|agent-[0-3]|diff-[0-3]|chat-[0-5])$/.test(id)) id='overview'
-  route=id
+  const requested = scene() || (matchMedia('(max-width: 860px)').matches?'work':'overview')
+  const routeIndex = routes.indexOf(requested)
+  const id = routeIndex >= 0 ? routes[routeIndex] : 'overview'
+  route = id
   if (id==='complete'){finished=true; choice ||= 'Manter a anterior'}
   if (id==='deleted'||id==='archived') removed=id
   if (active()) removed=''
@@ -59,7 +75,7 @@ function sidebar(){
     <div class="rail-tabs" role="tablist" aria-label="Navegação">${railItems.map(([g,l,a],n)=>`<button data-ds="RailButton" role="tab" aria-selected="${n===1}" class="rail-btn ${n===1?'is-active':''}" aria-label="${l}" title="${l}" data-action="${a}">${icon(g)}</button>`).join('')}</div>
     <div class="rail-foot">${tool('reset','Reiniciar demonstração','activity','rail-btn is-small')}${tool('settings','Configurar Maestro','settings','rail-btn is-small')}${tool('info','Sobre o protótipo','circle-question-mark','rail-btn is-small')}</div></div></div>
     <div class="sb"><div class="sb-head" data-ds="SidebarHeader"><h2 class="sb-title">Chats</h2><div class="sb-actions">${tool('new','Novo chat','plus')}</div></div>
-    <label class="find" data-ds="SearchField">${icon('search','i-sm')}<input aria-label="Filtrar chats" placeholder="Filtrar chats…" value="${escapeText(query)}"></label>
+    <label class="find" data-ds="SearchField">${icon('search','i-sm')}<input aria-label="Filtrar chats" placeholder="Filtrar chats…"></label>
     <div class="sb-list">
     <section><h3>Fixados</h3>${row(other[0],'chat-0','pin','2d')}</section>
     ${removed?'':`<section><h3>${finished?'Concluídos':'Em andamento'}</h3>${row(title,'overview','wave',`<span class="counter">4</span>`)}</section>`}
@@ -79,7 +95,7 @@ function diagram(){
     <div class="nodes">${[0,1,3].map(i=>`<button data-action="repo-${i}" data-ds="WorkspaceNode" class="node row">${icon(jobs[i].glyph,'i-sm')}<code>${jobs[i].repo}</code><span class="grow"></span>${badge(state(i))}${i===0?badge(state(2)):''}</button>`).join('')}</div>
    </div></div>`
 }
-const user = value => `<div class="umsg" data-ds="UserMessage"><div class="bubble">${escapeText(value)}</div></div>`
+const user = value => `<div class="umsg" data-ds="UserMessage"><div class="bubble" ${textSlot(value)}></div></div>`
 const assistant = value => `<div class="amsg" data-ds="AssistantMessage"><div class="prose">${value}</div></div>`
 function decision(){
   return choice?`<div class="row ok">${icon('circle-check')}${choice}</div>`:
@@ -97,7 +113,7 @@ function messages(){
     ${finished?assistant('<strong>Correção verificada.</strong> Os testes passaram na web e no celular. Você já pode encerrar este grupo.'):choice?`${decision()}${assistant('Avisei o agente da web. Vamos conferir o resultado nos dois dispositivos.') }${button('complete','Simular conclusão dos testes','flask-conical','btn btn-outline btn-sm fit')}`:decision()}`
 }
 function composer(key){
-  return `<div class="composer-wrap" data-ds="Composer"><form class="composer" data-key="${key}"><textarea rows="2" class="composer-input" aria-label="Mensagem" placeholder="${key.startsWith('job')?'Orientar este agente…':key==='root'?'Envie uma orientação ao Maestro…':'Converse ou peça uma tarefa…'}">${escapeText(drafts[key]||'')}</textarea>
+  return `<div class="composer-wrap" data-ds="Composer"><form class="composer" data-key="${key}"><textarea rows="2" class="composer-input" aria-label="Mensagem" placeholder="${key.startsWith('job')?'Orientar este agente…':key==='root'?'Envie uma orientação ao Maestro…':'Converse ou peça uma tarefa…'}"></textarea>
    <div class="composer-bar"><div class="composer-left">
    ${key.startsWith('job')?button('model-'+key.at(-1),models[selected(+key.at(-1))]+icon('chevron-down','i-xs'),'bot','cchip','ComposerChip'):
     button('settings',`Maestro ${icon('chevron-down','i-xs')}`,'wave','cchip maestro','ComposerChip')+button('settings',models[manager]+icon('chevron-down','i-xs'),'','cchip','ComposerChip')}
@@ -131,7 +147,7 @@ function list(){
 function context(){
  return `<strong>Contexto compartilhado</strong><h3>Objetivo</h3><p>Mostrar a foto de perfil mais recente em todos os dispositivos sem precisar recarregar a página.</p>
  <h3>Decisões</h3><p>Manter o caminho atual da imagem e adicionar a versão à URL.</p><p>${choice||'Pendente · Imagem durante o carregamento'}</p>
- <h3>Instruções para os agentes</h3><textarea id="instructions" aria-label="Instruções" rows="4" data-ds="Input">${escapeText(instructions)}</textarea>
+ <h3>Instruções para os agentes</h3><textarea id="instructions" aria-label="Instruções" rows="4" data-ds="Input"></textarea>
  ${button('save-notes','Salvar instruções','','btn btn-outline btn-sm')}
  <h3>Workspaces vinculados</h3>${[0,1,3].map(i=>button('repo-'+i,jobs[i].repo,'folder','btn btn-ghost wide')).join('')}`
 }
@@ -162,7 +178,14 @@ function drawer(){
 }
 function render(){
  const scroll=$('.chat-scroll')?.scrollTop||0
+ textSlots=[]
  app.innerHTML=sidebar()+conversation()+(active()&&route!=='work'?drawer():'')
+ applyTextSlots(app)
+ const searchInput=$('.find input')
+ if(searchInput)searchInput.value=query
+ for(const area of app.querySelectorAll('form.composer textarea'))area.value=drafts[area.form.dataset.key]||''
+ const notes=$('#instructions')
+ if(notes)notes.value=instructions
  filterChats()
  if(active()) $('.chat-scroll').scrollTop=scroll
 
@@ -181,6 +204,7 @@ function filterChats(){
 function dialog(title,body,footer=''){
  previousFocus=document.activeElement
  modal.innerHTML=`<div class="row between"><h2 id="dialog-title">${title}</h2>${tool('cancel','Fechar','x')}</div>${body}${footer?`<div class="row actions">${button('cancel','Cancelar')}${footer}</div>`:''}`
+ applyTextSlots(modal)
  if(!modal.open)modal.showModal()
  const first=modal.querySelector('select, .actions button, .wide')
  if(first)first.focus()
@@ -218,7 +242,7 @@ document.addEventListener('input',e=>{
  }
 })
 document.addEventListener('change',e=>{
- if(e.target.id==='filter'){filter=e.target.value;render();$('#filter').focus()}
+ if(e.target.id==='filter'){const idx=repos.indexOf(e.target.value);filter=idx>=0?repos[idx]:'all';render();$('#filter').focus()}
 })
 function restart(){
  choice='';finished=false;filter='all';removed='';kept=[];prompt=issue;query='';replies={};drafts={};overrides={}
@@ -257,7 +281,7 @@ document.addEventListener('click',e=>{
  }
  if(a==='finish'){
   kept=[...modal.querySelectorAll('[type=checkbox]:not(:checked)')].map(b=>+b.value)
-  const end=$('[name=end]:checked').value; modal.close(); query=''; return go(end)
+  const end=$('[name=end]:checked').value==='deleted'?'deleted':'archived'; modal.close(); query=''; return go(end)
  }
  if(a==='save-notes'){instructions=$('#instructions').value;return notify('Instruções compartilhadas na simulação.')}
  if(a==='reset'){restart();manager=0;pool=[...defaults];automatic=true;instructions=initialNotes;return go(matchMedia('(max-width: 860px)').matches?'work':'overview')}
