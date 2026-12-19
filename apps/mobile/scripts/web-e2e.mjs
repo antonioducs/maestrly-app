@@ -173,6 +173,20 @@ try {
     await button(/^Staging health check, Nothing new/).first().waitFor()
     await button(/^Release readiness check, Done/).click()
     await page.getByText('Run report').waitFor()
+    // Long drafts in a short viewport (as when the phone's keyboard is up) must keep the send button reachable.
+    await page.setViewportSize({ width: 390, height: 460 })
+    try {
+      const runField = page.getByRole('textbox', { name: 'Ask for a change to this run' })
+      await runField.fill(Array.from({ length: 24 }, (_, index) => `Line ${index + 1}: keep the send button in view.`).join('\n'))
+      await page.waitForTimeout(100)
+      const sendBox = await button('Send message').boundingBox()
+      if (!sendBox || sendBox.y + sendBox.height > 460) {
+        throw new Error(`Send button fell below the viewport: ${JSON.stringify(sendBox)}`)
+      }
+      await runField.fill('')
+    } finally {
+      await page.setViewportSize({ width: 390, height: 844 })
+    }
     await button('More actions').click()
     await button(/^Cite in your conversation/).click()
     // Back in Atlas's conversation, the next message cites the run.

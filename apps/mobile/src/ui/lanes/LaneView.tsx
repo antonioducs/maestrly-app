@@ -647,7 +647,7 @@ function LaneComposer({
   const controller = useFleetController()
   const features = useFleet(selectFeatures)
   return (
-    <View>
+    <View style={{ flexShrink: 1 }}>
       {above}
       <AppText variant="small" tone="faint" style={{ marginHorizontal: 22, marginBottom: 2 }}>
         {hint}
