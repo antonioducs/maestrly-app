@@ -1,6 +1,6 @@
 import type { MobileChatItem } from '@maestrly/bot-fleet-protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, FlatList, Pressable, View } from 'react-native'
+import { ActivityIndicator, FlatList, Keyboard, Pressable, View } from 'react-native'
 import { rowFileIds, transcriptRows, withExtras, type TranscriptRow } from '../../fleet/transcript-rows'
 import { searchRows } from '../../fleet/transcript-search'
 import { useI18n } from '../../i18n'
@@ -241,7 +241,11 @@ export function ConversationList({
     )
   if (data.length === 0 && !top && !thinking)
     return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 }}>
+      <View
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={() => Keyboard.dismiss()}
+        style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 }}
+      >
         {searchBar ? <View style={{ position: 'absolute', top: 0, left: 0, right: 0 }}>{searchBar}</View> : null}
         <AppText tone="muted" style={{ textAlign: 'center' }}>
           {emptyText}

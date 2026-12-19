@@ -28,6 +28,8 @@ export const ICON_PATHS = {
   qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h3v3h-3zM20.5 14v.01M14 20.5h.01M17 20.5h3.5V17"/>',
   keyboard:
     '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/>',
+  'keyboard-hide':
+    '<rect x="2.5" y="3.5" width="19" height="11" rx="2"/><path d="M6.5 7.5h.01M10 7.5h.01M14 7.5h.01M17.5 7.5h.01M8 11h8"/><path d="m9 17.5 3 3 3-3"/>',
   image:
     '<rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><circle cx="9" cy="9" r="1.8"/><path d="m20.5 15-5-5L5 20.5"/>',
   camera:

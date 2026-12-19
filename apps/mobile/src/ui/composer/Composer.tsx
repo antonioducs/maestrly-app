@@ -35,16 +35,14 @@ import { IconButton } from '../primitives/IconButton'
 import { AppText } from '../primitives/Text'
 import { AttachmentChips } from './AttachmentChips'
 import { AttachSheet } from './AttachSheet'
+import { COMPOSER_MIN_HEIGHT, composerInputMaxHeight } from './composer-layout'
 import { Listening } from './Listening'
 import { SetupPill } from './SetupPill'
 import { useClipboardImage } from './useClipboardImage'
+import { useKeyboardHeight } from '../useKeyboardHeight'
 
 /** Unsent text per conversation, kept while the app runs so leaving one and coming back keeps what was being written. */
 const drafts = new Map<string, string>()
-const MIN_HEIGHT = 44
-/** The field grows with the text up to this share of the screen, then scrolls. */
-const MAX_SHARE = 0.4
-const MAX_HEIGHT_CAP = 360
 const selectFiles = (state: FleetState) => state.features.includes(FLEET_FILES_FEATURE)
 const selectOnline = (state: FleetState) => state.connection === 'open'
 
@@ -100,9 +98,16 @@ export function ComposerShell({
   const [attachments, setAttachments] = useState<OutboxAttachment[]>([])
   const [issue, setIssue] = useState<AttachmentIssue | null>(null)
   const window = useWindowDimensions()
-  const maxHeight = Math.max(MIN_HEIGHT * 3, Math.min(MAX_HEIGHT_CAP, Math.round(window.height * MAX_SHARE)))
+  const keyboardHeight = useKeyboardHeight()
+  const keyboardOpen = keyboardHeight > 0
+  const maxHeight = composerInputMaxHeight({
+    windowHeight: window.height,
+    keyboardHeight,
+    topInset: insets.top,
+    bottomInset: insets.bottom,
+  })
   // Only the web measures the text itself: a native multiline field already grows with it up to `maxHeight`.
-  const [height, setHeight] = useState(MIN_HEIGHT)
+  const [height, setHeight] = useState(COMPOSER_MIN_HEIGHT)
   const [picking, setPicking] = useState(false)
   const [focused, setFocused] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -117,7 +122,7 @@ export function ComposerShell({
   editingRef.current = editingId
   const showText = useCallback((value: string) => {
     // A web textarea never measures shorter than its height: shrink it, and the next measure grows it back.
-    if (Platform.OS === 'web' && value.length < latestText.current.length) setHeight(MIN_HEIGHT)
+    if (Platform.OS === 'web' && value.length < latestText.current.length) setHeight(COMPOSER_MIN_HEIGHT)
     latestText.current = value
     setTextState(value)
   }, [])
@@ -215,7 +220,15 @@ export function ComposerShell({
   }
 
   return (
-    <View style={{ paddingHorizontal: 12, paddingTop: 4, paddingBottom: insets.bottom + 6 }}>
+    <View
+      style={{
+        flexShrink: 1,
+        paddingHorizontal: 12,
+        paddingTop: 4,
+        // KeyboardAvoidingView already pads to the top of the keyboard, which sits above the home indicator.
+        paddingBottom: keyboardOpen ? 6 : insets.bottom + 6,
+      }}
+    >
       {issue || error ? (
         <AppText
           accessibilityRole="alert"
@@ -281,6 +294,7 @@ export function ComposerShell({
       ) : null}
       <View
         style={{
+          flexShrink: 1,
           paddingVertical: 8,
           paddingRight: 8,
           paddingLeft: 8,
@@ -352,10 +366,11 @@ export function ComposerShell({
           scrollEnabled
           style={{
             display: listening ? 'none' : 'flex',
-            minHeight: MIN_HEIGHT,
+            flexShrink: 1,
+            minHeight: COMPOSER_MIN_HEIGHT,
             maxHeight,
             // The reported content height already includes the padding; adding to it would grow the field forever.
-            ...(Platform.OS === 'web' ? { height: Math.min(maxHeight, Math.max(MIN_HEIGHT, height)) } : null),
+            ...(Platform.OS === 'web' ? { height: Math.min(maxHeight, Math.max(COMPOSER_MIN_HEIGHT, height)) } : null),
             paddingTop: 10,
             paddingBottom: 8,
             paddingHorizontal: 10,
@@ -366,7 +381,7 @@ export function ComposerShell({
             textAlignVertical: 'top',
           }}
         />
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+        <View style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 2 }}>
           {listening ? (
             <IconButton
               icon="x"
@@ -391,6 +406,16 @@ export function ComposerShell({
             </>
           )}
           <View style={{ flex: 1 }} />
+          {keyboardOpen && focused && !listening ? (
+            <IconButton
+              icon="keyboard-hide"
+              label={t('composer.hideKeyboard')}
+              color={palette.muted}
+              onPress={() => Keyboard.dismiss()}
+              size={20}
+              style={{ width: 44, height: 44, borderRadius: 22 }}
+            />
+          ) : null}
           {(dictation.available || dictation.needsBuild) && !listening ? (
             <IconButton
               icon="mic"

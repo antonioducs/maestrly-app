@@ -149,6 +149,7 @@ export function NewChat({ workspaceId }: { workspaceId: string | null }) {
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 24, gap: 10 }}
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
       >
         {workspaceId ? (
