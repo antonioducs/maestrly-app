@@ -99,18 +99,20 @@ describe('Maestro configurator renderer contract', () => {
     expect(pool).toContain('disabled={selectedCount === 0}')
   })
 
-  it('edits the strategy as a field instead of opening built-in strategies, and never drops unsaved work silently', () => {
+  it('switches built-in pools inside the global editor and never drops unsaved work silently', () => {
     const settings = source('src/renderer/components/chat/MaestroSettings.tsx')
-    // Built-in strategies are the Global default with another strategy, so the editor never opens one.
+    // The strategy buttons already expose all four pools without duplicating them in the menu.
     expect(settings).toContain("strategies.items.filter((item) => item.source !== 'builtin')")
     expect(settings).toContain('!!orchestratorDraft && configIssues.length === 0')
     expect(settings).toContain('!orchestratorDraft || configIssues.length > 0')
-    expect(settings).toContain('key={selectedProfileId}')
+    expect(settings).toMatch(/key=\{`\$\{selectedProfileId\}:\$\{draft\.strategy\}`\}/)
     expect(settings).toContain('role="radiogroup"')
-    expect(settings).toContain('setDraft({ ...draft, strategy })')
+    expect(settings).toContain('switchMaestroStrategy(draft, savedConfig, profileCatalog, strategy, confirmDiscard)')
     expect(settings).not.toContain('editInGlobal')
     // Switching strategy or discarding asks first.
-    expect(settings.match(/ownerWindow\.confirm\(t\('maestro\.confirmDiscard'\)\)/g)).toHaveLength(2)
+    expect(settings).toContain("const confirmDiscard = () => ownerWindow.confirm(t('maestro.confirmDiscard'))")
+    expect(settings).toContain('dirty && !confirmDiscard()')
+    expect(settings).toContain('!selectedProfile || !confirmDiscard()')
     // The working state lives in the host while the app runs and is restored when the tab comes back.
     expect(settings).toContain('chatMaestroSettingsDraftGet()')
     expect(settings).toContain('.chatMaestroSettingsDraftSet({')

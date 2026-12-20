@@ -2,6 +2,7 @@ import { isRealSubagentProfileEffort } from './subagent-profile-effort'
 import { normalizeSubagentProfileKey, type SubagentProfileCandidate } from './subagent-profiles'
 import {
   MAESTRO_CONFIG_VERSION,
+  MAESTRO_STRATEGIES,
   type MaestroConfigDiagnostic,
   type MaestroConfigPayload,
   type MaestroConfigV1,
@@ -20,7 +21,6 @@ const diagnostic = (message: string, resourceId?: string): MaestroConfigDiagnost
   ...(resourceId ? { resourceId } : {}),
 })
 
-const STRATEGIES = ['balanced', 'best-quality', 'fast', 'economy'] as const
 const RESOURCE_MODES: readonly MaestroResourceMode[] = ['agent', 'design', 'plan', 'ask']
 const isMaestroResourceMode = (value: unknown): value is MaestroResourceMode =>
   typeof value === 'string' && (RESOURCE_MODES as readonly string[]).includes(value)
@@ -120,7 +120,7 @@ export function validateMaestroConfig(value: unknown): MaestroConfigSaveResult {
     return { ok: false, errors: [diagnostic('Unsupported Maestro config version.')] }
   }
   const configVersion = raw.version as 1 | 2
-  if (![...STRATEGIES, 'custom'].includes(String(raw.strategy))) {
+  if (raw.strategy !== 'custom' && !MAESTRO_STRATEGIES.includes(raw.strategy as MaestroConfigV1['strategy'])) {
     return { ok: false, errors: [diagnostic('Maestro strategy is invalid.')] }
   }
   const errors: MaestroConfigDiagnostic[] = []
@@ -167,7 +167,7 @@ export function sanitizeMaestroDraftShape(value: unknown): MaestroConfigV1 | nul
   ) {
     return null
   }
-  const strategy = STRATEGIES.includes(value.strategy as MaestroConfigV1['strategy'])
+  const strategy = MAESTRO_STRATEGIES.includes(value.strategy as MaestroConfigV1['strategy'])
     ? (value.strategy as MaestroConfigV1['strategy'])
     : 'balanced'
   const pool: MaestroResourceV1[] = []

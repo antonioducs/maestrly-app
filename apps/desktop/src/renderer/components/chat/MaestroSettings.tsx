@@ -19,11 +19,18 @@ import type {
   MaestroStrategyProfileCatalog,
   MaestroStrategyProfileCatalogItem,
 } from '../../../shared/maestro'
-import { GLOBAL_MAESTRO_STRATEGY_PROFILE_ID, cloneMaestroConfig } from '../../../shared/maestro'
+import {
+  GLOBAL_MAESTRO_STRATEGY_PROFILE_ID,
+  MAESTRO_STRATEGIES,
+  cloneMaestroConfig,
+  maestroDraftBaseline,
+  savedStrategyConfig,
+} from '../../../shared/maestro'
 import {
   MAESTRO_PROPOSAL_STRATEGY_UNIT,
   applyMaestroProposalUnits,
   hashMaestroConfig,
+  maestroProposalForPool,
   maestroProposalUnits,
   prepareMaestroConfiguratorDraft,
   type MaestroConfiguratorProposal,
@@ -61,9 +68,8 @@ import {
   maestroStrategyProfileLabel,
   maestroStrategyProfileSummary,
   mergeMaestroOrchestratorModelMeta,
+  switchMaestroStrategy,
 } from '@/lib/maestro-strategy-profiles'
-
-const STRATEGIES: MaestroStrategy[] = ['balanced', 'best-quality', 'fast', 'economy']
 
 const ASSISTANT_OPEN_KEY = 'chat.maestroSettings.assistantOpen'
 const ASSISTANT_WIDTH_KEY = 'chat.maestroSettings.assistantWidth'
@@ -336,7 +342,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
     ])
     setPayload(next)
     setProfileCatalog(strategies)
-    // Built-in strategies are the Global default with another strategy: here the strategy is a field of the draft.
+    // The global editor switches between the built-in pools using the strategy buttons.
     const editable = strategies.items.filter((item) => item.source !== 'builtin')
     const kept = session ? editable.find((item) => item.id === session.profileId) : undefined
     const selected = kept ?? editable.find((item) => item.id === selectedProfileId) ?? editable[0]
@@ -431,14 +437,15 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
   const changeCount = useMemo(() => {
     if (!dirty || !draft || !savedConfig || !selectedProfile) return 0
     const prepared = prepareMaestroConfiguratorDraft(draft)
-    const poolChanges = prepared.ok ? maestroProposalUnits(savedConfig, prepared.value.config).length : 0
+    const baseline = maestroDraftBaseline(selectedProfile, profileCatalog?.items ?? [], draft.strategy)
+    const poolChanges = prepared.ok ? maestroProposalUnits(baseline, prepared.value.config).length : 0
     if (selectedProfile.source !== 'custom') return poolChanges
     return (
       poolChanges +
       (profileName.trim() !== selectedProfile.name ? 1 : 0) +
       (JSON.stringify(orchestratorDraft) !== JSON.stringify(selectedProfile.orchestrator) ? 1 : 0)
     )
-  }, [dirty, draft, orchestratorDraft, profileName, savedConfig, selectedProfile])
+  }, [dirty, draft, orchestratorDraft, profileName, savedConfig, selectedProfile, profileCatalog])
   const configIssues = useMemo(() => (draft ? maestroConfigIssues(draft, t) : []), [draft, t])
 
   const importAgents = async () => {
@@ -461,10 +468,24 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
     setDraft((current) => (current === draft ? { ...draft, pool: [...draft.pool, ...imported] } : current))
   }
 
+  const confirmDiscard = () => ownerWindow.confirm(t('maestro.confirmDiscard'))
+
+  const selectStrategy = (strategy: MaestroStrategy) => {
+    if (!draft || !savedConfig || !profileCatalog || strategy === draft.strategy) return
+    // A named profile has its own pool regardless of its routing policy.
+    const next =
+      selectedProfile?.source === 'custom'
+        ? { ...draft, strategy }
+        : switchMaestroStrategy(draft, savedConfig, profileCatalog, strategy, confirmDiscard)
+    if (!next) return
+    setError(null)
+    setDraft(next)
+  }
+
   const selectProfile = (id: string) => {
     const selected = editableProfiles.find((item) => item.id === id)
     if (!selected || id === selectedProfileId) return
-    if (dirty && !ownerWindow.confirm(t('maestro.confirmDiscard'))) return
+    if (dirty && !confirmDiscard()) return
     loadProfile(selected)
     recordEvent({
       kind: 'profile-selected',
@@ -475,7 +496,7 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
   }
 
   const discardChanges = () => {
-    if (!selectedProfile || !ownerWindow.confirm(t('maestro.confirmDiscard'))) return
+    if (!selectedProfile || !confirmDiscard()) return
     loadProfile(selectedProfile)
     recordEvent({ kind: 'draft-discarded', profileName: maestroStrategyProfileLabel(selectedProfile, t) })
   }
@@ -500,12 +521,26 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
     setAssistantHidden(false)
   }
 
+  const reviewTarget =
+    review?.selected.has(MAESTRO_PROPOSAL_STRATEGY_UNIT) && selectedProfile?.source === 'global' && profileCatalog
+      ? savedStrategyConfig(selectedProfile.config, profileCatalog.items, review.proposal.config.strategy)
+      : undefined
+  const preview =
+    review && reviewTarget
+      ? maestroProposalForPool(review.base, review.proposal.config, reviewTarget, review.units)
+      : review
+
   const applyReview = () => {
-    if (!review || !draft) return
+    if (!review || !preview || !draft) return
+    const target =
+      reviewTarget && savedConfig && profileCatalog
+        ? switchMaestroStrategy(draft, savedConfig, profileCatalog, reviewTarget.strategy, confirmDiscard)
+        : draft
+    if (!target) return
     setDraft(
       applyMaestroProposalUnits({
-        draft,
-        base: review.base,
+        draft: target,
+        base: preview.base,
         proposed: review.proposal.config,
         selected: review.selected,
       })
@@ -788,15 +823,15 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
             aria-labelledby="maestro-strategy-label"
             className="inline-flex flex-wrap gap-0.5 rounded-lg border border-border bg-black/20 p-0.5"
           >
-            {STRATEGIES.map((strategy) => (
+            {MAESTRO_STRATEGIES.map((strategy) => (
               <button
                 key={strategy}
                 type="button"
                 role="radio"
                 aria-checked={draft.strategy === strategy}
-                disabled={reviewing}
+                disabled={busy || reviewing}
                 title={t(`maestro.strategyHints.${strategy}`)}
-                onClick={() => draft.strategy !== strategy && setDraft({ ...draft, strategy })}
+                onClick={() => selectStrategy(strategy)}
                 className={cn(
                   'rounded-md px-2.5 py-1 text-sm transition-colors disabled:cursor-default',
                   draft.strategy === strategy
@@ -845,20 +880,21 @@ export function MaestroSettings({ config }: { config: ChatConfig }) {
         className="relative flex h-[min(760px,calc(100vh-230px))] min-h-[520px] overflow-hidden rounded-lg border border-border bg-white/[0.02]"
       >
         <MaestroPoolEditor
-          key={selectedProfileId}
+          key={`${selectedProfileId}:${draft.strategy}`}
           configIssues={configIssues}
-          value={draft}
+          value={reviewTarget ?? draft}
           onChange={setDraft}
           config={config}
           catalogRevision={catalogRevision}
           orchestrator={orchestratorDraft}
           onImportAgents={() => void importAgents()}
           review={
-            review && {
+            review &&
+            preview && {
               summary: review.proposal.summary,
-              base: review.base,
+              base: preview.base,
               proposed: review.proposal.config,
-              units: review.units,
+              units: preview.units,
               selected: review.selected,
             }
           }

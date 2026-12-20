@@ -386,6 +386,19 @@ export function maestroProposalUnits(base: MaestroConfigV1, proposed: MaestroCon
   return units
 }
 
+/** A switch previews only the proposed resource edits against the destination's own pool. */
+export function maestroProposalForPool(
+  original: MaestroConfigV1,
+  proposed: MaestroConfigV1,
+  target: MaestroConfigV1,
+  originalUnits: MaestroProposalUnit[]
+) {
+  const base = { ...original, pool: target.pool }
+  const touched = new Set(originalUnits.map((unit) => unit.key))
+  const units = maestroProposalUnits(base, proposed).filter((unit) => touched.has(unit.key))
+  return { base, units }
+}
+
 const cloneResource = (resource: MaestroResourceV1): MaestroResourceV1 => ({
   ...resource,
   specialties: [...resource.specialties],
@@ -393,9 +406,9 @@ const cloneResource = (resource: MaestroResourceV1): MaestroResourceV1 => ({
 })
 
 /**
- * The draft after taking only the selected units of a proposal. `base` is the prepared form of `draft` the proposal
- * was made from: resources left out keep the editor's own version (unfinished candidate rows included), and taking
- * every unit yields the proposal exactly.
+ * On the original draft, taking every unit yields the proposal exactly. When switching
+ * built-in pools, the destination draft already has the new strategy. Merge by resource
+ * ID even when accepting everything to keep the destination's order and untouched rows.
  */
 export function applyMaestroProposalUnits({
   draft,
@@ -410,7 +423,7 @@ export function applyMaestroProposalUnits({
 }): MaestroConfigV1 {
   const units = maestroProposalUnits(base, proposed)
   const taken = new Set(units.filter((unit) => selected.has(unit.key)).map((unit) => unit.key))
-  if (units.length > 0 && taken.size === units.length) {
+  if (draft.strategy === base.strategy && units.length > 0 && taken.size === units.length) {
     return { ...proposed, pool: proposed.pool.map(cloneResource) }
   }
   // Validation keeps the order and count of the pool, so positions match; otherwise fall back to the prepared form.

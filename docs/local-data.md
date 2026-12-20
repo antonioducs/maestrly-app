@@ -78,11 +78,19 @@ compaction and restarts preserve swarm state; rows are removed by foreign-key
 cascade when the orchestrator conversation is deleted or when local data is
 reset.
 
-Global Maestro Agent Pool and strategy configuration is stored under
-`chat.maestro.v1` in `app_settings` (schema version 2: each resource stores a
-conversation `mode` of `agent`, `design`, or `ask` instead of `capability`, and
-no longer binds an imported physical `agentName`; version 1 configurations
-migrate automatically on read).
+The `chat.maestro.v1` setting in `app_settings` stores the default Maestro
+strategy and its Agent Pool. Schema version 2 stores a conversation `mode`
+(`agent`, `design`, `plan`, or `ask`) instead of `capability` for each resource
+and no longer binds an imported physical `agentName`. Version 1 configurations
+migrate automatically on read.
+
+The same setting holds the other three built-in pools in `otherPools`, keyed by
+strategy. A single write saves the edited pool and sets the default strategy.
+When `otherPools` is absent, all four strategies start with the previously
+shared pool. The first save preserves the original pool for the other three
+strategies. Custom profiles in `chat.maestro.strategy-profiles.v1` keep their
+own pool and orchestrator. Conversation overrides in `conversations.ui_prefs`
+remain snapshots.
 
 The legacy `chat_maestro_runs` and `chat_maestro_run_messages` tables remain in
 the database schema so older profiles still open cleanly, but are no longer read

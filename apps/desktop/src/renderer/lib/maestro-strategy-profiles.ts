@@ -1,6 +1,13 @@
 import type { TFunction } from 'i18next'
 import type { ChatModelMeta } from '../../shared/chat'
-import type { MaestroStrategyProfileCatalogItem } from '../../shared/maestro'
+import {
+  cloneMaestroConfig,
+  savedStrategyConfig,
+  type MaestroConfigV1,
+  type MaestroStrategy,
+  type MaestroStrategyProfileCatalog,
+  type MaestroStrategyProfileCatalogItem,
+} from '../../shared/maestro'
 import type { SubagentProfileModelMetaResult } from '../../shared/subagent-profile-effort'
 
 interface MaestroStrategySearchOption {
@@ -9,6 +16,21 @@ interface MaestroStrategySearchOption {
   hint?: string
   searchText?: string
   disabled?: boolean
+}
+
+export function switchMaestroStrategy(
+  draft: MaestroConfigV1,
+  saved: MaestroConfigV1,
+  catalog: MaestroStrategyProfileCatalog,
+  strategy: MaestroStrategy,
+  confirmDiscard: () => boolean
+): MaestroConfigV1 | null {
+  if (strategy === draft.strategy) return null
+  const next = savedStrategyConfig(saved, catalog.items, strategy)
+  if (!next) return null
+  const current = savedStrategyConfig(saved, catalog.items, draft.strategy)
+  if (JSON.stringify(draft.pool) !== JSON.stringify(current?.pool) && !confirmDiscard()) return null
+  return cloneMaestroConfig(next)
 }
 
 export function mergeMaestroOrchestratorModelMeta(

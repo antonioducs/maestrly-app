@@ -5,7 +5,8 @@ export const MAESTRO_STRATEGY_PROFILE_VERSION = 1 as const
 export const GLOBAL_MAESTRO_STRATEGY_PROFILE_ID = 'global' as const
 export const BUILTIN_MAESTRO_STRATEGY_PROFILE_PREFIX = 'builtin:' as const
 
-export type MaestroStrategy = 'balanced' | 'best-quality' | 'fast' | 'economy'
+export const MAESTRO_STRATEGIES = ['balanced', 'best-quality', 'fast', 'economy'] as const
+export type MaestroStrategy = (typeof MAESTRO_STRATEGIES)[number]
 export type MaestroResourceMode = 'agent' | 'design' | 'plan' | 'ask'
 
 export interface MaestroResourceV1 {
@@ -72,6 +73,27 @@ export interface MaestroStrategyProfileCatalogItem {
 export interface MaestroStrategyProfileCatalog {
   items: MaestroStrategyProfileCatalogItem[]
   lastUsedId: string
+}
+
+/** Returning to the original strategy restores the saved conversation override, if any. */
+export function savedStrategyConfig(
+  saved: MaestroConfigV1,
+  items: MaestroStrategyProfileCatalogItem[],
+  strategy: MaestroStrategy
+): MaestroConfigV1 | undefined {
+  if (saved.strategy === strategy) return saved
+  return items.find((item) => item.source === 'builtin' && item.config.strategy === strategy)?.config
+}
+
+/** Compare the new default choice and edits to its own pool, ignoring differences between saved pools. */
+export function maestroDraftBaseline(
+  item: MaestroStrategyProfileCatalogItem,
+  items: MaestroStrategyProfileCatalogItem[],
+  strategy: MaestroStrategy
+): MaestroConfigV1 {
+  if (item.source !== 'global' || item.config.strategy === strategy) return item.config
+  const target = savedStrategyConfig(item.config, items, strategy)
+  return target ? { ...item.config, pool: target.pool } : item.config
 }
 
 export interface MaestroStrategyProfileInput {
@@ -181,7 +203,7 @@ export function isMaestroConfigV1(value: unknown): value is MaestroConfigV1 {
   const raw = record(value)
   if (
     raw?.version !== MAESTRO_CONFIG_VERSION ||
-    !['balanced', 'best-quality', 'fast', 'economy'].includes(String(raw.strategy)) ||
+    !MAESTRO_STRATEGIES.includes(raw.strategy as MaestroStrategy) ||
     !Array.isArray(raw.pool) ||
     raw.pool.length === 0
   ) {

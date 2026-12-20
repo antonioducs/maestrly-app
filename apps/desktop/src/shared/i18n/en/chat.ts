@@ -1927,7 +1927,7 @@ export default {
   maestro: {
     title: 'Maestro',
     settingsDescription:
-      'Built-in strategies share the global pool and orchestrator. Save as a new strategy to make an independent copy.',
+      'Each built-in strategy has its own pool. They start with the same agents and share the global orchestrator.',
     openControls: 'Maestro controls',
     chip: 'Maestro · {{strategy}} · {{count}} agents',
     close: 'Close',
@@ -2070,7 +2070,8 @@ export default {
     unsavedCount_one: '{{count}} unsaved change',
     unsavedCount_other: '{{count}} unsaved changes',
     allSaved: 'Everything saved',
-    saveHintGlobal: 'Applies to the next Maestro turns; conversations with their own configuration are not affected.',
+    saveHintGlobal:
+      'Save this strategy and its pool as the default for future turns. Conversations with their own settings stay unchanged.',
     saveHintCustom: 'Used when you choose this strategy for a Maestro conversation.',
     saveHintReviewing: 'Finish reviewing the proposal to save.',
     discard: 'Discard changes',

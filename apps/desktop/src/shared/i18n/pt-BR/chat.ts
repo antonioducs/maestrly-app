@@ -1945,7 +1945,7 @@ export default {
   maestro: {
     title: 'Maestro',
     settingsDescription:
-      'As estratégias predefinidas compartilham o pool e o orquestrador globais. Salve como nova estratégia para criar uma cópia independente.',
+      'Cada estratégia predefinida tem seu próprio pool. Todas começam com os mesmos agentes e compartilham o orquestrador global.',
     openControls: 'Controles do Maestro',
     chip: 'Maestro · {{strategy}} · {{count}} agentes',
     close: 'Fechar',
@@ -2091,7 +2091,8 @@ export default {
     unsavedCount_one: '{{count}} alteração não salva',
     unsavedCount_other: '{{count}} alterações não salvas',
     allSaved: 'Tudo salvo',
-    saveHintGlobal: 'Vale para os próximos turnos Maestro; conversas com configuração própria não mudam.',
+    saveHintGlobal:
+      'Salve a estratégia e o pool como padrão para os próximos turnos. Conversas com configuração própria não mudam.',
     saveHintCustom: 'Usada quando você escolhe esta estratégia para uma conversa Maestro.',
     saveHintReviewing: 'Termine a revisão da proposta para salvar.',
     discard: 'Descartar alterações',

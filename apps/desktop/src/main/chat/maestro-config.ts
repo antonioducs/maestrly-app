@@ -1,9 +1,12 @@
 import {
   MAESTRO_CONFIG_VERSION,
+  MAESTRO_STRATEGIES,
   cloneMaestroConfig,
   createDefaultMaestroConfig,
   type MaestroConfigDiagnostic,
   type MaestroConfigPayload,
+  type MaestroConfigV1,
+  type MaestroStrategy,
   type MaestroTurnSnapshotV1,
 } from '../../shared/maestro'
 import { validateMaestroConfig, type MaestroConfigSaveResult } from '../../shared/maestro-config-validation'
@@ -29,28 +32,62 @@ function corruptPayload(message: string): MaestroConfigPayload {
   }
 }
 
-export function getGlobalMaestroConfig(): MaestroConfigPayload {
+// Only the active pool belongs to the public config. Keep the others in the same
+// setting so switching the default and saving its pool is one atomic write.
+function readGlobalSetting(): { payload: MaestroConfigPayload; otherPools?: Record<string, unknown> } {
   const raw = getAppSetting(MAESTRO_CONFIG_SETTING_KEY)
   if (!raw) {
     return {
-      config: createDefaultMaestroConfig(),
-      source: 'safe-default',
-      diagnostics: [],
-      hasConversationOverride: false,
+      payload: {
+        config: createDefaultMaestroConfig(),
+        source: 'safe-default',
+        diagnostics: [],
+        hasConversationOverride: false,
+      },
     }
   }
   try {
-    const parsed = validateMaestroConfig(JSON.parse(raw))
-    return parsed.ok ? parsed.value : corruptPayload(parsed.errors.map((item) => item.message).join(' '))
+    const stored = JSON.parse(raw)
+    const parsed = validateMaestroConfig(stored)
+    return {
+      payload: parsed.ok ? parsed.value : corruptPayload(parsed.errors.map((item) => item.message).join(' ')),
+      otherPools: stored?.otherPools,
+    }
   } catch {
-    return corruptPayload('Global Maestro configuration is corrupt and was replaced with the safe default.')
+    return {
+      payload: corruptPayload('Global Maestro configuration is corrupt and was replaced with the safe default.'),
+    }
   }
+}
+
+export function getGlobalMaestroConfig(): MaestroConfigPayload {
+  return readGlobalSetting().payload
+}
+
+export function getMaestroStrategyConfigs() {
+  const { payload, otherPools } = readGlobalSetting()
+  const global = payload.config
+  const builtins = MAESTRO_STRATEGIES.map((strategy) => {
+    // Legacy settings had one shared pool. Snapshot it before the first edit
+    // so future changes never propagate to strategies that haven't been opened.
+    if (strategy === global.strategy || otherPools === undefined) {
+      return { ...cloneMaestroConfig(global), strategy }
+    }
+    const parsed = validateMaestroConfig({ version: MAESTRO_CONFIG_VERSION, strategy, pool: otherPools?.[strategy] })
+    return parsed.ok ? parsed.value.config : { ...createDefaultMaestroConfig(), strategy }
+  })
+  return { global, builtins }
 }
 
 export function setGlobalMaestroConfig(value: unknown): MaestroConfigSaveResult {
   const parsed = validateMaestroConfig(value)
   if (!parsed.ok) return parsed
-  setAppSetting(MAESTRO_CONFIG_SETTING_KEY, JSON.stringify(parsed.value.config))
+  const config = parsed.value.config
+  const otherPools: Partial<Record<MaestroStrategy, MaestroConfigV1['pool']>> = {}
+  for (const previous of getMaestroStrategyConfigs().builtins) {
+    if (previous.strategy !== config.strategy) otherPools[previous.strategy] = previous.pool
+  }
+  setAppSetting(MAESTRO_CONFIG_SETTING_KEY, JSON.stringify({ ...config, otherPools }))
   return { ok: true, value: getGlobalMaestroConfig() }
 }
 

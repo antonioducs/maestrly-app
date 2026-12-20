@@ -27,15 +27,14 @@ import type {
   SubagentProfileCandidate,
 } from '../../../preload'
 import { normalizeSubagentProfileKey } from '../../../shared/subagent-profiles'
-import { cloneMaestroConfig } from '../../../shared/maestro'
+import { MAESTRO_STRATEGIES, cloneMaestroConfig, type MaestroStrategyProfileCatalog } from '../../../shared/maestro'
+import { switchMaestroStrategy } from '@/lib/maestro-strategy-profiles'
 import { CHAT_SUBSCRIPTION_PROVIDER_KINDS, type ChatConfig } from '../../../shared/chat'
 import { notifyMaestroConfigChanged, subscribeMaestroConfigChanged } from '@/lib/maestro-config-events'
 import { cn } from '@/lib/utils'
 import { useHostApi } from '@/lib/hosts/host-context'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
-
-const STRATEGIES: MaestroStrategy[] = ['balanced', 'best-quality', 'fast', 'economy']
 
 type HealthLevel = 'healthy' | 'warning' | 'checking'
 
@@ -448,11 +447,12 @@ export function ResourceDetail({
   )
 }
 
-/** Controlled, scope-neutral Maestro config editor shared by conversation UI and global Settings. */
+/** Controlled editor for the conversation pool. */
 export function MaestroConfigEditor({
   value,
   configIssues,
   onChange,
+  onStrategyChange,
   config,
   catalogRevision,
   onImportAgents,
@@ -464,6 +464,7 @@ export function MaestroConfigEditor({
   value: MaestroConfigV1
   configIssues: MaestroConfigIssue[]
   onChange: (value: MaestroConfigV1) => void
+  onStrategyChange?: (strategy: MaestroStrategy) => void
   config: ChatConfig
   catalogRevision: number
   onImportAgents?: () => void
@@ -561,12 +562,12 @@ export function MaestroConfigEditor({
           <section>
             <p className="mb-2 text-sm font-medium text-foreground">{t('maestro.strategy')}</p>
             <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
-              {STRATEGIES.map((strategy) => (
+              {MAESTRO_STRATEGIES.map((strategy) => (
                 <button
                   key={strategy}
                   type="button"
-                  disabled={readOnly}
-                  onClick={() => onChange({ ...value, strategy })}
+                  disabled={readOnly || !onStrategyChange}
+                  onClick={() => onStrategyChange?.(strategy)}
                   aria-pressed={value.strategy === strategy}
                   className={cn(
                     'rounded-md border px-2 py-2 text-sm',
@@ -683,6 +684,7 @@ export function MaestroControl({
   const api = useHostApi()
   const [open, setOpen] = useState(false)
   const [payload, setPayload] = useState<MaestroConfigPayload | null>(null)
+  const [profileCatalog, setProfileCatalog] = useState<MaestroStrategyProfileCatalog | null>(null)
   const [draft, setDraft] = useState<MaestroConfigV1 | null>(null)
   const [config, setConfig] = useState<ChatConfig | null>(null)
   const [catalogRevision, setCatalogRevision] = useState(0)
@@ -703,6 +705,18 @@ export function MaestroControl({
   useEffect(() => {
     void reload()
   }, [reload])
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    void api.chatMaestroStrategyProfilesList().then(
+      (catalog) => alive && setProfileCatalog(catalog),
+      (reason) => alive && setError(reason instanceof Error ? reason.message : String(reason))
+    )
+    return () => {
+      alive = false
+      setProfileCatalog(null)
+    }
+  }, [api, open, savedRevision])
   useEffect(
     () =>
       subscribeMaestroConfigChanged(() => {
@@ -733,6 +747,17 @@ export function MaestroControl({
   const configIssues = useMemo(() => {
     return draft ? maestroConfigIssues(draft, t) : []
   }, [draft, t])
+
+  const selectStrategy = (strategy: MaestroStrategy) => {
+    if (!draft || !payload || !profileCatalog) return
+    const next = switchMaestroStrategy(draft, payload.config, profileCatalog, strategy, () =>
+      ownerWindow.confirm(t('maestro.confirmDiscard'))
+    )
+    if (next) {
+      setError(null)
+      setDraft(next)
+    }
+  }
 
   const discard = () => {
     if (payload) setDraft(cloneMaestroConfig(payload.config))
@@ -837,7 +862,7 @@ export function MaestroControl({
           specialties: [agent.category ?? 'general'],
         })
       )
-    setDraft({ ...draft, pool: [...draft.pool, ...imported] })
+    setDraft((current) => (current === draft ? { ...draft, pool: [...draft.pool, ...imported] } : current))
   }
 
   const panelHost = open ? ownerDocument.getElementById(panelHostId) : null
@@ -899,9 +924,11 @@ export function MaestroControl({
             </div>
 
             <MaestroConfigEditor
+              key={draft.strategy}
               configIssues={configIssues}
               value={draft}
               onChange={setDraft}
+              onStrategyChange={profileCatalog && !busy ? selectStrategy : undefined}
               config={config}
               catalogRevision={catalogRevision}
               onImportAgents={() => void importAgents()}
