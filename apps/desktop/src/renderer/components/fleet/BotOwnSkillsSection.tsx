@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ChevronRight } from 'lucide-react'
-import { FLEET_BOT_OWN_SKILLS_FEATURE, type FleetBot, type FleetBotOwnSkillsList } from '@maestrly/bot-fleet-protocol'
+import {
+  FLEET_BOT_OWN_SKILLS_FEATURE,
+  FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE,
+  type FleetBot,
+  type FleetBotOwnSkillsList,
+} from '@maestrly/bot-fleet-protocol'
 import { Button } from '@/components/ui/button'
 import { fleetErrorText } from '@/lib/fleet/errors'
 import { useFleetServerId } from '@/lib/fleet/server-context'
@@ -31,6 +36,10 @@ export function BotOwnSkillsSection({
   const serverId = useFleetServerId()
   const { t, i18n } = useTranslation('fleet')
   const availability = ownSkillsAvailability(fleet, bot)
+  const canPromote =
+    availability === 'ready' &&
+    fleet.state.connection.features.includes(FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE) &&
+    bot.capabilities.includes(FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE)
   const [list, setList] = useState<FleetBotOwnSkillsList | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
@@ -119,6 +128,7 @@ export function BotOwnSkillsSection({
           key={selected}
           botId={bot.id}
           name={selected}
+          canPromote={canPromote}
           onBack={() => setSelected(null)}
           onChanged={() => setRefresh((value) => value + 1)}
         />

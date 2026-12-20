@@ -635,11 +635,15 @@ See [environments](bot-fleet.md#environments) for what its bots share.
 - **A bot's own skills are text it wrote for itself.** They reach only its own
   conversations, and its skill tools change only them, inside its skills folder:
   plain relative paths, no links, size limits, and the injection checks memory
-  uses. A skill can still carry a mistaken or harmful procedure the bot learned
-  from untrusted content, so a script of a skill runs only through the bot's
-  terminal and its command permissions, every change keeps a version, and the
-  bot never deletes a skill. Another bot of the environment that runs commands can
-  still read or change those files, as above.
+  uses. Shared environment skill folders (`~/.agents/skills`, `~/.claude/skills`,
+  `~/.codex/skills`) are guarded in `write`/`edit`, kept read-only while the
+  environment runs, and filtered through an owner-authorized allowlist so a bot
+  cannot leak new skills globally to sibling bots on disk; only the owner can
+  promote a bot's own skill to the environment. A skill can still carry a mistaken
+  or harmful procedure the bot learned from untrusted content, so a script of a
+  skill runs only through the bot's terminal and its command permissions, every
+  change keeps a version, and the bot never deletes a skill. Another bot of the
+  environment that runs commands can still read or change those files, as above.
 - **Environments are separated** by their own container, home volume, keyring
   and control token, and each bot calls the gateway with its own gateway token.
   The gateway derives a bot's environment from that token, never from the

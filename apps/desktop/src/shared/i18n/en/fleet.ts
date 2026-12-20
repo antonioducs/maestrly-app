@@ -466,6 +466,20 @@ export default {
     lockedNote: 'Locked: the bot’s changes to this skill wait for you as proposals, and it cannot archive it.',
     archive: 'Archive',
     restore: 'Restore',
+    promote: {
+      action: 'Promote to environment',
+      saveFirst: 'Save or undo your draft changes before promoting.',
+      confirmTitle: 'Promote {{name}} to the environment?',
+      confirmNote:
+        'Every bot in this environment will be able to use it from Environment skills, and this bot’s own copy will be archived with its history.',
+      overwriteTitle: 'Replace environment skill {{name}}?',
+      overwriteNote:
+        'This environment already has a skill named {{name}}. Promoting replaces it with this bot’s version for every bot in the environment, and archives this bot’s own copy.',
+      overwriteConfirm: 'Replace in environment',
+      scriptsWarning: 'This skill includes scripts that any bot in the environment will be able to run.',
+      done: 'Promoted to the environment. This bot’s own copy was archived; every bot in the environment can use it now.',
+      exists: 'This environment already has a skill with that name.',
+    },
     delete: 'Delete forever',
     deleteConfirm: 'Delete the skill {{name}} forever?',
     deleteNote: 'Its files and every version go. The bot can save it again later.',

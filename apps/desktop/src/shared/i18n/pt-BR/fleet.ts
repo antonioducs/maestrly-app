@@ -476,6 +476,20 @@ export default {
     lockedNote: 'Travada: as mudanças do bot nesta skill esperam por você como propostas, e ele não pode arquivá-la.',
     archive: 'Arquivar',
     restore: 'Restaurar',
+    promote: {
+      action: 'Promover para o ambiente',
+      saveFirst: 'Salve ou desfaça suas alterações antes de promover.',
+      confirmTitle: 'Promover {{name}} para o ambiente?',
+      confirmNote:
+        'Todos os bots deste ambiente passam a poder usá-la em Skills do ambiente, e a cópia própria deste bot será arquivada com o histórico.',
+      overwriteTitle: 'Substituir a skill {{name}} do ambiente?',
+      overwriteNote:
+        'Este ambiente já tem uma skill chamada {{name}}. Promover substitui a versão do ambiente pela deste bot para todos os bots dele, e arquiva a cópia própria deste bot.',
+      overwriteConfirm: 'Substituir no ambiente',
+      scriptsWarning: 'Esta skill inclui scripts que qualquer bot do ambiente poderá executar.',
+      done: 'Promovida para o ambiente. A cópia própria deste bot foi arquivada; todos os bots do ambiente passam a usá-la.',
+      exists: 'Este ambiente já tem uma skill com esse nome.',
+    },
     delete: 'Excluir de vez',
     deleteConfirm: 'Excluir a skill {{name}} de vez?',
     deleteNote: 'Os arquivos e todas as versões dela somem. O bot pode salvá-la de novo depois.',

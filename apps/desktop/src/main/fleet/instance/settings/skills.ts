@@ -20,6 +20,7 @@ import {
   setSkillEnabledGlobal,
 } from '../../../chat/skill-state'
 import { installSkillFromSlug, searchSkillLibrary, removeGlobalSkill } from '../../../chat/skills-registry'
+import { authorizeEnvironmentSkill } from '../../../chat/environment-skill-registry'
 import { observeSettingsRevision, settingsRevision, withSettingsRevision } from './revisions'
 import { InstanceHttpError } from '../server'
 
@@ -123,6 +124,7 @@ export function createSkillSettingsService(home = os.homedir()): FleetSkillSetti
     },
     async createSkill(input) {
       await createSkillDocument({ root, name: input.name, markdown: input.markdown })
+      authorizeEnvironmentSkill(input.name)
       return read(input.name)
     },
     async writeSkill(input) {

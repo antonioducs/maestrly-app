@@ -21,7 +21,13 @@ export class BotSkillOwnerApi {
   constructor(
     private readonly store: BotSkillStore,
     /** Names of the skills the bot's conversations find from other sources, which hide the bot's own. */
-    private readonly installedNames: () => Promise<ReadonlySet<string>>
+    private readonly installedNames: () => Promise<ReadonlySet<string>>,
+    /** Installs a bot's skill files into the shared environment (`~/.agents/skills/<name>`). */
+    private readonly promoteToEnvironment?: (
+      name: string,
+      files: readonly BotSkillFile[],
+      options: { overwrite: boolean }
+    ) => Promise<void>
   ) {}
 
   async list(): Promise<FleetBotOwnSkillsList> {
@@ -79,6 +85,13 @@ export class BotSkillOwnerApi {
         case 'lock':
         case 'unlock':
           await this.store.setLocked(name, request.action === 'lock', revision)
+          break
+        case 'promote':
+          if (!this.promoteToEnvironment)
+            throw new InstanceHttpError(426, 'PROTOCOL_INCOMPATIBLE', 'Update this bot to promote its skills.')
+          await this.store.promote(name, revision, (skillFiles) =>
+            this.promoteToEnvironment!(name, skillFiles, { overwrite: request.overwrite === true })
+          )
           break
         case 'delete':
           await this.store.remove(name, revision)

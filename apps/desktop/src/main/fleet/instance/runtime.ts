@@ -191,9 +191,12 @@ import { getSubscriptionFailoverRouter } from '../../chat/subscription-failover/
 import { parallelTasksPolicy, setBotTaskPolicy } from './task-policy'
 import { accountHeadroom, warmAccountHeadroom } from './account-headroom'
 import { createDelegationRouter, delegationPolicyPrompt } from './delegation'
-import { BotSkillStore } from './bot-skills/store'
+import { BotSkillStore, type BotSkillFile } from './bot-skills/store'
 import { BotSkillOwnerApi } from './bot-skills/owner'
-import { listConversationSkills } from '../../chat/skill-state'
+import { BotSkillError } from './bot-skills/validation'
+import { listSkills, skillInstallRoot } from '../../chat/skills'
+import { listPluginSkills } from '../../plugins/runtime'
+import { installSkillFiles } from '../../chat/skills-registry'
 import { setConversationSkillProvider } from '../../chat/conversation-skill-provider'
 
 /** How long held runner job results wait after they could not be told before they are tried again. */
@@ -449,12 +452,45 @@ export class BotRuntime {
   readonly skills: BotSkillStore
   /** The owner's view and changes of those skills (`bot-own-skills`). */
   private get ownSkillsApi(): BotSkillOwnerApi {
-    return new BotSkillOwnerApi(this.skills, () => this.installedSkillNames(this.primaryConversationId))
+    return new BotSkillOwnerApi(
+      this.skills,
+      () => this.installedSkillNames(this.primaryConversationId),
+      (name, files, options) => this.promoteOwnSkillToEnvironment(name, files, options)
+    )
   }
   /** The skills a conversation of the bot finds from other sources than its own, which hide a skill of the bot's. */
   private async installedSkillNames(conversationId: string | null): Promise<ReadonlySet<string>> {
-    const others = await listConversationSkills('', conversationId)
-    return new Set(others.filter((skill) => skill.scope !== 'bot').map((skill) => skill.name))
+    // Query disk and plugins directly rather than `listConversationSkills`: calling back into `this.skills` while
+    // `store.promote` holds the store queue would deadlock.
+    const [disk, plugins] = await Promise.all([listSkills('', this.host.home), listPluginSkills({ conversationId })])
+    return new Set([...disk, ...plugins].map((skill) => skill.name))
+  }
+  /** Installs one of the bot's skills into the shared environment (`~/.agents/skills/<name>`). */
+  private async promoteOwnSkillToEnvironment(
+    name: string,
+    files: readonly BotSkillFile[],
+    options: { overwrite: boolean }
+  ): Promise<void> {
+    const installed = await this.installedSkillNames(this.primaryConversationId)
+    if (installed.has(name) && !options.overwrite) {
+      throw new BotSkillError('An environment skill with this name already exists.', 'exists')
+    }
+    const root = skillInstallRoot('global', '', this.host.home)
+    try {
+      await installSkillFiles({
+        name,
+        root,
+        source: 'local',
+        files: files.map((file) => ({
+          path: file.path,
+          data: Buffer.from(file.content, 'utf8'),
+          executable: file.path.startsWith('scripts/'),
+        })),
+      })
+    } catch (error) {
+      if (error instanceof BotSkillError) throw error
+      throw new BotSkillError('Could not install the skill in the environment.', 'conflict')
+    }
   }
   readonly live: LiveTranscript
   /** The side conversations: routine runs' (`routine-conversations`) and threads' with other bots (`peer-conversations`). */

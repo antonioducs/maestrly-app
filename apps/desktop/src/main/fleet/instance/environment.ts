@@ -83,7 +83,17 @@ import {
   type BotRoots,
 } from './bot-move'
 import type { BotChromium } from './bot-browser/bot-chromium'
-import type { EnvironmentInstanceConfig } from './config'
+import { isBotMode, type EnvironmentInstanceConfig } from './config'
+import {
+  environmentSkillsHome,
+  protectEnvironmentSkillRoots,
+  setEnvironmentSkillsHome,
+  unprotectEnvironmentSkillRoots,
+} from '../../chat/bot-skill-guard'
+import {
+  clearAuthorizedEnvironmentSkillsFilter,
+  initAuthorizedEnvironmentSkills,
+} from '../../chat/environment-skill-registry'
 import { paintWallpaper } from './desktop/paint-wallpaper'
 import {
   BOT_GTK_THEME,
@@ -206,6 +216,8 @@ export interface EnvironmentRuntimeDeps {
   uninstallStepMs?: number
   /** How the environment sizes its folders (`duDiskUsage`); tests replace it. */
   storageUsage?: DiskUsage
+  /** Protect shared environment skill roots (`~/.agents/skills`, etc.) from bot writes. Defaults to `isBotMode()`. */
+  protectSkillRoots?: boolean
 }
 
 function log(level: 'info' | 'error', message: string): void {
@@ -279,6 +291,7 @@ export class EnvironmentRuntime {
   private unwireBrokers: (() => void) | null = null
   private ready = false
   private disposed = false
+  private skillProtectionActive = false
   /** The disk figures of the environment and its bots (`environment-storage`). */
   private readonly storageMeter = new StorageMeter({
     targets: (folder) => this.storageTargets(folder),
@@ -361,6 +374,14 @@ export class EnvironmentRuntime {
     await sweepBotMoveStaging(this.roots).catch((error: unknown) => log('error', errorMessage(error)))
     // A copy of the database a backup left behind when the environment stopped is of no use anymore.
     await releaseBackupSnapshot(this.deps.userData).catch((error: unknown) => log('error', errorMessage(error)))
+    if (this.deps.protectSkillRoots ?? isBotMode()) {
+      setEnvironmentSkillsHome(this.deps.home)
+      await initAuthorizedEnvironmentSkills(this.deps.home)
+      await protectEnvironmentSkillRoots(this.deps.home).catch((error: unknown) =>
+        log('error', `Could not protect environment skill folders: ${errorMessage(error)}`)
+      )
+      this.skillProtectionActive = true
+    }
     current = this
     this.wireBrokers()
     for (const member of readInstalledBots()) {
@@ -385,6 +406,12 @@ export class EnvironmentRuntime {
     this.registry.clear()
     await this.deps.laneComputers?.dispose().catch((error: unknown) => log('error', errorMessage(error)))
     await this.displays?.dispose().catch((error: unknown) => log('error', errorMessage(error)))
+    if (this.skillProtectionActive) {
+      this.skillProtectionActive = false
+      clearAuthorizedEnvironmentSkillsFilter()
+      if (environmentSkillsHome() === path.resolve(this.deps.home)) setEnvironmentSkillsHome(null)
+      await unprotectEnvironmentSkillRoots(this.deps.home).catch(() => undefined)
+    }
     if (current === this) current = null
   }
   health(): { ok: true; appVersion: string; protocol: 1; ready: boolean; capabilities: string[] } {
@@ -964,13 +991,13 @@ export class EnvironmentRuntime {
     this.accountsChanged()
   }
   skills(): Promise<FleetBotSkills> {
-    return listBotSkills()
+    return listBotSkills(this.deps.home)
   }
   installSkill(request: FleetSkillInstallRequest): Promise<FleetSkillInstallResponse> {
-    return installBotSkill(request)
+    return installBotSkill(request, this.deps.home)
   }
   removeSkill(name: string): Promise<void> {
-    return removeBotSkill(name)
+    return removeBotSkill(name, this.deps.home)
   }
   mcpServers(): FleetBotMcpServers {
     return listBotMcpServers()

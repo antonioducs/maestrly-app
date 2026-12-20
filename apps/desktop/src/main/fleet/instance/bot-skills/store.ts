@@ -627,6 +627,43 @@ export class BotSkillStore {
     })
   }
 
+  /**
+   * Publishes an active skill to the shared environment (`publish`) and archives the bot's own copy atomically under
+   * the store queue, so the bot uses the environment copy without being shadowed while keeping its prior history.
+   */
+  async promote(
+    name: string,
+    revision: number,
+    publish: (files: BotSkillFile[]) => Promise<void>
+  ): Promise<{ name: string; status: BotSkillStatus; revision: number }> {
+    return this.exclusive(async () => {
+      const state = await this.load()
+      const record = this.own(state, name)
+      this.expect(record, revision)
+      if (record.status !== 'active')
+        throw new BotSkillError(`Skill "${name}" must be active to promote it.`, 'conflict')
+      if (record.proposal)
+        throw new BotSkillError(
+          `Skill "${name}" has a pending proposal; approve or discard it before promoting.`,
+          'conflict'
+        )
+      const files = await this.readFiles('library', name)
+      this.assertFiles(name, files)
+      assertSkillMarkdown(name, files.get(SKILL_MD)!)
+      await publish(sortedFiles(files))
+      const at = this.now()
+      const writer: BotSkillWriter = { actor: 'owner', reason: 'Promoted to environment' }
+      await this.replaceArea('archive', name, files)
+      await this.removeArea('library', name)
+      record.status = 'archived'
+      await this.addVersion(record, files, 'archive', writer, at)
+      this.touch(record, writer, at)
+      await this.save(state)
+      await this.collectBlobs(state)
+      return { name, status: record.status, revision: record.revision }
+    })
+  }
+
   /** Deletes a skill forever, with its versions. Only the owner can. */
   async remove(name: string, revision: number): Promise<void> {
     await this.exclusive(async () => {

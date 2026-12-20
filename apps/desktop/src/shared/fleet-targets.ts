@@ -75,3 +75,5 @@ export const FLEET_FILES_MANAGE_UNSUPPORTED = 'FLEET_FILES_MANAGE_UNSUPPORTED'
 export const FLEET_OWN_SKILLS_UNSUPPORTED = 'FLEET_OWN_SKILLS_UNSUPPORTED'
 /** Raised when a skill changed since the owner opened it, or cannot take that change now. */
 export const FLEET_OWN_SKILL_CONFLICT = 'FLEET_OWN_SKILL_CONFLICT'
+/** Raised when promoting a bot's skill to the environment would overwrite an existing environment skill. */
+export const FLEET_OWN_SKILL_EXISTS = 'FLEET_OWN_SKILL_EXISTS'

@@ -15,6 +15,7 @@ import { z } from 'zod'
 import {
   FLEET_BOT_MOVE_FEATURE,
   FLEET_BOT_OWN_SKILLS_FEATURE,
+  FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE,
   FLEET_CANCEL_CONVERSATION_QUERY,
   FLEET_PARALLEL_TURNS_FEATURE,
   FLEET_DICTATION_FEATURE,
@@ -86,6 +87,7 @@ import {
   FLEET_EDIT_UNSUPPORTED,
   FLEET_FILES_MANAGE_UNSUPPORTED,
   FLEET_OWN_SKILL_CONFLICT,
+  FLEET_OWN_SKILL_EXISTS,
   FLEET_OWN_SKILLS_UNSUPPORTED,
   FLEET_OWNER_SEEN_UNSUPPORTED,
   FLEET_RUN_CONFLICT,
@@ -423,9 +425,24 @@ export function registerFleetClientIpc(reg: IpcRegistrar): void {
     const bot = await fleet.call('botGet', { params: { id: botId } })
     if (!bot.capabilities.includes(FLEET_BOT_OWN_SKILLS_FEATURE)) throw new Error(FLEET_OWN_SKILLS_UNSUPPORTED)
   }
+  /** Checks the gateway and the bot support promoting a bot's skill to the environment (`bot-own-skill-promote`). */
+  const requireOwnSkillPromote = async (fleet: FleetClientService, botId: string): Promise<void> => {
+    if (!fleet.hasFeature(FLEET_BOT_OWN_SKILLS_FEATURE) || !fleet.hasFeature(FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE))
+      throw new Error(FLEET_OWN_SKILLS_UNSUPPORTED)
+    const bot = await fleet.call('botGet', { params: { id: botId } })
+    if (
+      !bot.capabilities.includes(FLEET_BOT_OWN_SKILLS_FEATURE) ||
+      !bot.capabilities.includes(FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE)
+    )
+      throw new Error(FLEET_OWN_SKILLS_UNSUPPORTED)
+  }
   /** A skill that changed since the owner opened it answers 409: the renderer asks to reload it. */
   const ownSkillConflict = (error: unknown): never => {
-    if (error instanceof FleetClientError && error.status === 409) throw new Error(FLEET_OWN_SKILL_CONFLICT)
+    if (error instanceof FleetClientError && error.status === 409) {
+      if (error.message === 'An environment skill with this name already exists.')
+        throw new Error(FLEET_OWN_SKILL_EXISTS)
+      throw new Error(FLEET_OWN_SKILL_CONFLICT)
+    }
     if (error instanceof FleetClientError && error.status === 426) throw new Error(FLEET_OWN_SKILLS_UNSUPPORTED)
     throw error
   }
@@ -639,7 +656,8 @@ export function registerFleetClientIpc(reg: IpcRegistrar): void {
     const bot = id.parse(botId)
     const name = fleetBotOwnSkillNameSchema.parse(skillName)
     const body = fleetBotOwnSkillActionSchema.parse(action)
-    return requireOwnSkills(fleet, bot)
+    const check = body.action === 'promote' ? requireOwnSkillPromote(fleet, bot) : requireOwnSkills(fleet, bot)
+    return check
       .then(() => fleet.call('botOwnSkillAction', { params: { id: bot, name }, body }))
       .catch(ownSkillConflict)
   })

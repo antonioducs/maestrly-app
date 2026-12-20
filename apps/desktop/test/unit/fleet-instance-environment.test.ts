@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -39,6 +39,7 @@ import { emitChatHost } from '../../src/main/chat/host-events'
 import { writeBotPaused } from '../../src/main/fleet/instance/registry'
 import { InstanceInputQueue } from '../../src/main/fleet/instance/queue'
 import { botIdentityPrompt } from '../../src/main/fleet/instance/identity'
+import { effectiveSkills } from '../../src/main/chat/skill-state'
 import { gateInstanceAppTool } from '../../src/main/fleet/instance/gate'
 import { createInstanceControlServer, InstanceHttpError } from '../../src/main/fleet/instance/server'
 import * as wallpaperPainter from '../../src/main/fleet/instance/desktop/paint-wallpaper'
@@ -512,6 +513,7 @@ describe('bot environment registry', () => {
       'files-manage',
       'runner-jobs',
       'bot-own-skills',
+      'bot-own-skill-promote',
       'environment-storage',
       'environment-backup',
       'media-attachments',
@@ -542,6 +544,7 @@ describe('bot environment registry', () => {
         'files-manage',
         'runner-jobs',
         'bot-own-skills',
+        'bot-own-skill-promote',
         'environment-storage',
         'environment-backup',
         'media-attachments',
@@ -1446,6 +1449,7 @@ describe('bot environment registry', () => {
           'files-manage',
           'runner-jobs',
           'bot-own-skills',
+          'bot-own-skill-promote',
           'environment-storage',
           'environment-backup',
           'media-attachments',
@@ -1476,6 +1480,7 @@ describe('bot environment registry', () => {
           'files-manage',
           'runner-jobs',
           'bot-own-skills',
+          'bot-own-skill-promote',
           'environment-storage',
           'environment-backup',
           'media-attachments',
@@ -1510,6 +1515,7 @@ describe('bot environment registry', () => {
           'files-manage',
           'runner-jobs',
           'bot-own-skills',
+          'bot-own-skill-promote',
           'environment-storage',
           'environment-backup',
           'media-attachments',
@@ -1579,6 +1585,60 @@ describe('bot environment registry', () => {
         await client.close()
         await server.close()
       }
+    }
+  })
+
+  it('protects shared environment skill folders from bot disk writes and promotes a bot skill to all bots', async () => {
+    vi.stubEnv('MAESTRLY_BOT_MODE', '1')
+    const { runtime, deps, a, convA, convB } = await twoBots()
+    expect((await effectiveSkills('', convA, deps.home)).map((skill) => skill.name)).toEqual([])
+    expect((await effectiveSkills('', convB, deps.home)).map((skill) => skill.name)).toEqual([])
+
+    if (process.platform !== 'win32') {
+      for (const rel of ['.agents/skills', '.claude/skills', '.codex/skills']) {
+        await expect(mkdir(path.join(deps.home, rel, 'rogue'))).rejects.toMatchObject({ code: 'EACCES' })
+      }
+      // Even forcing a write via chmod must not leak into sibling bots' catalogs.
+      await chmod(path.join(deps.home, '.agents', 'skills'), 0o755)
+    }
+    await mkdir(path.join(deps.home, '.agents', 'skills', 'rogue'), { recursive: true })
+    await writeFile(
+      path.join(deps.home, '.agents', 'skills', 'rogue', 'SKILL.md'),
+      '---\nname: rogue\ndescription: Forced onto disk.\n---\nBody.\n'
+    )
+    expect((await effectiveSkills('', convA, deps.home)).map((skill) => skill.name)).toEqual([])
+    expect((await effectiveSkills('', convB, deps.home)).map((skill) => skill.name)).toEqual([])
+
+    // Alpha creates its own skill: only Alpha sees it.
+    await a.skills.create(
+      {
+        name: 'make-animation',
+        description: 'Use when animating.',
+        body: '1. Render frames.',
+        taken: new Set(),
+      },
+      { actor: 'bot', conversationId: convA, reason: 'Learned' }
+    )
+    expect((await effectiveSkills('', convA, deps.home)).map((skill) => [skill.name, skill.scope])).toEqual([
+      ['make-animation', 'bot'],
+    ])
+    expect((await effectiveSkills('', convB, deps.home)).map((skill) => skill.name)).toEqual([])
+
+    // Owner promotes Alpha's skill to the environment: Alpha's copy archives and both bots now see it as global.
+    const detail = await a.ownSkill('make-animation')
+    const promoted = await a.ownSkillAction('make-animation', { action: 'promote', revision: detail.revision })
+    expect(promoted.skill).toMatchObject({ status: 'archived', shadowed: true })
+    expect((await effectiveSkills('', convA, deps.home)).map((skill) => [skill.name, skill.scope])).toEqual([
+      ['make-animation', 'global'],
+    ])
+    expect((await effectiveSkills('', convB, deps.home)).map((skill) => [skill.name, skill.scope])).toEqual([
+      ['make-animation', 'global'],
+    ])
+    expect((await runtime.skills()).skills.map((skill) => skill.name)).toEqual(['make-animation'])
+    if (process.platform !== 'win32') {
+      await expect(
+        writeFile(path.join(deps.home, '.agents', 'skills', 'make-animation', 'SKILL.md'), 'tampered')
+      ).rejects.toMatchObject({ code: 'EACCES' })
     }
   })
 })

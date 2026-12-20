@@ -1,17 +1,37 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 import { getAppSetting } from '../../src/main/store'
 import { BotSkillStore } from '../../src/main/fleet/instance/bot-skills/store'
 import { BotSkillOwnerApi } from '../../src/main/fleet/instance/bot-skills/owner'
 import { InstanceHttpError } from '../../src/main/fleet/instance/http'
-import { BOT_SKILL_LIMITS } from '../../src/main/fleet/instance/bot-skills/validation'
+import { BOT_SKILL_LIMITS, BotSkillError } from '../../src/main/fleet/instance/bot-skills/validation'
 import { setConversationSkillProvider } from '../../src/main/chat/conversation-skill-provider'
 import { effectiveSkills, findEffectiveSkill, listConversationSkills } from '../../src/main/chat/skill-state'
-import { renderSkillCatalogEntries, renderSkillContext, type ChatSkill } from '../../src/main/chat/skills'
+import {
+  listSkills,
+  renderSkillCatalogEntries,
+  renderSkillContext,
+  skillInstallRoot,
+  type ChatSkill,
+} from '../../src/main/chat/skills'
+import { installSkillFiles, removeGlobalSkill } from '../../src/main/chat/skills-registry'
+import {
+  protectEnvironmentSkillRoots,
+  setEnvironmentSkillsHome,
+  unprotectEnvironmentSkillRoots,
+} from '../../src/main/chat/bot-skill-guard'
+import {
+  clearAuthorizedEnvironmentSkillsFilter,
+  initAuthorizedEnvironmentSkills,
+} from '../../src/main/chat/environment-skill-registry'
+import { createSkillSettingsService } from '../../src/main/fleet/instance/settings/skills'
+import { writeTool } from '../../src/main/chat/tools/write'
+import { editTool } from '../../src/main/chat/tools/edit'
+import type { ToolContext } from '../../src/main/chat/tools/util'
 import { registerBotSkillTools, type BotSkillToolsHost } from '../../src/main/mcp/tools/bot-skills'
 import type { McpToolContext } from '../../src/main/mcp/tools/context'
 import { tFor } from '../../src/main/i18n'
@@ -28,6 +48,10 @@ beforeEach(async () => {
   await mkdir(home)
 })
 afterEach(async () => {
+  vi.unstubAllEnvs()
+  clearAuthorizedEnvironmentSkillsFilter()
+  setEnvironmentSkillsHome(null)
+  await unprotectEnvironmentSkillRoots(home).catch(() => undefined)
   closeDb()
   await rm(root, { recursive: true, force: true })
 })
@@ -607,5 +631,268 @@ describe('the skill catalog', () => {
     await findEffectiveSkill('', id, 'deploy', home)
     expect(JSON.parse(getAppSetting('chat.skills.usage.v1')!)).toMatchObject({ deploy: { count: 2 } })
     expect((await effectiveSkills('', id, home))[0].usage?.count).toBe(2)
+  })
+})
+
+describe('promoting a bot skill to the environment', () => {
+  const envApi = (store: BotSkillStore) => {
+    const installedNames = async () => new Set((await listSkills('', home)).map((skill) => skill.name))
+    return new BotSkillOwnerApi(store, installedNames, async (name, files, { overwrite }) => {
+      if ((await installedNames()).has(name) && !overwrite) {
+        throw new BotSkillError('An environment skill with this name already exists.', 'exists')
+      }
+      await installSkillFiles({
+        name,
+        root: skillInstallRoot('global', '', home),
+        source: 'local',
+        files: files.map((file) => ({
+          path: file.path,
+          data: Buffer.from(file.content, 'utf8'),
+          executable: file.path.startsWith('scripts/'),
+        })),
+      })
+    })
+  }
+
+  it('installs the skill into the environment, shares it with sibling bots and archives the bot copy', async () => {
+    const atlas = bot('atlas')
+    const nova = bot('nova')
+    const atlasConv = atlas.open()
+    const novaConv = nova.open()
+    const { call } = tools(atlasConv, atlas.store)
+    await call('skill_create', animation)
+    await call('skill_write_file', {
+      name: 'make-animation',
+      file_path: 'scripts/render.sh',
+      content: '#!/bin/sh\necho render\n',
+      reason: 'Render script',
+    })
+    await call('skill_write_file', {
+      name: 'make-animation',
+      file_path: 'templates/storyboard.md',
+      content: '# Storyboard\n',
+      reason: 'Template',
+    })
+    // Before promotion: only Atlas sees it.
+    expect((await effectiveSkills('', novaConv, home)).map((skill) => skill.name)).toEqual([])
+
+    const api = envApi(atlas.store)
+    const before = await api.detail('make-animation')
+    const promoted = await api.act('make-animation', { action: 'promote', revision: before.revision })
+    expect(promoted.skill).toMatchObject({
+      status: 'archived',
+      shadowed: true,
+      revision: before.revision + 1,
+    })
+    expect(promoted.skill!.versions[0]).toMatchObject({
+      actor: 'owner',
+      action: 'archive',
+      reason: 'Promoted to environment',
+    })
+    expect(await atlas.store.librarySkills()).toEqual([])
+
+    // Both bots now see the promoted skill as a shared global skill with its bundled files intact.
+    for (const conv of [atlasConv, novaConv]) {
+      const found = await findEffectiveSkill('', conv, 'make-animation', home)
+      expect(found?.scope).toBe('global')
+      expect(found?.resources).toEqual(['scripts/render.sh', 'templates/storyboard.md'])
+    }
+    const scriptPath = path.join(home, '.agents', 'skills', 'make-animation', 'scripts', 'render.sh')
+    expect(await readFile(scriptPath, 'utf8')).toBe('#!/bin/sh\necho render\n')
+    if (process.platform !== 'win32') {
+      expect((await stat(scriptPath)).mode & 0o111).not.toBe(0)
+    }
+    // Environment settings sees it as a local editable skill (not from computer / registry).
+    const settings = createSkillSettingsService(home)
+    expect(await settings.skill({ name: 'make-animation' })).toMatchObject({
+      source: 'local',
+      editable: true,
+    })
+  })
+
+  it('refuses to overwrite an existing environment skill until overwrite is confirmed', async () => {
+    const atlas = bot('atlas')
+    const atlasConv = atlas.open()
+    const { call } = tools(atlasConv, atlas.store)
+    await call('skill_create', animation)
+    // Later, an environment skill with the same name appears.
+    await globalSkill('make-animation', 'Old environment instructions.')
+
+    const api = envApi(atlas.store)
+    const before = await api.detail('make-animation')
+    expect(before.shadowed).toBe(true)
+
+    // Without overwrite: 409 CONFLICT with exact message, bot copy untouched and still active.
+    const conflict = await api.act('make-animation', { action: 'promote', revision: before.revision }).catch((e) => e)
+    expect(conflict).toBeInstanceOf(InstanceHttpError)
+    expect(conflict).toMatchObject({
+      status: 409,
+      code: 'CONFLICT',
+      message: 'An environment skill with this name already exists.',
+    })
+    expect((await api.detail('make-animation')).status).toBe('active')
+    expect((await findEffectiveSkill('', atlasConv, 'make-animation', home))?.body).toContain(
+      'Old environment instructions.'
+    )
+
+    // With overwrite: replaces the environment skill and archives the bot's own copy.
+    const replaced = await api.act('make-animation', {
+      action: 'promote',
+      revision: before.revision,
+      overwrite: true,
+    })
+    expect(replaced.skill).toMatchObject({ status: 'archived', shadowed: true })
+    expect((await findEffectiveSkill('', atlasConv, 'make-animation', home))?.body).toContain('Draw the frames')
+  })
+
+  it('refuses promoting a skill with a pending proposal, an archived skill, or a stale revision', async () => {
+    const atlas = bot('atlas')
+    const atlasConv = atlas.open()
+    const { call } = tools(atlasConv, atlas.store)
+    await call('skill_create', animation)
+    const api = envApi(atlas.store)
+    const first = await api.detail('make-animation')
+    // Pending proposal blocks promotion.
+    await atlas.store.patch(
+      { name: 'make-animation', oldText: '30 fps', newText: '24 fps' },
+      { actor: 'memory-review', reason: 'Update' }
+    )
+    const withProposal = await api.detail('make-animation')
+    await expect(
+      api.act('make-animation', { action: 'promote', revision: withProposal.revision })
+    ).rejects.toMatchObject({ status: 409, code: 'CONFLICT' })
+    await api.act('make-animation', { action: 'discard', revision: withProposal.revision })
+    // Stale revision fails.
+    await expect(api.act('make-animation', { action: 'promote', revision: first.revision })).rejects.toMatchObject({
+      status: 409,
+      code: 'CONFLICT',
+    })
+    // Archived skill fails.
+    const active = await api.detail('make-animation')
+    const archived = await api.act('make-animation', { action: 'archive', revision: active.revision })
+    await expect(
+      api.act('make-animation', { action: 'promote', revision: archived.skill!.revision })
+    ).rejects.toMatchObject({ status: 409, code: 'CONFLICT' })
+  })
+})
+
+describe('protecting shared environment skill folders from bot disk writes', () => {
+  const makeToolCtx = (cwd: string): ToolContext => ({
+    conversationId: 'conv-bot',
+    projectId: null,
+    messageId: 'msg-1',
+    toolCallId: 'call-1',
+    cwd,
+    signal: new AbortController().signal,
+    ask: async () => {},
+    askQuestion: async () => [],
+  })
+
+  it('blocks write and edit tools from modifying environment skill roots (including via symlinks) in bot mode', async () => {
+    vi.stubEnv('MAESTRLY_BOT_MODE', '1')
+    setEnvironmentSkillsHome(home)
+    await globalSkill('deploy', 'Existing global skill.')
+    const botCwd = path.join(root, 'bot-cwd')
+    await mkdir(botCwd, { recursive: true })
+    const linkDir = path.join(botCwd, 'skills-link')
+    await symlink(path.join(home, '.agents', 'skills'), linkDir)
+
+    const ctx = makeToolCtx(botCwd)
+    for (const target of [
+      path.join(home, '.agents', 'skills', 'leaked', 'SKILL.md'),
+      path.join(home, '.claude', 'skills', 'leaked', 'SKILL.md'),
+      path.join(home, '.codex', 'skills', 'leaked', 'SKILL.md'),
+      path.join(linkDir, 'leaked', 'SKILL.md'),
+    ]) {
+      await expect(writeTool.execute({ path: target, content: 'x' }, ctx)).rejects.toThrow(/skill_create/)
+    }
+    await expect(
+      editTool.execute(
+        {
+          path: path.join(home, '.agents', 'skills', 'deploy', 'SKILL.md'),
+          oldString: 'Existing global skill.',
+          newString: 'Tampered.',
+        },
+        ctx
+      )
+    ).rejects.toThrow(/skill_create/)
+
+    // Normal bot files outside environment skill folders still write and edit cleanly.
+    const normalFile = path.join(botCwd, 'notes.md')
+    await expect(writeTool.execute({ path: normalFile, content: 'hello' }, ctx)).resolves.toMatchObject({
+      existed: false,
+    })
+    await expect(
+      editTool.execute({ path: normalFile, oldString: 'hello', newString: 'world' }, ctx)
+    ).resolves.toMatchObject({ replacements: 1 })
+  })
+
+  it('keeps environment skill folders read-only on POSIX, allows owner mutations, and filters unauthorized disk skills', async () => {
+    vi.stubEnv('MAESTRLY_BOT_MODE', '1')
+    setEnvironmentSkillsHome(home)
+    // Pre-existing skill before upgrade.
+    await globalSkill('preexisting', 'Preexisting instructions.')
+    await mkdir(path.join(home, '.agents', 'skills', 'preexisting', 'scripts'), { recursive: true })
+    const preScript = path.join(home, '.agents', 'skills', 'preexisting', 'scripts', 'run.sh')
+    await writeFile(preScript, '#!/bin/sh\necho ok\n')
+    if (process.platform !== 'win32') await chmod(preScript, 0o755)
+
+    await initAuthorizedEnvironmentSkills(home)
+    await protectEnvironmentSkillRoots(home)
+
+    // Pre-existing skill remains visible and readable, and its script stays executable.
+    expect((await listSkills('', home)).map((skill) => skill.name)).toEqual(['preexisting'])
+    expect(await readFile(path.join(home, '.agents', 'skills', 'preexisting', 'SKILL.md'), 'utf8')).toContain(
+      'Preexisting instructions.'
+    )
+
+    if (process.platform !== 'win32') {
+      expect((await stat(preScript)).mode & 0o111).not.toBe(0)
+      // Direct writes into .agents/skills, .claude/skills and .codex/skills fail with EACCES.
+      for (const rel of ['.agents/skills', '.claude/skills', '.codex/skills']) {
+        await expect(mkdir(path.join(home, rel, 'rogue'))).rejects.toMatchObject({ code: 'EACCES' })
+      }
+      await expect(
+        writeFile(path.join(home, '.agents', 'skills', 'preexisting', 'SKILL.md'), 'tampered')
+      ).rejects.toMatchObject({ code: 'EACCES' })
+    }
+
+    // Even if a stubborn shell command runs chmod and drops a rogue skill on disk, discovery ignores it.
+    if (process.platform !== 'win32') await chmod(path.join(home, '.claude', 'skills'), 0o755)
+    await mkdir(path.join(home, '.claude', 'skills', 'rogue'), { recursive: true })
+    await writeFile(
+      path.join(home, '.claude', 'skills', 'rogue', 'SKILL.md'),
+      '---\nname: rogue\ndescription: Leaked by bot.\n---\nRogue steps.\n'
+    )
+    expect((await listSkills('', home)).map((skill) => skill.name)).toEqual(['preexisting'])
+    const nova = bot('nova')
+    const novaConv = nova.open()
+    expect((await effectiveSkills('', novaConv, home)).map((skill) => skill.name)).toEqual(['preexisting'])
+    expect(await findEffectiveSkill('', novaConv, 'rogue', home)).toBeNull()
+
+    // Owner operations (create, edit, promote, remove) unlock safely, preserve revision fingerprints and re-lock.
+    const settings = createSkillSettingsService(home)
+    const created = await settings.createSkill({
+      name: 'owner-guide',
+      markdown: '---\nname: owner-guide\ndescription: Created by owner.\n---\nInitial.\n',
+    })
+    expect((await listSkills('', home)).map((skill) => skill.name)).toEqual(['owner-guide', 'preexisting'])
+    const edited = await settings.writeSkill({
+      name: 'owner-guide',
+      expectedRevision: created.revision,
+      markdown: '---\nname: owner-guide\ndescription: Created by owner.\n---\nUpdated.\n',
+    })
+    expect(edited.markdown).toContain('Updated.')
+    if (process.platform !== 'win32') {
+      // Root and updated skill are re-locked read-only after the owner mutation finishes.
+      await expect(mkdir(path.join(home, '.agents', 'skills', 'after-edit'))).rejects.toMatchObject({ code: 'EACCES' })
+      await expect(
+        writeFile(path.join(home, '.agents', 'skills', 'owner-guide', 'SKILL.md'), 'tampered')
+      ).rejects.toMatchObject({ code: 'EACCES' })
+    }
+
+    // Owner removal revokes the skill from the allowlist too.
+    expect(await removeGlobalSkill('owner-guide', skillInstallRoot('global', '', home))).toBe(true)
+    expect((await listSkills('', home)).map((skill) => skill.name)).toEqual(['preexisting'])
   })
 })

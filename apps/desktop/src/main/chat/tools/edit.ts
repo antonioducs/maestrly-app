@@ -6,6 +6,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
+import { assertNotProtectedBotSkillPath } from '../bot-skill-guard'
 import {
   countOccurrences,
   defineTool,
@@ -230,6 +231,7 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext): Promise<Edit
   if (args.oldString === '') throw new Error('oldString cannot be empty. Use the write tool to create/overwrite.')
 
   const { abs, external } = resolveInside(ctx.cwd, args.path)
+  await assertNotProtectedBotSkillPath(abs)
   if (external) await ctx.ask('external_directory', [abs], [abs])
   await ctx.ask('edit', [abs], ['*'])
 
