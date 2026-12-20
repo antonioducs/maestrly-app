@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   FLEET_BOT_OWN_SKILLS_FEATURE,
+  FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE,
   FLEET_GATEWAY_ROUTES,
   FLEET_INSTANCE_ROUTES,
   fleetBotOwnSkillActionSchema,
@@ -30,6 +31,7 @@ const summary = {
 describe('bot own skills contract', () => {
   it('names the feature', () => {
     expect(FLEET_BOT_OWN_SKILLS_FEATURE).toBe('bot-own-skills')
+    expect(FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE).toBe('bot-own-skill-promote')
   })
 
   it('pairs the gateway and instance routes', () => {
@@ -65,6 +67,14 @@ describe('bot own skills contract', () => {
       fleetBotOwnSkillActionSchema.safeParse({ action: 'write-file', revision: 3, path: 'scripts/a.sh' }).success
     ).toBe(false)
     expect(fleetBotOwnSkillActionSchema.safeParse({ action: 'revert', revision: 3, versionId: 'v' }).success).toBe(true)
+    expect(fleetBotOwnSkillActionSchema.safeParse({ action: 'promote', revision: 3 }).success).toBe(true)
+    expect(fleetBotOwnSkillActionSchema.safeParse({ action: 'promote', revision: 3, overwrite: true }).success).toBe(
+      true
+    )
+    expect(fleetBotOwnSkillActionSchema.safeParse({ action: 'promote', overwrite: true }).success).toBe(false)
+    expect(fleetBotOwnSkillActionSchema.safeParse({ action: 'promote', revision: 3, overwrite: 'yes' }).success).toBe(
+      false
+    )
     expect(fleetBotOwnSkillActionSchema.safeParse({ action: 'erase', revision: 3 }).success).toBe(false)
     expect(fleetBotOwnSkillsSettingsSchema.safeParse({ review: 'approve' }).success).toBe(true)
     expect(fleetBotOwnSkillsSettingsSchema.safeParse({ review: 'never' }).success).toBe(false)

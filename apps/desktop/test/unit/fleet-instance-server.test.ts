@@ -571,6 +571,7 @@ describe('instance control HTTP', () => {
       'files-manage',
       'runner-jobs',
       'bot-own-skills',
+      'bot-own-skill-promote',
       'environment-storage',
       'environment-backup',
       'media-attachments',

@@ -37,7 +37,7 @@ async function environment(
   const asked: Array<{ method: string; url: string; body: string }> = []
   const h = await harness(Date.now, {
     environments: true,
-    instanceCapabilities: options.capabilities ?? ['bot-own-skills'],
+    instanceCapabilities: options.capabilities ?? ['bot-own-skills', 'bot-own-skill-promote'],
     instanceRoutes: (req, res) => {
       if (!/^\/v1\/bots\/[^/]+\/own-skills(\/|$)/.test(req.url ?? '')) return false
       const chunks: Buffer[] = []
@@ -65,7 +65,9 @@ function answerFor(req: http.IncomingMessage): unknown {
 describe("a bot's own skills through the gateway", () => {
   it('advertises the feature', async () => {
     const { h } = await environment()
-    expect((await (await h.request('GET', '/v1/meta')).json()).moreFeatures).toContain('bot-own-skills')
+    const moreFeatures = (await (await h.request('GET', '/v1/meta')).json()).moreFeatures
+    expect(moreFeatures).toContain('bot-own-skills')
+    expect(moreFeatures).toContain('bot-own-skill-promote')
   })
 
   it("forwards the owner's reads and changes to the bot's environment, under its own id", async () => {
@@ -126,5 +128,30 @@ describe("a bot's own skills through the gateway", () => {
     expect(response.status).toBe(426)
     expect(await response.json()).toMatchObject({ code: 'PROTOCOL_INCOMPATIBLE' })
     expect(asked).toEqual([])
+  })
+
+  it('forwards promote when supported and refuses with 426 when the bot predates promote', async () => {
+    const { h, asked } = await environment()
+    const promoted = await h.request('POST', `/v1/bots/${h.bot.id}/own-skills/make-animation`, {
+      action: 'promote',
+      revision: 2,
+      overwrite: true,
+    })
+    expect(promoted.status).toBe(200)
+    expect(JSON.parse(asked.at(-1)!.body)).toEqual({ action: 'promote', revision: 2, overwrite: true })
+
+    const older = await environment({ capabilities: ['bot-own-skills'] })
+    const refused = await older.h.request('POST', `/v1/bots/${older.h.bot.id}/own-skills/make-animation`, {
+      action: 'promote',
+      revision: 2,
+    })
+    expect(refused.status).toBe(426)
+    expect(await refused.json()).toMatchObject({ code: 'PROTOCOL_INCOMPATIBLE' })
+    expect(older.asked).toEqual([])
+    const locked = await older.h.request('POST', `/v1/bots/${older.h.bot.id}/own-skills/make-animation`, {
+      action: 'lock',
+      revision: 2,
+    })
+    expect(locked.status).toBe(200)
   })
 })

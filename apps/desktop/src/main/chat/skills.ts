@@ -14,6 +14,7 @@
  */
 import fsp from 'node:fs/promises'
 import { assertSafeSkillPath, withSkillMutation } from './skill-document'
+import { GLOBAL_SKILL_ROOT_RELS } from './bot-skill-guard'
 import os from 'node:os'
 import path from 'node:path'
 import { normalizeSkillName } from '../../shared/chat'
@@ -64,7 +65,15 @@ const MAX_RESOURCES = 60
 const RESOURCE_DIRS = ['scripts', 'templates', 'references', 'assets'] as const
 export type SkillResourceKind = (typeof RESOURCE_DIRS)[number]
 
-const SKILL_ROOTS = ['.agents/skills', '.claude/skills', '.codex/skills'] as const
+export const SKILL_ROOTS = GLOBAL_SKILL_ROOT_RELS
+
+type GlobalSkillNameFilter = (name: string) => boolean
+let globalSkillNameFilter: GlobalSkillNameFilter | null = null
+
+/** Host hook (used in bot environments) to restrict global-root discovery to owner-authorized environment skills. */
+export function setGlobalSkillNameFilter(filter: GlobalSkillNameFilter | null): void {
+  globalSkillNameFilter = filter
+}
 
 /** Skill directories: PROJECT (cwd) + GLOBAL (home) — Claude Code installs globals in ~/.claude/skills.
  * Project wins deduplication (more specific). Deduplicate absolute paths (cwd may be home). Inject `home`
@@ -241,10 +250,7 @@ async function readSkillFolder(
   }
 }
 
-/** Lists project + global (~) skills. Each folder with SKILL.md; accepts SYMLINKED folders (e.g. Claude Code
- * global skills are symlinks). Deduplicate by name (project beats global; within a scope, precedence
- * is .agents, .claude, then .codex). */
-export async function listSkills(cwd: string, home: string = os.homedir()): Promise<ChatSkill[]> {
+async function scanSkills(cwd: string, home: string, applyGlobalFilter: boolean): Promise<ChatSkill[]> {
   const out: ChatSkill[] = []
   const seen = new Set<string>()
   for (const { dir, label, scope } of skillDirs(cwd, home)) {
@@ -259,11 +265,25 @@ export async function listSkills(cwd: string, home: string = os.homedir()): Prom
       if (e.name.startsWith('.') || (!e.isDirectory() && !e.isSymbolicLink())) continue
       const skill = await readSkillFolder(dir, e.name, label, scope)
       if (!skill || seen.has(skill.name)) continue
+      if (applyGlobalFilter && scope === 'global' && globalSkillNameFilter && !globalSkillNameFilter(skill.name))
+        continue
       out.push(skill)
       seen.add(skill.name)
     }
   }
   return out
+}
+
+/** Lists project + global (~) skills. Each folder with SKILL.md; accepts SYMLINKED folders (e.g. Claude Code
+ * global skills are symlinks). Deduplicate by name (project beats global; within a scope, precedence
+ * is .agents, .claude, then .codex). */
+export async function listSkills(cwd: string, home: string = os.homedir()): Promise<ChatSkill[]> {
+  return scanSkills(cwd, home, true)
+}
+
+/** Raw global skill names on disk, ignoring any host filter (used once to bootstrap pre-existing environment skills). */
+export async function listUnfilteredGlobalSkillNames(home: string = os.homedir()): Promise<string[]> {
+  return (await scanSkills('', home, false)).map((skill) => skill.name)
 }
 
 /** Skill by normalized name. null if absent. */

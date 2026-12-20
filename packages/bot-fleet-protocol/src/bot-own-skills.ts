@@ -6,6 +6,11 @@ import { z } from 'zod'
  * its changes wait for review (`botOwnSkills*`).
  */
 export const FLEET_BOT_OWN_SKILLS_FEATURE = 'bot-own-skills'
+/**
+ * Gateway feature (`moreFeatures` of `/v1/meta`) and instance capability: the owner can promote one of a bot's own
+ * skills to the shared environment (`action: 'promote'`).
+ */
+export const FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE = 'bot-own-skill-promote'
 
 export const FLEET_BOT_OWN_SKILL_LIMITS = {
   nameMax: 64,
@@ -138,6 +143,7 @@ export const fleetBotOwnSkillActionSchema = z.discriminatedUnion('action', [
   action('discard', {}),
   action('lock', {}),
   action('unlock', {}),
+  action('promote', { overwrite: z.boolean().optional() }),
 ])
 export type FleetBotOwnSkillAction = z.infer<typeof fleetBotOwnSkillActionSchema>
 /** The skill after the change; null once it is gone (deleted, or a new skill's proposal discarded). */

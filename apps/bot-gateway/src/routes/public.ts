@@ -17,6 +17,7 @@ import {
   FLEET_RUNNERS_FEATURE,
   FLEET_RUNNER_LIMITS,
   FLEET_BOT_OWN_SKILLS_FEATURE,
+  FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE,
   fleetBotOwnSkillNameSchema,
   type FleetBotOwnSkillAction,
   type FleetBotOwnSkillsSettings,
@@ -580,6 +581,7 @@ export async function publicRoute(
             FLEET_OWNER_SEEN_FEATURE,
             FLEET_RUNNERS_FEATURE,
             FLEET_BOT_OWN_SKILLS_FEATURE,
+            FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE,
             FLEET_BACKUPS_FEATURE,
             FLEET_BOT_AVATARS_FEATURE,
             FLEET_ORDER_FEATURE,
@@ -987,6 +989,13 @@ export async function publicRoute(
       const status = ctx.lifecycle.statuses.get(id)
       if (status && !status.capabilities.includes(FLEET_BOT_OWN_SKILLS_FEATURE))
         throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to manage its skills')
+      if (
+        key === 'botOwnSkillAction' &&
+        (body as FleetBotOwnSkillAction).action === 'promote' &&
+        status &&
+        !status.capabilities.includes(FLEET_BOT_OWN_SKILL_PROMOTE_FEATURE)
+      )
+        throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to promote its skills')
       const client = ctx.lifecycle.instanceFor(id)
       res.setHeader('Cache-Control', 'private, no-store')
       if (key === 'botOwnSkillsList') return { body: await client.ownSkillsList() }

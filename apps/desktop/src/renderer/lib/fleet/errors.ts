@@ -13,6 +13,7 @@ import {
   FLEET_BOT_MOVE_UNSUPPORTED,
   FLEET_FILES_MANAGE_UNSUPPORTED,
   FLEET_OWN_SKILL_CONFLICT,
+  FLEET_OWN_SKILL_EXISTS,
   FLEET_OWN_SKILLS_UNSUPPORTED,
 } from '../../../shared/fleet-targets'
 import { FLEET_SERVER_ALREADY_PAIRED, FLEET_SERVER_UNKNOWN } from '../../../shared/fleet-servers'
@@ -75,6 +76,11 @@ export function isEditConflict(cause: unknown): boolean {
 /** The server or the bot predates message edits. */
 export function isEditUnsupported(cause: unknown): boolean {
   return fleetErrorMessage(cause).includes(FLEET_EDIT_UNSUPPORTED)
+}
+
+/** Promoting a bot's own skill collided with an environment skill of the same name. */
+export function isOwnSkillExists(cause: unknown): boolean {
+  return fleetErrorMessage(cause).includes(FLEET_OWN_SKILL_EXISTS)
 }
 
 export function isOwnerMemoryFull(cause: unknown): boolean {
@@ -179,6 +185,7 @@ const KNOWN_REFUSALS: KnownRefusal[] = [
   { matches: marked(FLEET_FILES_MANAGE_UNSUPPORTED), key: 'files.drawer.updateRequired' },
   { matches: marked(FLEET_OWN_SKILLS_UNSUPPORTED), key: 'ownSkills.updateRequired' },
   { matches: marked(FLEET_OWN_SKILL_CONFLICT), key: 'ownSkills.conflict' },
+  { matches: marked(FLEET_OWN_SKILL_EXISTS), key: 'ownSkills.promote.exists' },
 ]
 
 /** The text the Bots UI shows for a failure: a localized hint for a known refusal, else the failure's own message. */

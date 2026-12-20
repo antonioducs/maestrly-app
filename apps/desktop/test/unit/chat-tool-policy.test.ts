@@ -280,6 +280,11 @@ describe('deferred tool loading policy', () => {
       'history_read',
       'plan_read',
       'preview_interface',
+      'skill_list',
+      'skill_view',
+      'skill_create',
+      'skill_patch',
+      'skill_write_file',
     ]) {
       expect(appToolDeferrable(name), name).toBe(false)
     }
@@ -289,6 +294,8 @@ describe('deferred tool loading policy', () => {
       'memory_restore',
       'memory_forget',
       'memory_promote_to_shared',
+      'skill_archive',
+      'skill_proposal',
     ]) {
       expect(appToolDeferrable(name), name).toBe(true)
     }

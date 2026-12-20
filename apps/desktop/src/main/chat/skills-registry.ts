@@ -11,6 +11,8 @@
  */
 import { createHash } from 'node:crypto'
 import { assertSafeSkillPath, withSkillMutation } from './skill-document'
+import { isGlobalSkillRoot } from './bot-skill-guard'
+import { authorizeEnvironmentSkill, revokeEnvironmentSkill } from './environment-skill-registry'
 import { FLEET_PROVISIONING_LIMITS, fleetSkillNameSchema } from '@maestrly/bot-fleet-protocol'
 import { packageSkillDirectory } from './skill-package'
 import { gunzipSync } from 'node:zlib'
@@ -493,7 +495,7 @@ type SkillFilesInstallInput = {
   files: readonly SkillFile[]
   beforeCommit?: () => Promise<void>
   root?: string
-} & ({ source: 'fleet' } | { source: 'registry'; provenance: InstalledSkillRecord })
+} & ({ source: 'fleet' } | { source: 'local' } | { source: 'registry'; provenance: InstalledSkillRecord })
 
 /** Shares the atomic swap with registry installs, which retain their existing archive limits and provenance. */
 export async function installSkillFiles(
@@ -511,14 +513,15 @@ async function installSkillFilesUnlocked(
 ): Promise<{ outcome: SkillInstallOutcome; dir: string }> {
   const installRoot = path.resolve(input.root ?? skillInstallRoot('global', ''))
   const dir = path.join(installRoot, input.name)
+  const strictManaged = input.source === 'fleet' || input.source === 'local'
   if (
     !input.name ||
     dir === installRoot ||
     path.dirname(dir) !== installRoot ||
-    (input.source === 'fleet' && !fleetSkillNameSchema.safeParse(input.name).success)
+    (strictManaged && !fleetSkillNameSchema.safeParse(input.name).success)
   )
     throw new Error('invalid-skill-name')
-  if (input.source === 'fleet') {
+  if (strictManaged) {
     const problem = skillFilesProblem(input.files)
     if (problem) throw new Error(problem)
   } else {
@@ -536,20 +539,27 @@ async function installSkillFilesUnlocked(
   const provenance =
     input.source === 'registry'
       ? input.provenance
-      : {
-          slug: 'fleet',
-          source: 'fleet',
-          scope: 'global' as const,
-          dir,
-          installedAt: Date.now(),
-        }
-  if (input.source === 'fleet' && existing && (existing.isDirectory() || existing.isSymbolicLink())) {
+      : input.source === 'fleet'
+        ? {
+            slug: 'fleet',
+            source: 'fleet',
+            scope: 'global' as const,
+            dir,
+            installedAt: Date.now(),
+          }
+        : null
+  const updateRegistry = () => {
+    if (provenance) recordInstalledSkill(input.name, provenance)
+    else forgetInstalledSkill(input.name)
+    if (isGlobalSkillRoot(installRoot)) authorizeEnvironmentSkill(input.name)
+  }
+  if (strictManaged && existing && (existing.isDirectory() || existing.isSymbolicLink())) {
     const current = await packageSkillDirectory(dir).catch(() => null)
     // Windows stores no executable bit, so an installed script there always reads as not executable.
     const comparable = (files: readonly SkillFile[]) =>
       process.platform === 'win32' ? files.map((file) => ({ ...file, executable: false })) : files
     if (current && skillFilesDigest(comparable(current)) === skillFilesDigest(comparable(input.files))) {
-      recordInstalledSkill(input.name, provenance)
+      updateRegistry()
       return { outcome: 'unchanged', dir }
     }
   }
@@ -581,7 +591,7 @@ async function installSkillFilesUnlocked(
     }
     await fsp.rename(staging, dir)
     swapped = true
-    recordInstalledSkill(input.name, provenance)
+    updateRegistry()
   } catch (error) {
     await fsp.rm(staging, { recursive: true, force: true }).catch(() => undefined)
     if (swapped) await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined)
@@ -610,5 +620,6 @@ async function removeGlobalSkillUnlocked(name: string, root: string): Promise<bo
   if (!exists) return false
   await fsp.rm(dir, { recursive: true, force: true })
   forgetInstalledSkill(name)
+  revokeEnvironmentSkill(name)
   return true
 }

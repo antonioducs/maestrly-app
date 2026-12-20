@@ -286,9 +286,10 @@ export function withoutExternalMcpWrappers<T extends Record<string, unknown>>(to
 
 /**
  * App tools the model keeps loaded: the ones the prompt asks it to use unprompted (saving and recalling a memory,
- * searching what was compacted, reading the plan after a compaction) and the interface preview, which is tiny and
+ * searching what was compacted, reading the plan after a compaction, and in bot mode managing the bot's own skills so
+ * it uses them instead of writing into shared environment skill folders) and the interface preview, which is tiny and
  * which the prompt teaches. A lookup step would discourage them. Every other app tool (terminal, browser, notes,
- * debug, artifacts, the rest of memory, and the bot-only ones) is looked up when needed.
+ * debug, artifacts, the rest of memory, and the other bot-only ones) is looked up when needed.
  */
 const LOADED_APP_TOOL_NAMES: ReadonlySet<string> = new Set([
   'memory_search',
@@ -298,6 +299,11 @@ const LOADED_APP_TOOL_NAMES: ReadonlySet<string> = new Set([
   'history_read',
   'plan_read',
   'preview_interface',
+  'skill_list',
+  'skill_view',
+  'skill_create',
+  'skill_patch',
+  'skill_write_file',
 ])
 
 export function appToolDeferrable(name: string): boolean {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, ArrowLeft, Lock, LockOpen, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowUpRight, Lock, LockOpen, Plus, Trash2 } from 'lucide-react'
 import {
   FLEET_BOT_OWN_SKILL_LIMITS,
   fleetBotOwnSkillPathSchema,
@@ -11,13 +11,13 @@ import {
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
-import { fleetErrorText } from '@/lib/fleet/errors'
+import { fleetErrorText, isOwnSkillExists } from '@/lib/fleet/errors'
 import { useFleetServerId } from '@/lib/fleet/server-context'
 import { cn } from '@/lib/utils'
 import { BotOwnSkillBadges } from './BotOwnSkillBadges'
 import { BotOwnSkillDiff } from './BotOwnSkillDiff'
 
-type Confirm = { kind: 'delete' } | { kind: 'remove-file'; path: string }
+type Confirm = { kind: 'delete' } | { kind: 'remove-file'; path: string } | { kind: 'promote'; overwrite: boolean }
 
 const tabButton =
   'rounded-md px-2 py-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
@@ -26,11 +26,13 @@ const tabButton =
 export function BotOwnSkillDetail({
   botId,
   name,
+  canPromote = false,
   onBack,
   onChanged,
 }: {
   botId: string
   name: string
+  canPromote?: boolean
   onBack: () => void
   onChanged: () => void
 }) {
@@ -77,6 +79,11 @@ export function BotOwnSkillDetail({
   const editable = skill?.status === 'active'
   const dirty = Boolean(file && drafts[file.path] !== undefined && drafts[file.path] !== file.content)
   const isNew = Boolean(file && !skill?.currentFiles.some((item) => item.path === file.path))
+  const anyDirty = useMemo(() => {
+    if (!skill) return false
+    const byPath = new Map(skill.currentFiles.map((item) => [item.path, item.content]))
+    return Object.entries(drafts).some(([filePath, content]) => !byPath.has(filePath) || byPath.get(filePath) !== content)
+  }, [skill, drafts])
 
   /** True once the change took effect. */
   async function act(action: FleetBotOwnSkillAction, done?: string): Promise<boolean> {
@@ -96,6 +103,10 @@ export function BotOwnSkillDetail({
       if (done) setNotice(done)
       return true
     } catch (cause) {
+      if (action.action === 'promote' && !action.overwrite && isOwnSkillExists(cause)) {
+        setConfirm({ kind: 'promote', overwrite: true })
+        return false
+      }
       setError(fleetErrorText(cause, t))
       return false
     } finally {
@@ -176,6 +187,18 @@ export function BotOwnSkillDetail({
           {t('ownSkills.meta', { created: date(skill.createdAt), updated: date(skill.updatedAt) })}
         </p>
         <div className="flex flex-wrap gap-2 pt-1">
+          {canPromote && skill.status === 'active' && !proposalFiles && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || anyDirty}
+              title={anyDirty ? t('ownSkills.promote.saveFirst') : undefined}
+              onClick={() => setConfirm({ kind: 'promote', overwrite: skill.shadowed })}
+            >
+              <ArrowUpRight aria-hidden="true" />
+              {t('ownSkills.promote.action')}
+            </Button>
+          )}
           {skill.status !== 'proposed' && (
             <Button
               size="sm"
@@ -441,16 +464,44 @@ export function BotOwnSkillDetail({
           title={
             confirm.kind === 'delete'
               ? t('ownSkills.deleteConfirm', { name: skill.name })
-              : t('ownSkills.removeFileConfirm', { path: confirm.path })
+              : confirm.kind === 'remove-file'
+                ? t('ownSkills.removeFileConfirm', { path: confirm.path })
+                : confirm.overwrite
+                  ? t('ownSkills.promote.overwriteTitle', { name: skill.name })
+                  : t('ownSkills.promote.confirmTitle', { name: skill.name })
           }
-          message={confirm.kind === 'delete' ? t('ownSkills.deleteNote') : t('ownSkills.removeFileNote')}
-          confirmLabel={confirm.kind === 'delete' ? t('ownSkills.delete') : t('ownSkills.removeFile')}
-          destructive
+          message={
+            confirm.kind === 'delete'
+              ? t('ownSkills.deleteNote')
+              : confirm.kind === 'remove-file'
+                ? t('ownSkills.removeFileNote')
+                : confirm.overwrite
+                  ? t('ownSkills.promote.overwriteNote', { name: skill.name })
+                  : t('ownSkills.promote.confirmNote')
+          }
+          warning={confirm.kind === 'promote' && skill.hasScripts ? t('ownSkills.promote.scriptsWarning') : null}
+          confirmLabel={
+            confirm.kind === 'delete'
+              ? t('ownSkills.delete')
+              : confirm.kind === 'remove-file'
+                ? t('ownSkills.removeFile')
+                : confirm.overwrite
+                  ? t('ownSkills.promote.overwriteConfirm')
+                  : t('ownSkills.promote.action')
+          }
+          destructive={confirm.kind !== 'promote' || confirm.overwrite}
           busy={busy}
           onCancel={() => {
             if (!busy) setConfirm(null)
           }}
-          onConfirm={() =>
+          onConfirm={() => {
+            if (confirm.kind === 'promote') {
+              void act(
+                { action: 'promote', revision: skill.revision, ...(confirm.overwrite ? { overwrite: true } : {}) },
+                t('ownSkills.promote.done')
+              )
+              return
+            }
             void act(
               confirm.kind === 'delete'
                 ? { action: 'delete', revision: skill.revision }
@@ -458,7 +509,7 @@ export function BotOwnSkillDetail({
             ).then((done) => {
               if (done && confirm.kind === 'remove-file') setPath('SKILL.md')
             })
-          }
+          }}
         />
       )}
     </div>

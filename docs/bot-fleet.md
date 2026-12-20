@@ -1074,12 +1074,16 @@ things.
 
 Each change gives a one-line reason, which the skill's history keeps. The bot can
 change only its own skills: the skills of its environment and of plugins are
-readable with `skill_view` and never changed. It cannot create a skill with the
-name of one it can already load; when you later install a skill with the name of
-one of the bot's, yours is the one found, and the bot's shows as hidden in
-`skill_list`. Before changing or removing a file, the bot reads it in that
-conversation (loading a skill counts as reading its `SKILL.md`); when the file
-changed since, it reads it again.
+readable with `skill_view` and never changed. Shared environment skill folders
+(`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) are kept read-only for
+bots, direct `write`/`edit` calls into them are refused, and the environment only
+loads global skills authorized by the owner (pre-existing skills on upgrade, skills
+installed or created in Environment settings, or skills promoted from a bot). It
+cannot create a skill with the name of one it can already load; when you later
+install a skill with the name of one of the bot's, yours is the one found, and the
+bot's shows as hidden in `skill_list`. Before changing or removing a file, the bot
+reads it in that conversation (loading a skill counts as reading its `SKILL.md`);
+when the file changed since, it reads it again.
 
 Names are lowercase words joined by hyphens, up to 64 characters. A description is
 one line of up to 1,024 characters; the bot is told to shorten one over 200
@@ -1118,6 +1122,12 @@ archived.
 - **History** lists each version with who made it and why. **Compare** shows what
   changed from a version to the current one, and **Restore this version** puts it
   back as a new version, which can itself be undone.
+- **Promote to environment** copies an active skill (with its `SKILL.md` and
+  bundled files under `scripts/`, `templates/`, `references/` and `assets/`) into
+  the environment's shared skills (`~/.agents/skills/<name>`) so every bot in the
+  environment can use it, and archives the bot's own copy with its prior history.
+  If the environment already has a skill with that name, Maestrly asks you to
+  confirm replacing it (feature and capability `bot-own-skill-promote`).
 - **Archive**, **Restore** and **Delete forever** (which asks first) act on the whole
   skill. Only you can delete one.
 

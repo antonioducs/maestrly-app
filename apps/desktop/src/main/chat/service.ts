@@ -429,6 +429,7 @@ import {
   updateSkillGroup,
 } from './skill-state'
 import { forgetInstalledSkill, installSkillFromSlug, searchSkillLibrary } from './skills-registry'
+import { authorizeEnvironmentSkill, revokeEnvironmentSkill } from './environment-skill-registry'
 import { buildProjectContext } from './project-context'
 import { releasePlanRevision, getPending as getPendingPlan } from '../plan-broker'
 import {
@@ -11056,14 +11057,16 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
   deps.mhandle('chat:skills:groups:remove', (_e, id: string) => removeSkillGroup(typeof id === 'string' ? id : ''))
   deps.mhandle(
     'chat:skills:create',
-    (_e, input: { name: string; description?: string; scope?: ChatSkillScope; conversationId?: string }) => {
+    async (_e, input: { name: string; description?: string; scope?: ChatSkillScope; conversationId?: string }) => {
       const scope: ChatSkillScope = input?.scope === 'project' ? 'project' : 'global'
-      return createSkill({
+      const result = await createSkill({
         name: input?.name ?? '',
         description: input?.description,
         scope,
         cwd: conversationCwd(input?.conversationId),
       })
+      if (result.ok && scope === 'global' && result.name) authorizeEnvironmentSkill(result.name)
+      return result
     }
   )
   deps.mhandle('chat:skills:remove', async (_e, name: string, conversationId?: string) => {
@@ -11074,7 +11077,10 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
     )
     if (!detail) return { ok: false, error: 'not-found' }
     const result = await removeSkillDir(detail.dir, cwd)
-    if (result.ok) forgetInstalledSkill(detail.name)
+    if (result.ok) {
+      forgetInstalledSkill(detail.name)
+      if (detail.scope === 'global') revokeEnvironmentSkill(detail.name)
+    }
     return result
   })
   // "Convert to skill": the saved prompt becomes an actual folder (and leaves the prompt list).
@@ -11091,7 +11097,10 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
         scope,
         cwd: conversationCwd(input?.conversationId),
       })
-      if (result.ok) removeUserPrompt(prompt.id)
+      if (result.ok) {
+        if (scope === 'global' && result.name) authorizeEnvironmentSkill(result.name)
+        removeUserPrompt(prompt.id)
+      }
       return result
     }
   )

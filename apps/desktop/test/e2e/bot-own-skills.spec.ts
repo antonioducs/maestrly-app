@@ -22,16 +22,21 @@ const skillMd = (body: string) =>
   `---\nname: make-animation\ndescription: Use when the owner asks for a short animation.\n---\n\n${body}\n`
 
 /** One skill the fixture keeps, with what its routes answer. */
-function animationSkill(at: number) {
+function animationSkill(at: number, options: { conflictOnce?: boolean; proposal?: boolean } = {}) {
   let revision = 4
   let current: FleetBotOwnSkillFile[] = [
     { path: 'SKILL.md', content: skillMd('1. Draw the frames.\n2. Run scripts/render.sh at 30 fps.') },
     { path: 'scripts/render.sh', content: '#!/bin/sh\nffmpeg -framerate 30 -i "$1/%04d.png" "$2"\n' },
   ]
-  let proposal: FleetBotOwnSkillFile[] | null = [
-    { path: 'SKILL.md', content: skillMd('1. Draw the frames.\n2. Run scripts/render.sh at 24 fps for GIFs.') },
-    current[1],
-  ]
+  let proposal: FleetBotOwnSkillFile[] | null =
+    options.proposal === false
+      ? null
+      : [
+          { path: 'SKILL.md', content: skillMd('1. Draw the frames.\n2. Run scripts/render.sh at 24 fps for GIFs.') },
+          current[1],
+        ]
+  let status: 'active' | 'archived' = 'active'
+  let shadowed = false
   let lastEditedBy: 'bot' | 'owner' = 'bot'
   let locked = false
   let gone = false
@@ -57,7 +62,7 @@ function animationSkill(at: number) {
   const summary = () => ({
     name: 'make-animation',
     description: 'Use when the owner asks for a short animation.',
-    status: 'active' as const,
+    status,
     createdBy: 'bot' as const,
     lastEditedBy,
     createdAt: at - 120_000,
@@ -68,7 +73,7 @@ function animationSkill(at: number) {
     hasScripts: current.some((file) => file.path.startsWith('scripts/')),
     uses: 3,
     lastUsedAt: at - 30_000,
-    shadowed: false,
+    shadowed,
     proposal: proposal
       ? {
           actor: 'bot' as const,
@@ -85,7 +90,7 @@ function animationSkill(at: number) {
     proposalFiles: proposal,
     versions,
   })
-  const push = (actor: 'owner', action: 'approve' | 'write-file' | 'revert', reason = '') =>
+  const push = (actor: 'owner', action: 'approve' | 'write-file' | 'revert' | 'archive', reason = '') =>
     versions.unshift({
       id: `v-${versions.length + 1}`,
       at: Date.now(),
@@ -101,8 +106,24 @@ function animationSkill(at: number) {
     summary,
     detail,
     version: (id: string) => ({ files: id === 'v-1' ? firstFiles : current }),
-    act(body: { action: string; revision: number; path?: string; content?: string; versionId?: string }) {
+    act(body: {
+      action: string
+      revision: number
+      path?: string
+      content?: string
+      versionId?: string
+      overwrite?: boolean
+    }) {
       if (body.revision !== revision) return null
+      if (body.action === 'promote') {
+        if (options.conflictOnce && !body.overwrite) return 'exists' as const
+        revision += 1
+        status = 'archived'
+        shadowed = true
+        lastEditedBy = 'owner'
+        push('owner', 'archive', 'Promoted to environment')
+        return { skill: detail() }
+      }
       revision += 1
       if (body.action === 'approve' && proposal) {
         current = proposal
@@ -127,14 +148,14 @@ function animationSkill(at: number) {
 }
 
 async function withSkills(
-  options: { feature: boolean },
-  run: (fixture: { page: Page; requests: Array<{ key: string; path: string; body: unknown }> }) => Promise<void>
+  options: { feature: boolean; promote?: boolean; conflictOnce?: boolean; proposal?: boolean },
+  run: (ctx: { page: Page; requests: Array<{ key: string; path: string; body: unknown }> }) => Promise<void>
 ) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'maestrly-bot-own-skills-'))
   const at = Date.now()
   const iso = new Date(at).toISOString()
-  const skill = animationSkill(at)
   let review: 'auto' | 'approve' = 'auto'
+  const skill = animationSkill(at, { conflictOnce: options.conflictOnce, proposal: options.proposal })
   const archived = {
     name: 'old-export',
     description: 'Use when exporting the old way.',
@@ -173,7 +194,9 @@ async function withSkills(
     resources: { memoryBytes: null, memoryLimitBytes: null, cpuPercent: null, startedAt: iso },
     screen: { width: 1280, height: 800, display: ':1' },
     appVersion: '0.12.0',
-    capabilities: options.feature ? ['bot-own-skills'] : [],
+    capabilities: options.feature
+      ? ['bot-own-skills', ...(options.promote !== false ? ['bot-own-skill-promote'] : [])]
+      : [],
     createdAt: iso,
     updatedAt: iso,
   })
@@ -215,7 +238,9 @@ async function withSkills(
             botImage: 'fixture',
             botImageVersion: null,
             features: [],
-            moreFeatures: options.feature ? ['bot-own-skills'] : [],
+            moreFeatures: options.feature
+              ? ['bot-own-skills', ...(options.promote !== false ? ['bot-own-skill-promote'] : [])]
+              : [],
           }
           break
         case 'pair':
@@ -301,6 +326,8 @@ async function withSkills(
           break
         case 'botOwnSkillAction': {
           const result = skill.act(body)
+          if (result === 'exists')
+            return send(409, { code: 'CONFLICT', message: 'An environment skill with this name already exists.' })
           if (!result) return send(409, { code: 'CONFLICT', message: 'The skill changed since you opened it.' })
           value = result
           break
@@ -444,4 +471,32 @@ test('asks to update the bot server before showing the skills of a bot', async (
     )
     expect(requests).toEqual([])
   })
+})
+
+test("promotes a bot's own skill to the environment and asks before replacing an existing one", async () => {
+  await withSkills(
+    { feature: true, promote: true, proposal: false, conflictOnce: true },
+    async ({ page, requests }) => {
+      const section = page.getByRole('region', { name: 'Skills', exact: true })
+      await section.getByRole('button', { name: 'Open the skill make-animation', exact: true }).click()
+      const detail = section.getByTestId('bot-own-skill-detail')
+      await detail.getByRole('button', { name: 'Promote to environment', exact: true }).click()
+
+      const confirm = page.getByRole('dialog', { name: 'Promote make-animation to the environment?' })
+      await expect(confirm).toContainText('includes scripts')
+      await confirm.getByRole('button', { name: 'Promote to environment', exact: true }).click()
+
+      // Server reported an environment skill with the same name: UI escalates to replace confirmation.
+      const replace = page.getByRole('dialog', { name: 'Replace environment skill make-animation?' })
+      await expect(replace).toBeVisible()
+      await replace.getByRole('button', { name: 'Replace in environment', exact: true }).click()
+
+      await expect(detail.getByText(/Promoted to the environment\./)).toBeVisible()
+      await expect(detail).toContainText('Archived')
+      expect(requests.filter((item) => item.key === 'botOwnSkillAction').map((item) => item.body)).toEqual([
+        { action: 'promote', revision: 4 },
+        { action: 'promote', revision: 4, overwrite: true },
+      ])
+    }
+  )
 })

@@ -57,17 +57,20 @@ export function clearBotIdentity(cwd: string, botId?: string): void {
   if (identity && (botId === undefined || identity.profile.botId === botId)) identities.delete(cwd)
 }
 
+const ENVIRONMENT_SKILLS_READONLY =
+  'Environment skill folders (~/.agents/skills, ~/.claude/skills, ~/.codex/skills) are managed by your owner and read-only for bots: never create, edit, delete or chmod files there, and never install skills there with npx skills. Always use skill_create, skill_patch and skill_write_file so skills you create stay yours alone (your owner can promote one to the environment).'
+
 function sharing(peers: BotIdentityPeer[], ownBrowser: boolean): string {
   const shared = ownBrowser
-    ? 'the home folder and its files, installed tools, accounts, skills and MCP servers'
-    : 'the home folder and its files, installed tools, accounts, skills, MCP servers and site logins (browser cookies)'
+    ? 'the home folder and its files, installed tools, accounts, environment skills and MCP servers'
+    : 'the home folder and its files, installed tools, accounts, environment skills, MCP servers and site logins (browser cookies)'
   if (!peers.length)
-    return `No other bot shares this environment right now; ${shared} would be shared with a bot added to it later.`
+    return `No other bot shares this environment right now; ${shared} would be shared with a bot added to it later. ${ENVIRONMENT_SKILLS_READONLY}`
   const names = peers.map((peer) => `${peer.name} (${peer.botId})`).join(', ')
   const own = ownBrowser
     ? 'Your conversation, memory, screens and site logins'
     : 'Your conversation, memory and screens'
-  return `Other bots share this environment with you: ${names}. You share ${shared} with them, and they can read your files, so coordinate before changing something shared. ${own} stay your own.`
+  return `Other bots share this environment with you: ${names}. You share ${shared} with them, and they can read your files, so coordinate before changing something shared. ${own} stay your own. ${ENVIRONMENT_SKILLS_READONLY}`
 }
 
 export const BOT_APP_TOOLS_GUIDANCE =

@@ -481,6 +481,8 @@ describe('bot identity', () => {
     expect(chromium).toContain('browser_tabs lists only the tabs of this conversation')
     expect(chromium).not.toContain('site logins (browser cookies)')
     expect(chromium).toContain('Your conversation, memory, screens and site logins stay your own.')
+    expect(chromium).toContain('Environment skill folders (~/.agents/skills, ~/.claude/skills, ~/.codex/skills)')
+    expect(chromium).toContain('Always use skill_create, skill_patch and skill_write_file')
     own = false
     const shared = botIdentityPrompt('/bot/own')
     expect(shared).toContain('your Maestrly browser is a window there')

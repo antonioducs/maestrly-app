@@ -718,6 +718,17 @@ describe('fleet IPC validation', () => {
     await expect(
       mutations.get('fleet:actOnBotOwnSkill')!({}, SERVER, 'bot', 'make-animation', { action: 'lock', revision: 1 })
     ).rejects.toThrow('FLEET_OWN_SKILL_CONFLICT')
+    // Promoting requires the bot-own-skill-promote capability and distinguishes an existing environment skill conflict.
+    await expect(
+      mutations.get('fleet:actOnBotOwnSkill')!({}, SERVER, 'bot', 'make-animation', { action: 'promote', revision: 1 })
+    ).rejects.toThrow('FLEET_OWN_SKILLS_UNSUPPORTED')
+    mocks.call.mockImplementation(async (route?: string) => {
+      if (route === 'botGet') return { capabilities: ['bot-own-skills', 'bot-own-skill-promote'] }
+      throw new FleetClientError('CONFLICT', 409, 'An environment skill with this name already exists.')
+    })
+    await expect(
+      mutations.get('fleet:actOnBotOwnSkill')!({}, SERVER, 'bot', 'make-animation', { action: 'promote', revision: 1 })
+    ).rejects.toThrow('FLEET_OWN_SKILL_EXISTS')
     mocks.call.mockImplementation(async (route?: string) => {
       if (route === 'botGet') return { capabilities: ['bot-own-skills'] }
       throw new FleetClientError('PROTOCOL_INCOMPATIBLE', 426, 'Update this bot to manage its skills')

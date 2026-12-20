@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { withWritableEnvironmentSkillDir } from './bot-skill-guard'
 
 export const SKILL_DOCUMENT_MAX_BYTES = 262144
 const mutations = new Map<string, Promise<unknown>>()
@@ -15,7 +16,11 @@ export async function withSkillMutation<T>(dir: string, operation: () => Promise
   const previous = mutations.get(key) ?? Promise.resolve()
   const next = previous
     .catch(() => undefined)
-    .then(() => activeMutations.run(new Set([...(activeMutations.getStore() ?? []), key]), operation))
+    .then(() =>
+      activeMutations.run(new Set([...(activeMutations.getStore() ?? []), key]), () =>
+        withWritableEnvironmentSkillDir(key, operation)
+      )
+    )
   mutations.set(key, next)
   try {
     return await next
