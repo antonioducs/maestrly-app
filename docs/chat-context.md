@@ -544,13 +544,18 @@ started for that message.
 
 **Agent Pool routing** is on by default in standalone chats and off in Standard
 project conversations. Open **Delegation** and choose **Choose a model per task**
-to select a Maestro profile for this chat. The global default uses your global
-pool and strategy. Balanced, Best quality, Fast and Economy apply a different
-selection strategy to that pool. Custom profiles provide their own pool and
-strategy. Use **Edit Agent Pool…** to create or edit them in Maestro settings.
-The chat keeps its current model as coordinator, even when the profile lists
-another orchestrator. Switching to the chat's model for delegation remembers
-your profile for the next time you enable routing.
+to select a Maestro profile for this chat. **Global default** uses the strategy
+and pool saved in Maestro settings. The chat keeps its current model as
+coordinator, even when the profile lists another orchestrator. Switching to the
+chat's model for delegation remembers your profile for the next time you enable
+routing.
+
+Each built-in strategy (**Balanced**, **Best quality**, **Fast** and **Economy**)
+has its own Agent Pool. Open **Edit Agent Pool…**, choose **Global default**
+and select a strategy to load its pool. **Save global default** saves that pool
+and makes the selected strategy the default. After an upgrade, all four pools
+start as independent copies of your previous pool. Built-in strategies share
+the global orchestrator. Custom profiles keep their own pool and orchestrator.
 
 With routing on, the strategy guides the agent as it chooses an enabled
 resource for each task from the pool in effect at the start of the turn.

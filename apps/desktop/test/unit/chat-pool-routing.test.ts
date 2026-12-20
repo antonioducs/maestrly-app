@@ -154,17 +154,23 @@ describe('Standard Agent Pool routing', () => {
     expect(freezePoolRoutingTurn(chat, 'agent')?.strategy).toBe('balanced')
   })
 
-  it('validates profile choices and applies built-in strategies to the global pool', () => {
+  it('validates profile choices and delegates with the selected built-in pool even after the default changes', () => {
     const { set } = handlers()
     const chat = makeConversation(makeWorkspace().id)
     for (const id of ['missing', '', null, {}, 'local:conversation']) {
       expect(() => set(null, chat.id, true, id)).toThrow('Unknown delegation profile')
     }
     expect(freezePoolRoutingTurn(chat, 'agent')).toBeUndefined()
+    const fast = createDefaultMaestroConfig()
+    fast.strategy = 'fast'
+    fast.pool = fast.pool.slice(0, 1)
+    fast.pool[0].candidates = [{ providerId: 'provider', modelId: 'quick', effort: 'low' }]
+    expect(setGlobalMaestroConfig(fast).ok).toBe(true)
+    expect(setGlobalMaestroConfig(createDefaultMaestroConfig()).ok).toBe(true)
     for (const strategy of ['fast', 'economy', 'balanced', 'best-quality']) {
       set(null, chat.id, true, 'builtin:' + strategy)
       const turn = freezePoolRoutingTurn(chat, 'agent')
-      expect(turn).toEqual({ strategy, pool: createDefaultMaestroConfig().pool })
+      expect(turn).toEqual({ strategy, pool: strategy === 'fast' ? fast.pool : createDefaultMaestroConfig().pool })
       expect(renderPoolRoutingSection(turn)).toContain('Strategy: ' + strategy)
       expect(renderPoolRoutingSection(turn)).not.toMatch(/merg(e|ing)|swarm/)
     }

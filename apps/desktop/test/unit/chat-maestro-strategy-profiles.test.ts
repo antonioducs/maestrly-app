@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeDb, freshDb, restartDb } from '../helpers/db'
 import { createDefaultMaestroConfig, type MaestroOrchestratorProfileV1 } from '../../src/shared/maestro'
-import { getGlobalMaestroConfig, setGlobalMaestroConfig } from '../../src/main/chat/maestro-config'
+import {
+  getGlobalMaestroConfig,
+  setGlobalMaestroConfig,
+  MAESTRO_CONFIG_SETTING_KEY,
+} from '../../src/main/chat/maestro-config'
+import { getAppSetting, setAppSetting } from '../../src/main/store'
 import {
   createMaestroStrategyProfile,
   deleteMaestroStrategyProfile,
@@ -22,7 +27,7 @@ describe('Maestro strategy profile catalog', () => {
   beforeEach(freshDb)
   afterEach(closeDb)
 
-  it('exposes global and four virtual presets without duplicating them in the store', () => {
+  it('exposes global and four built-in strategies before any settings have been saved', () => {
     const catalog = listMaestroStrategyProfiles(orchestrator)
 
     expect(catalog.lastUsedId).toBe('global')
@@ -38,6 +43,41 @@ describe('Maestro strategy profile catalog', () => {
       config: { strategy: 'fast' },
       orchestrator,
     })
+  })
+
+  it('seeds all four pools from the previous shared pool before the first edit and persists them independently', () => {
+    const legacy = createDefaultMaestroConfig()
+    legacy.strategy = 'best-quality'
+    legacy.pool[0]!.candidates = [{ providerId: orchestrator.providerId, modelId: 'original', effort: 'high' }]
+    legacy.pool[1]!.enabled = false
+    setAppSetting(MAESTRO_CONFIG_SETTING_KEY, JSON.stringify(legacy))
+    const catalog = listMaestroStrategyProfiles(orchestrator)
+    for (const item of catalog.items) expect(item.config.pool).toEqual(legacy.pool)
+    const quality = catalog.items.find((item) => item.id === 'builtin:best-quality')!.config
+    quality.pool[0]!.candidates[0]!.modelId = 'quality'
+    expect(catalog.items[0]!.config).toEqual(legacy)
+    expect(setGlobalMaestroConfig(quality).ok).toBe(true)
+
+    const fast = resolveMaestroStrategyProfile('builtin:fast', orchestrator)!.config
+    expect(fast.pool).toEqual(legacy.pool)
+    fast.pool = fast.pool.slice(0, 1)
+    fast.pool[0]!.candidates[0]!.modelId = 'quick'
+    expect(setGlobalMaestroConfig(fast).ok).toBe(true)
+    const stored = getAppSetting(MAESTRO_CONFIG_SETTING_KEY)
+    expect(setGlobalMaestroConfig({ ...fast, strategy: ['fast'] }).ok).toBe(false)
+    expect(setGlobalMaestroConfig({ ...fast, pool: [] }).ok).toBe(false)
+    expect(getAppSetting(MAESTRO_CONFIG_SETTING_KEY)).toBe(stored)
+    restartDb()
+
+    expect(getGlobalMaestroConfig().config).toEqual(fast)
+    expect(resolveMaestroStrategyProfile('builtin:fast', orchestrator)?.config).toEqual(fast)
+    expect(resolveMaestroStrategyProfile('builtin:best-quality', orchestrator)?.config).toEqual(quality)
+    for (const strategy of ['balanced', 'economy']) {
+      expect(resolveMaestroStrategyProfile('builtin:' + strategy, orchestrator)).toMatchObject({
+        config: { ...legacy, strategy },
+        orchestrator,
+      })
+    }
   })
 
   it('creates, updates, and resolves a complete custom profile with a stable ID', () => {

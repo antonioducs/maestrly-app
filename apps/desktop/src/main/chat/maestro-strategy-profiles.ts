@@ -14,12 +14,11 @@ import {
   type MaestroStrategyProfileV1,
 } from '../../shared/maestro'
 import { getAppSetting, setAppSetting } from '../store'
-import { getGlobalMaestroConfig, validateMaestroConfig } from './maestro-config'
+import { getMaestroStrategyConfigs, validateMaestroConfig } from './maestro-config'
 
 export const MAESTRO_STRATEGY_PROFILES_SETTING_KEY = 'chat.maestro.strategy-profiles.v1'
 export const MAESTRO_STRATEGY_PROFILE_LAST_USED_KEY = 'chat.maestro.strategy-profile.last-used.v1'
 
-const STRATEGIES: MaestroStrategy[] = ['balanced', 'best-quality', 'fast', 'economy']
 const BUILTIN_NAMES: Record<MaestroStrategy, string> = {
   balanced: 'Balanced',
   'best-quality': 'Best quality',
@@ -95,17 +94,16 @@ function writeCustomProfiles(profiles: MaestroStrategyProfileV1[]): void {
 }
 
 function builtins(
-  config: MaestroConfigV1,
+  configs: MaestroConfigV1[],
   globalOrchestrator: MaestroOrchestratorProfileV1 | null
 ): MaestroStrategyProfileCatalogItem[] {
-  return STRATEGIES.map((strategy) => {
-    const next = cloneMaestroConfig(config)
-    next.strategy = strategy
+  return configs.map((config) => {
+    const { strategy } = config
     return {
       id: `${BUILTIN_MAESTRO_STRATEGY_PROFILE_PREFIX}${strategy}`,
       name: BUILTIN_NAMES[strategy],
       source: 'builtin',
-      config: next,
+      config,
       orchestrator: globalOrchestrator ? { ...globalOrchestrator } : null,
     }
   })
@@ -114,7 +112,7 @@ function builtins(
 export function listMaestroStrategyProfiles(
   globalOrchestrator: MaestroOrchestratorProfileV1 | null
 ): MaestroStrategyProfileCatalog {
-  const globalConfig = cloneMaestroConfig(getGlobalMaestroConfig().config)
+  const { global: globalConfig, builtins: configs } = getMaestroStrategyConfigs()
   const custom: MaestroStrategyProfileCatalogItem[] = readCustomProfiles().map((profile) => ({
     ...profile,
     source: 'custom',
@@ -129,7 +127,7 @@ export function listMaestroStrategyProfiles(
       config: globalConfig,
       orchestrator: globalOrchestrator ? { ...globalOrchestrator } : null,
     },
-    ...builtins(globalConfig, globalOrchestrator),
+    ...builtins(configs, globalOrchestrator),
     ...custom,
   ]
   const storedLastUsed = getAppSetting(MAESTRO_STRATEGY_PROFILE_LAST_USED_KEY) ?? ''

@@ -208,6 +208,68 @@ test('settings keeps focus and validates before saving', async ({ maestro: { pag
     .toBe('frontend-design')
 })
 
+test('settings switches independent built-in pools and protects unsaved edits', async ({
+  maestro: { page, providerId },
+}) => {
+  await page.evaluate(async (providerId) => {
+    const { items } = await window.api.chatMaestroStrategyProfilesList()
+    for (const [strategy, modelId] of [
+      ['fast', 'model-12'],
+      ['balanced', 'model-23'],
+    ]) {
+      const config = items.find((item) => item.id === 'builtin:' + strategy)!.config
+      config.pool[0]!.candidates = [{ providerId, modelId, effort: 'medium' }]
+      if (!(await window.api.chatMaestroSetGlobal(config)).ok) throw new Error('Could not seed pool')
+    }
+  }, providerId)
+  const panel = await settings(page)
+  const balanced = panel.getByRole('radio', { name: 'Balanced' })
+  const fast = panel.getByRole('radio', { name: 'Fast' })
+  const save = panel.getByRole('button', { name: 'Save global default' })
+  await expect(panel.getByText('model-23', { exact: true })).toBeVisible()
+  await fast.click()
+  await expect(panel.getByText('model-12', { exact: true })).toBeVisible()
+  await expect(panel.getByText('model-23', { exact: true })).toBeHidden()
+  await panel.getByRole('button', { name: /Explorer/ }).click()
+  const name = panel.getByRole('textbox', { name: /^Name/ })
+  await name.fill('Quick Scout')
+  await page.evaluate(() => {
+    window.confirm = () => false
+  })
+  await balanced.click()
+  await expect(fast).toHaveAttribute('aria-checked', 'true')
+  await expect(name).toHaveValue('Quick Scout')
+  await save.click()
+  await expect(name).toBeHidden()
+  await balanced.click()
+  await expect(panel.getByRole('button', { name: /Builder/ })).toBeVisible()
+  await expect(panel.getByText('model-23', { exact: true })).toBeVisible()
+  await fast.click()
+  await expect(panel.getByRole('button', { name: /Quick Scout/ })).toBeVisible()
+  await expect(save).toBeDisabled()
+  await balanced.click()
+  await save.click()
+  await expect
+    .poll(() => page.evaluate(async () => (await window.api.chatMaestroGetGlobal()).config.strategy))
+    .toBe('balanced')
+  await page.reload()
+  await settings(page)
+  await fast.click()
+  await expect(panel.getByText('model-12', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: /Quick Scout/ })).toBeVisible()
+})
+
+test('the conversation panel loads the strategy pool without changing the global default', async ({ maestro }) => {
+  const panel = await conversation(maestro)
+  await panel.getByRole('button', { name: 'Fast', exact: true }).click()
+  await expect(panel.getByRole('button', { name: 'Open Explorer' })).toBeVisible()
+  await panel.getByRole('button', { name: 'Save conversation override' }).click()
+  await expect(panel.getByRole('button', { name: 'Use global' })).toBeVisible()
+  const global = await maestro.page.evaluate(async () => (await window.api.chatMaestroGetGlobal()).config)
+  expect(global.strategy).toBe('balanced')
+  expect(global.pool[0]?.label).toBe('Builder')
+})
+
 async function selectProfile(page: Page, name: string) {
   await page
     .locator('#chat-settings-panel-maestro')

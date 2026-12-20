@@ -7,6 +7,7 @@ import {
   hashMaestroConfig,
   maestroProposalOutcomes,
   maestroProposalUnitKeys,
+  maestroProposalForPool,
   maestroProposalUnits,
   prepareMaestroConfiguratorDraft,
   type MaestroConfiguratorMessage,
@@ -85,6 +86,41 @@ describe('Maestro configurator shared contract', () => {
     const none = applyMaestroProposalUnits({ draft, base, proposed, selected: new Set() })
     expect(none).toEqual(draft)
     expect(none.pool[0]).not.toBe(draft.pool[0])
+  })
+
+  it('previews and applies only the requested resource changes to the destination strategy pool', () => {
+    const original = createDefaultMaestroConfig()
+    const proposed = proposalFor(original)
+    const target = createDefaultMaestroConfig()
+    target.strategy = proposed.strategy
+    target.pool = target.pool.slice(0, 2)
+    target.pool[0].id = 'quality-only'
+    const units = maestroProposalUnits(original, proposed)
+    const preview = maestroProposalForPool(original, proposed, target, units)
+    expect(preview.units.map((unit) => unit.key)).toEqual([
+      'strategy',
+      'resource:frontend',
+      'resource:designer',
+      'resource:tester',
+    ])
+    const apply = (...keys: string[]) =>
+      applyMaestroProposalUnits({ draft: target, base: preview.base, proposed, selected: new Set(keys) })
+    expect(apply('strategy')).toEqual(target)
+    const result = apply(...units.map((unit) => unit.key))
+    expect(result.pool.map((resource) => resource.id)).toEqual(['quality-only', 'frontend', 'designer', 'tester'])
+    expect(result.pool[1].candidates).toEqual(proposed.pool[1].candidates)
+  })
+
+  it('preserves the destination order when the proposal only changes strategy', () => {
+    const original = createDefaultMaestroConfig()
+    const proposed = cloneMaestroConfig(original)
+    proposed.strategy = 'fast'
+    const target = cloneMaestroConfig(proposed)
+    target.pool.reverse()
+    const { base } = maestroProposalForPool(original, proposed, target, maestroProposalUnits(original, proposed))
+    expect(applyMaestroProposalUnits({ draft: target, base, proposed, selected: new Set(['strategy']) })).toEqual(
+      target
+    )
   })
 
   it('reads what became of each proposal from the events recorded after it', () => {

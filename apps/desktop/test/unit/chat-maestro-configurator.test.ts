@@ -403,12 +403,14 @@ describe('Maestro configurator service', () => {
       orchestrator: null,
       savedHash: hashMaestroConfig(saved),
     }
+    const fast = cloneMaestroConfig(saved)
+    fast.strategy = 'fast'
+    fast.pool[0].label = 'Fast explorer'
     let liveHash = ''
     const service = serviceWith(
       async (args) => {
         // The user keeps editing after sending: the tool must report the edit, not the sent draft.
-        const edited = cloneMaestroConfig(saved)
-        edited.strategy = 'fast'
+        const edited = cloneMaestroConfig(fast)
         edited.pool[0].candidates = [{ providerId: 'provider-1', modelId: '', effort: '' }]
         session = { ...session, draft: edited }
         const read = (await args.tools!.read_maestro_draft.execute!({}, toolContext('read'))) as {
@@ -435,6 +437,7 @@ describe('Maestro configurator service', () => {
         liveDraft: () => session,
         strategyProfiles: () => [
           { id: 'global', name: 'Global default', source: 'global', config: saved, orchestrator: null },
+          { id: 'builtin:fast', name: 'Fast', source: 'builtin', config: fast, orchestrator: null },
         ],
       }
     )

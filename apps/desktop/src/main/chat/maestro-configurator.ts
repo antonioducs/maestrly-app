@@ -23,7 +23,12 @@ import {
   type MaestroProposalOutcome,
   type MaestroSettingsDraftSession,
 } from '../../shared/maestro-configurator'
-import type { MaestroConfigDiagnostic, MaestroConfigV1, MaestroStrategyProfileCatalogItem } from '../../shared/maestro'
+import {
+  maestroDraftBaseline,
+  type MaestroConfigDiagnostic,
+  type MaestroConfigV1,
+  type MaestroStrategyProfileCatalogItem,
+} from '../../shared/maestro'
 import type { ChatImageInterpreter } from '../../shared/chat'
 import { MAX_ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENT_IMAGE_BYTES_PER_MESSAGE } from '../../shared/memory-policy'
 import { USAGE_MAX_WINDOW_DAYS } from '../../shared/usage'
@@ -92,7 +97,7 @@ Lines that start with "Event:" in the conversation are actions the user took in 
 
 The user reviews a proposal inside the Pool and may take only part of it: the strategy change and the changes to each resource are accepted or left out separately. An "applied ... except ..." event names what they left out; treat those parts as declined, not forgotten, and read the draft before building on the result. A dismissed proposal was declined as a whole.
 
-Balanced, Best quality, Fast and Economy are the strategy field of the open configuration, not separate configurations: to change it, propose a config with another strategy.
+In the Global default, Balanced, Best quality, Fast and Economy each have a separate pool and share the orchestrator. Switching strategies loads the destination pool. To switch without editing resources, change only the strategy in the proposal. To customize a different pool, have the user open it first and read the draft again. A custom profile keeps its own pool when its strategy changes.
 
 A provider named "Active account" follows that provider's account pool and runs on whichever of its accounts is active; the other entries of the same provider are fixed accounts.
 
@@ -525,8 +530,11 @@ export class MaestroConfiguratorService {
     if (!session) return { prepared: fallback, editing: null }
     const parsed = prepareMaestroConfiguratorDraft(session.draft)
     const prepared = parsed.ok ? parsed.value : fallback
-    const item = this.strategyProfiles().find((entry) => entry.id === session.profileId)
-    const changes = item ? diffMaestroConfigs(item.config, prepared.config) : []
+    const profiles = this.strategyProfiles()
+    const item = profiles.find((entry) => entry.id === session.profileId)
+    const changes = item
+      ? diffMaestroConfigs(maestroDraftBaseline(item, profiles, prepared.config.strategy), prepared.config)
+      : []
     return {
       prepared,
       editing: {
