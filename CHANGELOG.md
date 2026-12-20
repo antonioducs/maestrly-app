@@ -5,6 +5,30 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-20
+
+### Added
+
+- **Bot Fleet environment skill protection and promotion**: shared environment
+  skill folders (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) are
+  now guarded in `write`/`edit`, kept read-only while the environment runs, and
+  filtered through an owner-authorized allowlist so bots cannot leak new skills
+  globally to sibling bots. In **Bot → Settings → Skills**, **Promote to
+  environment** (`bot-own-skill-promote`) copies an active bot-owned skill
+  (including `scripts/`, `templates/`, `references/`, and `assets/`) into the
+  environment's shared skills with script warnings and overwrite confirmation,
+  then archives the bot's copy with its history. See
+  [Bot fleet](docs/bot-fleet.md) and [Security model](docs/security-model.md).
+
+### Fixed
+
+- **Mobile composer buttons above keyboard on long drafts**: caps multiline
+  composer height based on live keyboard overlap, drops the redundant bottom
+  safe-area inset while the keyboard is open, and pins the action bar so Send
+  stays visible on short viewports and lanes. Adds a hide-keyboard button while
+  focused, dismisses the keyboard when tapping empty conversations, and enables
+  interactive keyboard dismissal on new chats.
+
 ## [0.50.0] - 2026-12-18
 
 ### Added
