@@ -5,6 +5,20 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.51.1] - 2026-12-21
+
+### Fixed
+
+- **Isolated Maestro Agent Pools per built-in strategy**: **Balanced**, **Best
+  quality**, **Fast**, and **Economy** now load and save independent Agent Pools
+  in Settings, conversation controls, and delegation (`otherPools` inside
+  `chat.maestro.v1`). Existing installations start with independent copies of
+  their previous pool while keeping the global orchestrator shared, custom
+  profiles unchanged, and conversation overrides as snapshots. Switching
+  strategies with unsaved edits prompts for confirmation, and the configurator
+  keeps untouched destination resources. See
+  [Chat context](docs/chat-context.md) and [Local data](docs/local-data.md).
+
 ## [0.51.0] - 2026-12-20
 
 ### Added
