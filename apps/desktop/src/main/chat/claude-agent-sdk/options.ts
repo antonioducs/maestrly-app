@@ -30,7 +30,7 @@ export function buildClaudeAuxiliaryReasoning(
     model === 'claude-sonnet-5' ||
     model === 'claude-haiku-5-5' ||
     model === 'haiku'
-  // Fable 5.x, Opus 5.5 and Sonnet 5.5 reject disabled. Use the same safe default for unresolved aliases.
+  // Fable 5.x, Opus 5.5+ and Sonnet 5.5+ reject disabled. Use the same safe default for unresolved aliases.
   return canDisable ? { thinking: { type: 'disabled' } } : { effort: 'low' }
 }
 

@@ -134,7 +134,10 @@ it('redacts credentials from public helper diagnostics', async () => {
 it.each([
   ['claude-opus-5-5', undefined],
   ['claude-opus-5-5[1m]', 'off'],
+  ['claude-opus-5-6', undefined],
+  ['claude-opus-5-6[1m]', 'off'],
   ['claude-sonnet-5-5', 'off'],
+  ['claude-sonnet-5-6', 'off'],
   ['claude-fable-5', undefined],
   ['claude-fable-5-1', 'off'],
   ['claude-fable-5-2', 'invalid'],

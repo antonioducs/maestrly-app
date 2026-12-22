@@ -19,6 +19,7 @@ import {
   listClaudeRemoteCatalog,
   onClaudeRemoteCatalogChanged,
   resetClaudeRemoteCatalogForTests,
+  sanitizeClaudeDiscoveredModels,
   sanitizeClaudeRemoteCatalog,
 } from '../../src/main/chat/claude-agent-sdk/model-catalog'
 import { ClaudeSubscriptionManager } from '../../src/main/chat/claude-agent-sdk/manager'
@@ -59,7 +60,7 @@ describe('Claude remote model catalog', () => {
       replaceBuiltInOptions: false,
       options: expect.arrayContaining([
         expect.objectContaining({ model: 'claude-fable-5-1', behavesAs: 'claude-fable-5-2' }),
-        expect.objectContaining({ model: 'claude-opus-4-8', behavesAs: 'claude-opus-5-5' }),
+        expect.objectContaining({ model: 'claude-opus-4-8', behavesAs: 'claude-opus-5-6' }),
       ]),
     })
     expect(JSON.parse(state.disk.get('chat.claude.modelCatalog')!)).toMatchObject({ source: 'models.dev' })
@@ -80,8 +81,8 @@ describe('Claude remote model catalog', () => {
     expect(claudeModelPickerSnapshot()?.options).toMatchObject([
       { model: 'claude-fable-99', behavesAs: 'claude-fable-5-2' },
       { model: 'claude-haiku-99', behavesAs: 'claude-haiku-5-5' },
-      { model: 'claude-opus-99', behavesAs: 'claude-opus-5-5' },
-      { model: 'claude-sonnet-99', behavesAs: 'claude-sonnet-5-5' },
+      { model: 'claude-opus-99', behavesAs: 'claude-opus-5-6' },
+      { model: 'claude-sonnet-99', behavesAs: 'claude-sonnet-5-6' },
     ])
   })
 
@@ -93,8 +94,8 @@ describe('Claude remote model catalog', () => {
     expect(claudeModelPickerSnapshot()?.options?.map((option) => option.model)).toEqual([
       'claude-fable-5-2',
       'claude-haiku-5-5',
-      'claude-opus-5-5',
-      'claude-sonnet-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
     ])
   })
 
@@ -139,8 +140,8 @@ describe('Claude remote model catalog', () => {
     expect((await listClaudeRemoteCatalog()).map((model) => model.id)).toEqual([
       'claude-fable-5-2',
       'claude-haiku-5-5',
-      'claude-opus-5-5',
-      'claude-sonnet-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
     ])
     expect(JSON.parse(state.disk.get('chat.claude.modelCatalog')!).source).toBe('bundled')
   })
@@ -211,5 +212,73 @@ describe('Claude remote model catalog', () => {
       })
     }
     for (const manager of managers) manager.dispose()
+  })
+
+  it('drops inherited supportsFastMode from picker rows newer than the CLI family default', () => {
+    const olderCli = sanitizeClaudeDiscoveredModels([
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: '', supportsFastMode: true },
+      {
+        value: 'claude-opus-5-5',
+        resolvedModel: 'claude-opus-5-5',
+        displayName: 'Opus 5.5',
+        description: '',
+        supportsFastMode: true,
+      },
+      {
+        value: 'claude-opus-5-6',
+        resolvedModel: 'claude-opus-5-6',
+        displayName: 'Opus 5.6',
+        description: '',
+        supportsFastMode: true,
+        supportsEffort: true,
+      },
+      {
+        value: 'claude-opus-5-6[1m]',
+        resolvedModel: 'claude-opus-5-6[1m]',
+        displayName: 'Opus 5.6 (1M)',
+        description: '',
+        supportsFastMode: true,
+      },
+    ])
+    expect(olderCli.find((model) => model.value === 'opus')?.supportsFastMode).toBe(true)
+    expect(olderCli.find((model) => model.value === 'claude-opus-5-5')?.supportsFastMode).toBe(true)
+    expect(olderCli.find((model) => model.value === 'claude-opus-5-6')).not.toHaveProperty('supportsFastMode')
+    expect(olderCli.find((model) => model.value === 'claude-opus-5-6')?.supportsEffort).toBe(true)
+    expect(olderCli.find((model) => model.value === 'claude-opus-5-6[1m]')).not.toHaveProperty('supportsFastMode')
+
+    const newerCli = sanitizeClaudeDiscoveredModels([
+      { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus', description: '' },
+      {
+        value: 'fable',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Fable',
+        description: '',
+        supportsFastMode: true,
+      },
+      {
+        value: 'claude-opus-5-5',
+        resolvedModel: 'claude-opus-5-5',
+        displayName: 'Opus 5.5',
+        description: '',
+        supportsFastMode: true,
+      },
+      {
+        value: 'claude-opus-5-6',
+        resolvedModel: 'claude-opus-5-6',
+        displayName: 'Opus 5.6',
+        description: '',
+        supportsFastMode: true,
+      },
+      {
+        value: 'claude-fable-5-3',
+        resolvedModel: 'claude-fable-5-3',
+        displayName: 'Fable 5.3',
+        description: '',
+        supportsFastMode: true,
+      },
+    ])
+    expect(newerCli.find((model) => model.value === 'claude-opus-5-5')?.supportsFastMode).toBe(true)
+    expect(newerCli.find((model) => model.value === 'claude-opus-5-6')?.supportsFastMode).toBe(true)
+    expect(newerCli.find((model) => model.value === 'claude-fable-5-3')).not.toHaveProperty('supportsFastMode')
   })
 })

@@ -40,7 +40,7 @@ Run `./setup.sh` from this directory on a fresh machine before live use. It
 installs the Codex 0.177.3 npm vendor tree and the Antigravity 1.5.29 binary
 (checked against the desktop registry digest). Skip it if this runtime already
 exists. Claude uses the native binary installed by the repository's locked
-Claude Agent SDK dependency (2.1.330 in this checkout). The desktop installs
+Claude Agent SDK dependency (2.1.354 in this checkout). The desktop installs
 the latest compatible Codex and Antigravity releases rather than these pins, so
 run `node sync-runtime.mjs` after the desktop logins (below). Each live result
 row records the runtime versions in `runtimes`.

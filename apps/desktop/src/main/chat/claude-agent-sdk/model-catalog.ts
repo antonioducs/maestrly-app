@@ -14,8 +14,8 @@ const MAX_MODELS = 200
 // include newer models that this Claude Code version cannot use as behavior defaults.
 const BUNDLED_MODELS: Record<AnthropicModelFamily, string> = {
   fable: 'claude-fable-5-2',
-  opus: 'claude-opus-5-5',
-  sonnet: 'claude-sonnet-5-5',
+  opus: 'claude-opus-5-6',
+  sonnet: 'claude-sonnet-5-6',
   haiku: 'claude-haiku-5-5',
 }
 
@@ -215,6 +215,70 @@ export function recordClaudeModelDefaults(defaults: ClaudeModelDefaults, models:
     const family = familyFor(id)
     if (family && value === family) defaults[family] = id
   }
+}
+
+interface ParsedClaudeModelVersion {
+  family: AnthropicModelFamily
+  major: number
+  minor: number
+}
+
+const CLAUDE_RUNTIME_ALIASES = new Set(['default', 'fable', 'opus', 'sonnet', 'haiku'])
+
+function parseClaudeModelVersion(id: string): ParsedClaudeModelVersion | null {
+  const normalized = id
+    .trim()
+    .toLowerCase()
+    .replace(/\[\d+m\]$/i, '')
+    .replace(/-\d{8}$/, '')
+  const match = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$/.exec(normalized)
+  if (!match) return null
+  return {
+    family: match[1] as AnthropicModelFamily,
+    major: Number(match[2]),
+    minor: Number(match[3] ?? 0),
+  }
+}
+
+function compareClaudeModelVersion(a: ParsedClaudeModelVersion, b: ParsedClaudeModelVersion): number {
+  return a.major - b.major || a.minor - b.minor
+}
+
+/**
+ * Models synthesized through `modelPicker` with `behavesAs` inherit `supportsFastMode` from an older
+ * model the running CLI knows. Fast Mode (`speed: "fast"`) is model-specific on the Anthropic API and
+ * fails with HTTP 400 when unsupported, so drop unverified `supportsFastMode` from concrete rows newer
+ * than the CLI's native default for their family.
+ */
+export function sanitizeClaudeDiscoveredModels(models: readonly ModelInfo[]): ModelInfo[] {
+  const nativeDefaults: Partial<Record<AnthropicModelFamily, ParsedClaudeModelVersion>> = {}
+  for (const model of models) {
+    const alias = model.value
+      .trim()
+      .toLowerCase()
+      .replace(/\[\d+m\]$/i, '')
+    if (!CLAUDE_RUNTIME_ALIASES.has(alias)) continue
+    const resolved = model.resolvedModel ? parseClaudeModelVersion(model.resolvedModel) : null
+    if (!resolved) continue
+    const existing = nativeDefaults[resolved.family]
+    if (!existing || compareClaudeModelVersion(resolved, existing) > 0) {
+      nativeDefaults[resolved.family] = resolved
+    }
+  }
+  return models.map((model) => {
+    if (model.supportsFastMode !== true) return model
+    const value = model.value
+      .trim()
+      .toLowerCase()
+      .replace(/\[\d+m\]$/i, '')
+    if (CLAUDE_RUNTIME_ALIASES.has(value)) return model
+    const parsed = parseClaudeModelVersion(model.resolvedModel ?? model.value)
+    if (!parsed) return model
+    const ceiling = nativeDefaults[parsed.family] ?? parseClaudeModelVersion(BUNDLED_MODELS[parsed.family])
+    if (!ceiling || compareClaudeModelVersion(parsed, ceiling) <= 0) return model
+    const { supportsFastMode: _unverifiedFastMode, ...sanitized } = model
+    return sanitized
+  })
 }
 
 export function claudeModelPickerSnapshot(defaults?: ClaudeModelDefaults): NonNullable<Settings['modelPicker']> | null {

@@ -15,7 +15,9 @@ const all: ChatProviderKind[] = ['anthropic', 'openai', 'openai-responses', ...C
 const astra: ChatProviderKind[] = ['codex-subscription', 'openai-responses', 'cursor-subscription']
 const profiles = [
   { folder: 'claude-opus-5-5', aliases: ['anthropic/claude-opus-5.5'], kinds: all },
+  { folder: 'claude-opus-5-6', aliases: ['anthropic/claude-opus-5.6'], kinds: all },
   { folder: 'claude-sonnet-5-5', aliases: ['anthropic/claude-sonnet-5.5'], kinds: all },
+  { folder: 'claude-sonnet-5-6', aliases: ['anthropic/claude-sonnet-5.6'], kinds: all },
   { folder: 'claude-fable-5-2', aliases: ['anthropic/claude-fable-5.2'], kinds: all },
   { folder: 'gemini-4-carbon', aliases: ['google/gemini-4-carbon', 'models/gemini-4-carbon'], kinds: all },
   { folder: 'gpt-6.3-astra', aliases: ['gpt-6.2-astra', 'gpt-6.2-sol'], kinds: astra },

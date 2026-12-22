@@ -1724,6 +1724,146 @@ describe('Claude official chat runner', () => {
     expect(manager.queries[0].interrupt).not.toHaveBeenCalled()
   })
 
+  it('compacts on a synthetic Prompt is too long envelope without leaking the diagnostic into the bubble', async () => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, { cwd: '/repo' })
+    upsertChatMessage({
+      id: 'user-prompt-too-long',
+      conversationId: conversation.id,
+      role: 'user',
+      parts: [{ type: 'text', id: 'text-prompt-too-long', text: 'Continue cleanly.' }],
+      createdAt: 1,
+    })
+
+    const capturedPrompts: string[] = []
+    let attempt = 0
+    const queries: Array<{ close: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn> }> = []
+    const manager = {
+      assertAccountIdentity: vi.fn(),
+      assertSubscriptionRuntimeAccount: vi.fn(),
+      deleteManagedSession: vi.fn(async () => {}),
+      createQuery: vi.fn((params: { prompt: AsyncIterable<unknown> }) => {
+        const currentAttempt = attempt++
+        const close = vi.fn()
+        const interrupt = vi.fn(async () => {})
+        queries.push({ close, interrupt })
+        const readPrompt = (async () => {
+          const texts: string[] = []
+          for await (const item of params.prompt) {
+            const content = (item as { message?: { content?: unknown } })?.message?.content
+            if (typeof content === 'string') texts.push(content)
+            else if (Array.isArray(content)) {
+              for (const part of content) {
+                if (part && typeof part === 'object' && 'text' in part && typeof part.text === 'string') {
+                  texts.push(part.text)
+                }
+              }
+            }
+          }
+          capturedPrompts[currentAttempt] = texts.join('\n')
+        })()
+        return {
+          close,
+          interrupt,
+          initializationResult: vi.fn(async () => ({ account: { apiProvider: 'firstParty' } })),
+          getContextUsage: vi.fn(async () => ({
+            totalTokens: currentAttempt === 0 ? 1_118_285 : 123_022,
+            maxTokens: 1_000_000,
+            percentage: currentAttempt === 0 ? 111.8 : 12.3,
+            model: 'claude-opus-5-6',
+          })),
+          async *[Symbol.asyncIterator](): AsyncIterator<SDKMessage> {
+            await readPrompt
+            if (currentAttempt === 0) {
+              yield {
+                type: 'assistant',
+                uuid: 'prompt-too-long-synthetic-uuid',
+                session_id: 'claude-overflow-old',
+                parent_tool_use_id: null,
+                error: 'invalid_request',
+                is_api_error_message: true,
+                api_error: 'prompt_too_long',
+                message: {
+                  id: 'prompt-too-long-synthetic-id',
+                  type: 'message',
+                  role: 'assistant',
+                  model: '<synthetic>',
+                  content: [{ type: 'text', text: 'Prompt is too long' }],
+                  stop_reason: 'stop_sequence',
+                  stop_sequence: '',
+                  usage: {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                    cache_read_input_tokens: 0,
+                  },
+                },
+              } as unknown as SDKMessage
+              throw new Error('Claude Code returned an error result: Prompt is too long')
+            }
+            yield {
+              type: 'assistant',
+              uuid: 'recovered-assistant-uuid',
+              session_id: 'claude-overflow-fresh',
+              parent_tool_use_id: null,
+              message: {
+                id: 'recovered-assistant-msg',
+                type: 'message',
+                role: 'assistant',
+                model: 'claude-opus-5-6',
+                content: [{ type: 'text', text: 'Recovered cleanly after compaction.' }],
+                stop_reason: 'end_turn',
+                stop_sequence: null,
+                usage: {
+                  input_tokens: 10,
+                  output_tokens: 12,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                },
+              },
+            } as unknown as SDKMessage
+            yield resultMessage('claude-overflow-fresh')
+          },
+        }
+      }),
+    }
+
+    const compactHistory = vi.fn(async () => ({ summary: 'Compacted summary.' }))
+    const events: Array<{ kind: string; [key: string]: unknown }> = []
+
+    const outcome = await runClaudeChat({
+      conversationId: conversation.id,
+      projectId: workspace.id,
+      cwd: '/repo',
+      selection: { providerId: 'builtin_claude_subscription', modelId: 'claude-opus-5-6' },
+      mode: 'agent',
+      permMode: 'ask',
+      manager: manager as unknown as ClaudeSubscriptionManager,
+      accountIdentity: identity,
+      broker: { assert: vi.fn(), on: vi.fn() } as never,
+      questionBroker: { ask: vi.fn() } as never,
+      emit: (event) => events.push(event),
+      signal: new AbortController().signal,
+      contextWindow: 1_000_000,
+      compactHistory,
+    })
+
+    expect(outcome.sessionId).toBe('claude-overflow-fresh')
+    expect(compactHistory).toHaveBeenCalledOnce()
+    expect(queries).toHaveLength(2)
+    expect(capturedPrompts[1]).not.toContain('Prompt is too long')
+    const assistant = listChatMessages(conversation.id).find((message) => message.role === 'assistant')
+    expect(assistant?.error).toBeUndefined()
+    const texts = (assistant?.parts ?? [])
+      .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
+      .map((part) => part.text)
+    expect(texts).toEqual(['Recovered cleanly after compaction.'])
+    expect(
+      events.some((event) => event.kind === 'text-delta' && String(event.delta).includes('Prompt is too long'))
+    ).toBe(false)
+    expect(events.at(-1)?.kind).toBe('finish')
+  })
+
   it('submits and releases a plan with strict Maestrly-only tools, complete tool state and resumable UUIDs', async () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, { cwd: '/repo' })

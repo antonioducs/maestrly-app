@@ -9,6 +9,7 @@ import {
   isClaudeAuthenticationRequired,
   isClaudeModelUnavailable,
   isClaudeOAuthRefreshContention,
+  isClaudePromptTooLong,
   redactClaudeCredentials,
 } from '../../src/main/chat/claude-agent-sdk/errors'
 
@@ -113,5 +114,35 @@ describe('Claude Agent SDK error sanitization', () => {
       'Claude model “claude-fable-5-1” is not available'
     )
     expect(isClaudeModelUnavailable('network timeout')).toBe(false)
+  })
+
+  it('classifies prompt-too-long only from SDK error envelopes and failure results, never model prose', () => {
+    expect(
+      isClaudePromptTooLong({
+        type: 'assistant',
+        error: 'invalid_request',
+        api_error: 'prompt_too_long',
+        message: { content: [{ type: 'text', text: 'Prompt is too long' }] },
+      })
+    ).toBe(true)
+    expect(
+      isClaudePromptTooLong({
+        type: 'assistant',
+        error: 'invalid_request',
+        message: { content: [{ type: 'text', text: 'Prompt is too long' }] },
+      })
+    ).toBe(true)
+    expect(
+      isClaudePromptTooLong({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'Prompt is too long' }] },
+      })
+    ).toBe(false)
+    expect(
+      isClaudePromptTooLong({ type: 'result', subtype: 'success', is_error: true, result: 'Prompt is too long' })
+    ).toBe(true)
+    expect(
+      isClaudePromptTooLong({ type: 'result', subtype: 'success', is_error: false, result: 'Prompt is too long' })
+    ).toBe(false)
   })
 })

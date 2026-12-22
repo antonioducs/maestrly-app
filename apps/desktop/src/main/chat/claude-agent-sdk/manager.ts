@@ -38,6 +38,7 @@ import {
   listClaudeRemoteCatalog,
   onClaudeRemoteCatalogChanged,
   recordClaudeModelDefaults,
+  sanitizeClaudeDiscoveredModels,
 } from './model-catalog'
 import { broadcast } from '../../window-ipc'
 import { CLAUDE_CODE_COMPATIBLE_VERSION, isCompatibleClaudeCodeVersion } from './version'
@@ -45,7 +46,7 @@ import { withSubscriptionAccount } from '../../../shared/chat'
 import { CLAUDE_SUBSCRIPTION_PROVIDER_ID as CLAUDE_SUBSCRIPTION_BASE_PROVIDER_ID } from '../../../shared/subagent-profiles'
 import { getSubscriptionFailoverRouter } from '../subscription-failover/router'
 
-export const CLAUDE_AGENT_SDK_VERSION = '0.3.330'
+export const CLAUDE_AGENT_SDK_VERSION = '0.3.354'
 export { CLAUDE_CODE_COMPATIBLE_VERSION, isCompatibleClaudeCodeVersion }
 const CLAUDE_PROFILE_DIRECTORY = 'claude-agent-sdk'
 const CLAUDE_SIGNED_OUT_MARKER = '.maestrly-signed-out'
@@ -1330,7 +1331,7 @@ export class ClaudeSubscriptionManager {
         ? failure
         : new ClaudeSubscriptionError('claude-auth-failed', 'Claude Code did not report any available model.')
     }
-    const models = [...union.values()]
+    const models = sanitizeClaudeDiscoveredModels([...union.values()])
     this.assertAccountIdentity(identity)
     // Caching a list a refresh contention cut short would hide those models; the next request probes again.
     if (!contended) this.cachedModels = models.map((model) => ({ ...model }))
