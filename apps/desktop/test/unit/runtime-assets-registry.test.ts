@@ -175,8 +175,8 @@ describe('runtime asset registry', () => {
         executablePath: 'claude',
       })
     }
-    expect(definition.targets['linux-arm64']?.maxDownloadBytes).toBeGreaterThanOrEqual(176_189_557)
-    expect(definition.targets['linux-x64']?.maxDownloadBytes).toBeGreaterThanOrEqual(175_385_311)
+    expect(definition.targets['linux-arm64']?.maxDownloadBytes).toBeGreaterThanOrEqual(170_237_569)
+    expect(definition.targets['linux-x64']?.maxDownloadBytes).toBeGreaterThanOrEqual(165_696_364)
   })
 
   it('pins the Antigravity CLI for every desktop target', () => {

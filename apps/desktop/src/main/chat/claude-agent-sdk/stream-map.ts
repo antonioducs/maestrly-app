@@ -173,7 +173,9 @@ export function createClaudeStreamMapper(
 
   const pushAssistant = (message: Extract<SDKMessage, { type: 'assistant' }>): ChatStreamEvent[] => {
     lastAssistantUuid = message.uuid
-    lastAssistantModelId = message.message.model
+    if (!message.error && message.message.model && message.message.model !== '<synthetic>') {
+      lastAssistantModelId = message.message.model
+    }
     latestAssistantUsage = normalizeClaudeUsage(message.message.usage)
     assistantUsageByMessageId.set(message.message.id, latestAssistantUsage)
     const events: ChatStreamEvent[] = []

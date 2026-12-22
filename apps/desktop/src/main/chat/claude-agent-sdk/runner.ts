@@ -83,6 +83,7 @@ import {
   claudeSubscriptionErrorMessage,
   isClaudeAuthenticationRequired,
   isClaudeOAuthRefreshContention,
+  isClaudePromptTooLong,
   redactClaudeCredentials,
 } from './errors'
 import {
@@ -1752,7 +1753,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
           observeContext({ usedTokens: totalTokens, modelContextWindow: maxTokens || undefined, quality: 'measured' })
           return true
         }
-        const requestPortableCompaction = (): boolean => {
+        const requestPortableCompaction = (force = false): boolean => {
           const runtimeContextWindow = context?.maxTokens ?? 0
           const compactionWindow =
             portableContextWindow > 0 && runtimeContextWindow > 0
@@ -1762,10 +1763,9 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
             portableCompactionRequested ||
             state.planSubmitted ||
             inTurnCompactions >= MAX_IN_TURN_COMPACTIONS ||
-            compactionWindow <= 0 ||
             !args.compactHistory ||
-            !context ||
-            context.totalTokens / compactionWindow < IN_TURN_COMPACT_RATIO
+            (!force &&
+              (compactionWindow <= 0 || !context || context.totalTokens / compactionWindow < IN_TURN_COMPACT_RATIO))
           ) {
             return false
           }
@@ -1875,17 +1875,32 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
               // Local quota diagnostics are not model prose; a later rate event may
               // confirm them. Preserve usage but keep intermediate errors out of the bubble.
               // An OAuth refresh contention becomes a retry or the turn's error instead.
-              if (
-                sdkMessage.error !== 'rate_limit' &&
-                sdkMessage.error !== 'billing_error' &&
-                !(sdkMessage.error && isClaudeOAuthRefreshContention(sdkMessage))
-              ) {
+              const suppressBubbleDiagnostic =
+                sdkMessage.error === 'rate_limit' ||
+                sdkMessage.error === 'billing_error' ||
+                Boolean(sdkMessage.error && isClaudeOAuthRefreshContention(sdkMessage))
+              if (sdkMessage.error && !suppressBubbleDiagnostic) {
+                const promptTooLong = isClaudePromptTooLong(sdkMessage)
+                const canCheckCompaction =
+                  (sdkMessage.message.stop_reason != null && sdkMessage.message.stop_reason !== 'tool_use') ||
+                  promptTooLong
+                if (canCheckCompaction) {
+                  if (!contextCapturedMessageIds.has(sdkMessage.message.id) && (await captureContext())) {
+                    contextCapturedMessageIds.add(sdkMessage.message.id)
+                  }
+                  // Keep recoverable overflow diagnostics (such as "Prompt is too long") out of the
+                  // assistant bubble and compacted continuation history.
+                  if (requestPortableCompaction(promptTooLong)) break
+                }
+              }
+              if (!suppressBubbleDiagnostic) {
                 applyMappedEvents(mapped)
                 backgroundPrefix.closeAll()
                 persist()
                 backgroundPrefix.notifyAfterPersist()
               }
               if (
+                !sdkMessage.error &&
                 sdkMessage.message.stop_reason != null &&
                 sdkMessage.message.stop_reason !== 'tool_use' &&
                 !contextCapturedMessageIds.has(sdkMessage.message.id) &&

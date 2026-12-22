@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "maestrly-opus-5-6",
+  "profileVersion": 1,
+  "match": { "aliases": ["anthropic/claude-opus-5.6"] },
+  "bindings": [
+    {
+      "providerKind": "*",
+      "overrides": {
+        "identity": { "behaviorProfileId": "maestrly-opus-5.6-v1" },
+        "prompts": { "styleAndWork": "prompt.md" }
+      }
+    }
+  ]
+}

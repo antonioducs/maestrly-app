@@ -191,7 +191,7 @@ const codexTargets = targetRecord(codex, ([id, , , digest]) =>
  * Claude Code the installed Agent SDK bundles (its package.json `claudeCodeVersion`): the version a bot image ships,
  * and the minimum a bot's managed installation may run. Managed only on the Linux targets bots run on.
  */
-export const CLAUDE_CODE_PINNED_VERSION = '2.1.330'
+export const CLAUDE_CODE_PINNED_VERSION = '2.1.354'
 export type ClaudeCodeTargetId = 'linux-arm64' | 'linux-x64'
 export const CLAUDE_CODE_TARGET_LAYOUT: Readonly<Record<ClaudeCodeTargetId, { readonly suffix: string }>> =
   Object.freeze({
@@ -233,16 +233,16 @@ export function createClaudeCodeTarget(
 /** npm metadata of the pinned `@anthropic-ai/claude-code-<platform>` packages; archive sizes measured. */
 const claudeCodePins: Readonly<Record<ClaudeCodeTargetId, RuntimeArtifactMetadata>> = {
   'linux-arm64': {
-    sha512Base64: 'V4yanAY5EA5UpwwRPtjSfqDbNqAlUJeVn3NYZw2AgmRHjdpSsLtHAzbxRXfkAnbjwTXzE0uedjQxUY02ARPcsA==',
-    downloadBytes: 176_189_557,
-    maxDownloadBytes: downloadCap(176_189_557),
-    unpackedBytes: 379_971_594,
+    sha512Base64: '7NuhmtpsLy/A4SAg7MU1StPMSjnu20Ax1tB3Y22a1rinZR9bh2xl58eqotU8hltbcrQfrhvHkeUa0tfPl0TL4A==',
+    downloadBytes: 170_237_569,
+    maxDownloadBytes: downloadCap(170_237_569),
+    unpackedBytes: 350_546_074,
   },
   'linux-x64': {
-    sha512Base64: '9Gn+V7DtJ8M1nztP9CeDVl9g3RtrepI7rOFTyPRRnZe8D6zebIHKmC7OvBauucuAP0X0k85SDN/LPVZyjsGezQ==',
-    downloadBytes: 175_385_311,
-    maxDownloadBytes: downloadCap(175_385_311),
-    unpackedBytes: 381_121_626,
+    sha512Base64: '+e00FMo3DM/JLED7xUdhsT7DGKgzGuCuFQ4TsRxb0OqI2YJUKj2t6T4xUln5WAm3LEb9EMXOGCgA2hiUfhMDzQ==',
+    downloadBytes: 165_696_364,
+    maxDownloadBytes: downloadCap(165_696_364),
+    unpackedBytes: 326_362_362,
   },
 }
 const claudeCodeTargets = Object.freeze(

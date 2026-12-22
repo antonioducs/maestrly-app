@@ -192,7 +192,9 @@ describe('harness parity: behavioral profiles', () => {
   // predecessor sizes so later edits to those profiles cannot silently increase the budgets.
   it.each([
     ['claude-opus-5-5', 1615],
+    ['claude-opus-5-6', 1615],
     ['claude-sonnet-5-5', 1998],
+    ['claude-sonnet-5-6', 1998],
     ['claude-fable-5-2', 891],
     ['gpt-6.3-astra', 1567],
     ['gemini-4-carbon', 1998],

@@ -18,7 +18,7 @@ vi.mock('../../src/main/store', () => ({
 import { listCatalogProviderModelIds } from '../../src/main/chat/model-meta'
 import { resetClaudeRemoteCatalogForTests } from '../../src/main/chat/claude-agent-sdk/model-catalog'
 
-const bundledIds = ['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5']
+const bundledIds = ['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6']
 beforeEach(() => {
   resetClaudeRemoteCatalogForTests()
   vi.mocked(listCatalogProviderModelIds).mockReset().mockResolvedValue([])
@@ -170,7 +170,7 @@ describe('Claude subscription manager', () => {
       },
       accountEpoch: 1,
       cliVersion: '2.1.263',
-      sdkVersion: '0.3.330',
+      sdkVersion: '0.3.354',
     })
     expect(status.accountFingerprint).toMatch(/^sha256:[a-f0-9]{64}$/)
     expect(JSON.stringify(status)).not.toContain('keychain-selector-only')
@@ -944,7 +944,15 @@ describe('Claude subscription manager', () => {
   })
 
   describe('with a managed runtime selection', () => {
-    function probingQueryFactory(models = [{ value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus' }]) {
+    function probingQueryFactory(
+      models: Array<{
+        value: string
+        resolvedModel: string
+        displayName: string
+        supportsFastMode?: boolean
+        supportsEffort?: boolean
+      }> = [{ value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus' }]
+    ) {
       const close = vi.fn()
       const supportedModels = vi.fn(async () => models)
       const queryFactory = vi.fn((_params: { options?: { pathToClaudeCodeExecutable?: string } }) => ({
@@ -981,7 +989,7 @@ describe('Claude subscription manager', () => {
             options: [
               { model: 'claude-fable-5-2', behavesAs: fable },
               { model: 'claude-fable-6', behavesAs: fable },
-              { model: 'claude-opus-6', behavesAs: 'claude-opus-5-5' },
+              { model: 'claude-opus-6', behavesAs: 'claude-opus-5-6' },
             ],
           },
         },
@@ -1021,7 +1029,29 @@ describe('Claude subscription manager', () => {
       expect(queryFactory.mock.lastCall?.[0].options).toMatchObject(picker('claude-opus-5', 'claude-sonnet-5'))
       manager.runtimeChanged()
       manager.createQuery({ prompt: '' }).close()
-      expect(queryFactory.mock.lastCall?.[0].options).toMatchObject(picker('claude-opus-5-5', 'claude-sonnet-5-5'))
+      expect(queryFactory.mock.lastCall?.[0].options).toMatchObject(picker('claude-opus-5-6', 'claude-sonnet-5-6'))
+    })
+
+    it('drops inherited supportsFastMode when an older CLI synthesizes a newer model through behavesAs', async () => {
+      vi.mocked(listCatalogProviderModelIds).mockResolvedValue(['claude-opus-5-6'])
+      const { queryFactory } = probingQueryFactory([
+        { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', supportsFastMode: true },
+        {
+          value: 'claude-opus-5-6',
+          resolvedModel: 'claude-opus-5-6',
+          displayName: 'Opus 5.6',
+          supportsFastMode: true,
+          supportsEffort: true,
+        },
+      ])
+      const { manager } = fixture({ queryFactory: queryFactory as never })
+      const models = await manager.listModels()
+      expect(models.find((model) => model.value === 'opus')?.supportsFastMode).toBe(true)
+      expect(models.find((model) => model.value === 'claude-opus-5-6')).toMatchObject({
+        value: 'claude-opus-5-6',
+        supportsEffort: true,
+      })
+      expect(models.find((model) => model.value === 'claude-opus-5-6')?.supportsFastMode).toBeUndefined()
     })
 
     it('runs each query on the executable it retained and releases it once when the query closes', () => {

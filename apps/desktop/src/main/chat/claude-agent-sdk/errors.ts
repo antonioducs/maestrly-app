@@ -102,6 +102,14 @@ export function claudeOAuthRefreshContentionMessage(error: unknown): string | nu
   return null
 }
 
+const PROMPT_TOO_LONG = [/\bprompt is too long\b/i, /\bprompt_too_long\b/i]
+
+/** Whether a synthetic SDK error envelope or failure result reports an oversized prompt. */
+export function isClaudePromptTooLong(error: unknown): boolean {
+  if (isRecord(error) && (error.api_error === 'prompt_too_long' || error.apiError === 'prompt_too_long')) return true
+  return sdkFailureDiagnosticEntries(error).some((entry) => PROMPT_TOO_LONG.some((pattern) => pattern.test(entry)))
+}
+
 /**
  * Terminal subscription authentication failures require an explicit login. Keep
  * this classification shared by probes and chat turns so stale CLI auth status

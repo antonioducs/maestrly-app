@@ -129,12 +129,34 @@
   },
   {
     "input": {
+      "requestedModelId": "claude-opus-5-6"
+    },
+    "reason": "matched-requested-model",
+    "profile": {
+      "id": "maestrly-opus-5.6-v1",
+      "targetModelId": "claude-opus-5-6",
+      "progressMode": "default"
+    }
+  },
+  {
+    "input": {
       "requestedModelId": "claude-sonnet-5-5"
     },
     "reason": "matched-requested-model",
     "profile": {
       "id": "maestrly-sonnet-5.5-v1",
       "targetModelId": "claude-sonnet-5-5",
+      "progressMode": "default"
+    }
+  },
+  {
+    "input": {
+      "requestedModelId": "claude-sonnet-5-6"
+    },
+    "reason": "matched-requested-model",
+    "profile": {
+      "id": "maestrly-sonnet-5.6-v1",
+      "targetModelId": "claude-sonnet-5-6",
       "progressMode": "default"
     }
   },
