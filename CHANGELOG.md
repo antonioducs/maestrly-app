@@ -5,6 +5,23 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.51.2] - 2026-12-22
+
+### Fixed
+
+- **Claude Agent SDK `0.3.354`, Claude Code `2.1.354`, and Opus 5.6
+  hardening**: updates `@anthropic-ai/claude-agent-sdk` to `0.3.354` and the
+  pinned Claude Code CLI to `2.1.354` (with updated `THIRD_PARTY_NOTICES.md` and
+  Linux `arm64`/`x64` hashes), moves bundled Claude defaults and harness
+  profiles to `claude-opus-5-6` and `claude-sonnet-5-6`, strips inherited
+  `supportsFastMode` when a model is newer than an older CLI's native default
+  (preventing HTTP 400 `speed: "fast"` errors), and catches synthetic
+  `Prompt is too long` envelopes before emitting assistant text so portable
+  in-turn compaction can run and `model: "<synthetic>"` is ignored in model
+  tracking. Also updates the dependency audit allowlist by dropping the stale
+  `glob` (`GHSA-c6wh-w8c3-cv3g`) entry and recording the build-time-only `plist`
+  `3.1.0` (`GHSA-rwwr-mcmf-whxp`) exception.
+
 ## [0.51.1] - 2026-12-21
 
 ### Fixed
