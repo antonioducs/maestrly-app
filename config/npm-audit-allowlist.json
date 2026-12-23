@@ -76,6 +76,20 @@
       "reason": "Unreachable in mobile and absent from desktop: css-what 6.2.2 is pulled in only through @maestrly/mobile -> react-native-svg 15.16.0 (also a peer dependency of react-native-marked 8.3.4) -> css-select 5.2.2 (^5.1.0). Inside react-native-svg, css-select and css-what are imported only by the react-native-svg/css sub-package (SvgCss/SvgCssUri/inlineStyles), which neither apps/mobile nor react-native-marked imports (they use only core SVG primitives and SvgXml/SvgFromXml from react-native-svg). All three advisories are fixed only in css-what 8.1.0, which is pure ESM and incompatible with css-select 5.2.2 (^6.1.0, CommonJS); css-select 6.x/7.x are also pure ESM, and the latest react-native-svg 15.16.2 still requires css-select ^5.1.0. Remove once react-native-svg migrates to a patched css-select/css-what."
     },
     {
+      "package": "domutils",
+      "path": "node_modules/domutils",
+      "advisories": [
+        "GHSA-42h4-gpjh-8xhf",
+        "GHSA-5pwf-qwq7-cwxj",
+        "GHSA-67qx-9g9r-35qr",
+        "GHSA-f3vc-4w2g-4762",
+        "GHSA-pvqx-4ghw-x6gp",
+        "GHSA-qx47-vpjg-465w"
+      ],
+      "expiresOn": "2027-01-22",
+      "reason": "Unreachable in mobile and absent from desktop: domutils 3.2.2 is pulled in only through @maestrly/mobile -> react-native-svg 15.16.0 (also a peer dependency of react-native-marked 8.3.4) -> css-select 5.2.2 (^5.1.0). Inside react-native-svg, css-select and domutils are imported only by the react-native-svg/css sub-package (SvgCss/SvgCssUri/inlineStyles), which neither apps/mobile nor react-native-marked imports (they use only core SVG primitives and SvgXml/SvgFromXml from react-native-svg). All six advisories affect domutils <=4.0.2 and are fixed only in domutils >=4.1.0 (4.1.2), which is pure ESM and incompatible with css-select 5.2.2 (^3.0.1, CommonJS); css-select 6.x/7.x are also pure ESM, and the latest react-native-svg 15.16.2 still requires css-select ^5.1.0. Remove once react-native-svg migrates to a patched css-select/domutils."
+    },
+    {
       "package": "protobufjs",
       "path": "apps/desktop/runtime-assets/local-ml/node_modules/protobufjs",
       "advisories": [

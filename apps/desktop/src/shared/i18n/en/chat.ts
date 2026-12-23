@@ -586,6 +586,7 @@ export default {
     peerDisabled: 'Conversation disabled',
     peerEmpty: 'No bot matches “{{query}}”',
     peerChipTitle: 'Talk to {{name}}',
+    peerChipTitleEnvironment: 'Talk to {{name}} ({{environment}})',
     remove: 'Remove',
     stop: 'Stop',
     send: 'Send',

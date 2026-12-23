@@ -8,7 +8,7 @@ import {
 import type { FleetBot, FleetSelection, FleetSelectionOption } from '@maestrly/bot-fleet-protocol'
 import type { FleetOutgoingAttachment } from '../../../preload/api-fleet'
 import type { ChatSlashCommand } from '../../../shared/chat'
-import type { PeerMentionOption } from '../../../shared/chat-peer-mentions'
+import { isDuplicatePeerName, type PeerMentionOption } from '../../../shared/chat-peer-mentions'
 import { ChatComposer, type UIAttachment } from '@/components/chat/ChatComposer'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { ChatPlusMenu } from '@/components/chat/ChatPlusMenu'
@@ -150,15 +150,18 @@ export function BotComposer({
   const withEnvironments = hasEnvironments(fleet.state.connection)
   const peers = useMemo<PeerMentionOption[]>(
     () =>
-      peerGroups(snapshotBots, withEnvironments ? botEnvironments(snapshotEnvironments) : undefined, bot.id)
-        .flatMap((group) => group.bots)
-        .map((peer) => ({
-          id: peer.id,
-          name: peer.name,
-          role: peer.role,
-          tint: peer.tint,
-          enabled: bot.talksTo.includes(peer.id),
-        })),
+      peerGroups(snapshotBots, withEnvironments ? botEnvironments(snapshotEnvironments) : undefined, bot.id).flatMap(
+        (group) =>
+          group.bots.map((peer) => ({
+            id: peer.id,
+            name: peer.name,
+            role: peer.role,
+            tint: peer.tint,
+            avatar: peer.avatar,
+            environment: group.environment?.name ?? null,
+            enabled: bot.talksTo.includes(peer.id),
+          }))
+      ),
     [snapshotBots, snapshotEnvironments, withEnvironments, bot.id, bot.talksTo]
   )
   const [peerConfirm, setPeerConfirm] = useState<PeerConfirm | null>(null)
@@ -556,8 +559,19 @@ export function BotComposer({
       )}
       {peerConfirm && (
         <ConfirmDialog
-          title={t('composer.peerConfirm.title', { name: peerConfirm.peer.name })}
-          message={t('composer.peerConfirm.message', { name: peerConfirm.peer.name, bot: bot.name })}
+          title={t('composer.peerConfirm.title', {
+            name:
+              peerConfirm.peer.environment && isDuplicatePeerName(peers, peerConfirm.peer.name)
+                ? `${peerConfirm.peer.name} (${peerConfirm.peer.environment})`
+                : peerConfirm.peer.name,
+          })}
+          message={t('composer.peerConfirm.message', {
+            name:
+              peerConfirm.peer.environment && isDuplicatePeerName(peers, peerConfirm.peer.name)
+                ? `${peerConfirm.peer.name} (${peerConfirm.peer.environment})`
+                : peerConfirm.peer.name,
+            bot: bot.name,
+          })}
           confirmLabel={t('composer.peerConfirm.confirm')}
           cancelLabel={t('composer.peerConfirm.cancel')}
           busy={peerConfirm.busy}

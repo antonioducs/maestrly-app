@@ -6,10 +6,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import {
+  FLEET_BOT_AVATARS_FEATURE,
+  FLEET_ENVIRONMENTS_FEATURE,
   FLEET_GATEWAY_ROUTES,
   FLEET_PARALLEL_TURNS_FEATURE,
   FLEET_PEER_CONVERSATIONS_FEATURE,
   fleetBotSchema,
+  fleetEnvironmentSchema,
   fleetGatewayEventSchema,
   fleetPeerThreadSchema,
   fleetSendMessageRequestSchema,
@@ -25,6 +28,14 @@ import { removeTempDirEventually } from './helpers/temp-cleanup'
 
 const desktop = fileURLToPath(new URL('../..', import.meta.url))
 const MINUTE = 60_000
+const AVATAR_PNG_A = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+  'base64'
+)
+const AVATAR_PNG_B = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+)
 
 type Fixture = {
   page: Page
@@ -46,7 +57,10 @@ type Fixture = {
  * A bot that talks with another one in conversations of their own, behind a gateway that keeps them. With `orion`, a
  * third bot that Atlas may not talk to yet.
  */
-async function withThreads(run: (fixture: Fixture) => Promise<void>, { orion: withOrion = false } = {}) {
+async function withThreads(
+  run: (fixture: Fixture) => Promise<void>,
+  { orion: withOrion = false, environments: withEnvironments = false } = {}
+) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'maestrly-peer-threads-'))
   const now = Date.now()
   const ago = (minutes: number) => new Date(now - minutes * MINUTE).toISOString()
@@ -57,9 +71,10 @@ async function withThreads(run: (fixture: Fixture) => Promise<void>, { orion: wi
     role: '',
     instructions: '',
     tint: '#5b7cfa',
+    ...(withEnvironments ? { environmentId: 'env-alpha' } : {}),
     ceiling: 'auto',
     selection: null,
-    talksTo: ['nina'],
+    talksTo: withEnvironments ? ['nina', 'reviewer-a'] : ['nina'],
     paused: false,
     lifecycle: 'running',
     setup: { step: 'ready', error: null, errorMessage: null },
@@ -76,15 +91,78 @@ async function withThreads(run: (fixture: Fixture) => Promise<void>, { orion: wi
     createdAt: at,
     updatedAt: at,
   })
-  const nina = fleetBotSchema.parse({ ...bot, id: 'nina', name: 'Nina', tint: '#13a394', talksTo: ['atlas'] })
+  const nina = fleetBotSchema.parse({
+    ...bot,
+    id: 'nina',
+    name: 'Nina',
+    tint: '#13a394',
+    ...(withEnvironments ? { environmentId: 'env-alpha', avatar: '0123456789abcdef' } : {}),
+    talksTo: ['atlas'],
+  })
   let orion = fleetBotSchema.parse({
     ...bot,
     id: 'orion',
     name: 'Orion',
     role: 'Infra and deploys',
     tint: '#e0a030',
+    ...(withEnvironments ? { environmentId: 'env-beta' } : {}),
     talksTo: [],
   })
+  const reviewerAlpha = fleetBotSchema.parse({
+    ...bot,
+    id: 'reviewer-a',
+    name: 'Reviewer',
+    role: 'Scripts',
+    tint: '#9b6bff',
+    environmentId: 'env-alpha',
+    avatar: 'aaaaaaaaaaaaaaaa',
+    talksTo: ['atlas'],
+  })
+  let reviewerBeta = fleetBotSchema.parse({
+    ...bot,
+    id: 'reviewer-b',
+    name: 'Reviewer',
+    role: 'Thumbnails',
+    tint: '#e06b50',
+    environmentId: 'env-beta',
+    avatar: 'bbbbbbbbbbbbbbbb',
+    talksTo: [],
+  })
+  const environments = withEnvironments
+    ? [
+        fleetEnvironmentSchema.parse({
+          id: 'env-alpha',
+          name: 'Studio Alpha',
+          lifecycle: 'running',
+          setup: { step: 'ready', error: null, errorMessage: null },
+          resources: { memoryBytes: 512 * 1024 ** 2, memoryLimitBytes: 2 * 1024 ** 3, cpuPercent: 2, startedAt: at },
+          memoryLimitBytes: null,
+          appVersion: '0.21.0',
+          capabilities: [FLEET_ENVIRONMENTS_FEATURE, FLEET_BOT_AVATARS_FEATURE],
+          botIds: ['atlas', 'nina', 'reviewer-a'],
+          createdAt: at,
+          updatedAt: at,
+        }),
+        fleetEnvironmentSchema.parse({
+          id: 'env-beta',
+          name: 'Studio Beta',
+          lifecycle: 'running',
+          setup: { step: 'ready', error: null, errorMessage: null },
+          resources: { memoryBytes: 512 * 1024 ** 2, memoryLimitBytes: 2 * 1024 ** 3, cpuPercent: 2, startedAt: at },
+          memoryLimitBytes: null,
+          appVersion: '0.21.0',
+          capabilities: [FLEET_ENVIRONMENTS_FEATURE, FLEET_BOT_AVATARS_FEATURE],
+          botIds: ['reviewer-b', ...(withOrion ? ['orion'] : [])],
+          createdAt: at,
+          updatedAt: at,
+        }),
+      ]
+    : []
+  const avatars = new Map<string, Buffer>([
+    ['nina', AVATAR_PNG_B],
+    ['reviewer-a', AVATAR_PNG_A],
+    ['reviewer-b', AVATAR_PNG_B],
+  ])
   const record = (fields: Partial<FleetPeerThread> & Pick<FleetPeerThread, 'id' | 'title'>) =>
     fleetPeerThreadSchema.parse({
       botId: bot.id,
@@ -253,9 +331,24 @@ async function withThreads(run: (fixture: Fixture) => Promise<void>, { orion: wi
             gatewayVersion: '0.21.0',
             botImage: 'fixture',
             botImageVersion: null,
-            features: [FLEET_PEER_CONVERSATIONS_FEATURE, FLEET_PARALLEL_TURNS_FEATURE],
+            features: [
+              FLEET_PEER_CONVERSATIONS_FEATURE,
+              FLEET_PARALLEL_TURNS_FEATURE,
+              ...(withEnvironments ? [FLEET_ENVIRONMENTS_FEATURE, FLEET_BOT_AVATARS_FEATURE] : []),
+            ],
           }
           break
+        case 'environmentsList':
+          value = { environments }
+          break
+        case 'botAvatar': {
+          const targetId = url.pathname.match(/\/bots\/([^/]+)\/avatar$/)?.[1] ?? ''
+          const bytes = withEnvironments ? avatars.get(targetId) : undefined
+          if (!bytes) return send(404, { code: 'NOT_FOUND', message: 'This bot has no picture' })
+          response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': bytes.length })
+          response.end(bytes)
+          return
+        }
         case 'pair':
           value = { deviceId: 'fixture-device', token: 'fixture-threads-token' }
           break
@@ -284,10 +377,25 @@ async function withThreads(run: (fixture: Fixture) => Promise<void>, { orion: wi
           }
           break
         case 'botsList':
-          value = { bots: withOrion ? [bot, nina, orion] : [bot, nina] }
+          value = {
+            bots: [
+              bot,
+              nina,
+              ...(withEnvironments ? [reviewerAlpha, reviewerBeta] : []),
+              ...(withOrion ? [orion] : []),
+            ],
+          }
           break
         case 'botGet':
-          value = url.pathname.endsWith('/nina') ? nina : url.pathname.endsWith('/orion') ? orion : bot
+          value = url.pathname.endsWith('/nina')
+            ? nina
+            : url.pathname.endsWith('/orion')
+              ? orion
+              : url.pathname.endsWith('/reviewer-a')
+                ? reviewerAlpha
+                : url.pathname.endsWith('/reviewer-b')
+                  ? reviewerBeta
+                  : bot
           break
         case 'botPatch': {
           if (!url.pathname.endsWith('/atlas')) return send(404, { code: 'NOT_FOUND', message: 'Bot not found' })
@@ -297,6 +405,10 @@ async function withThreads(run: (fixture: Fixture) => Promise<void>, { orion: wi
           if (body.talksTo?.includes('orion') && !orion.talksTo.includes('atlas')) {
             orion = fleetBotSchema.parse({ ...orion, talksTo: [...orion.talksTo, 'atlas'] })
             emit({ type: 'bot.updated', at: new Date().toISOString(), bot: orion })
+          }
+          if (body.talksTo?.includes('reviewer-b') && !reviewerBeta.talksTo.includes('atlas')) {
+            reviewerBeta = fleetBotSchema.parse({ ...reviewerBeta, talksTo: [...reviewerBeta.talksTo, 'atlas'] })
+            emit({ type: 'bot.updated', at: new Date().toISOString(), bot: reviewerBeta })
           }
           value = bot
           break
@@ -600,6 +712,56 @@ test('mentioning bots with @: a chip for an allowed bot, and a question before a
       await expect.poll(() => sent.map((item) => item.text)).toEqual(['Ask @Nina and @Orion about the deploy'])
     },
     { orion: true }
+  )
+})
+
+test('mentioning bots with @ shows custom avatars and environments to tell same-named bots apart', async () => {
+  await withThreads(
+    async ({ page, botPatches, screenshot }) => {
+      const editor = page.locator('[data-placeholder="Message Atlas… use @ to bring in another bot"]')
+      await editor.click()
+      await page.keyboard.type('Check @')
+      const menu = page.getByRole('listbox', { name: 'Bots to mention' })
+      await expect(menu.getByRole('option')).toHaveCount(3)
+
+      const alphaReviewer = menu.getByRole('option', { name: /Reviewer.*Studio Alpha/ })
+      const betaReviewer = menu.getByRole('option', { name: /Reviewer.*Studio Beta/ })
+      await expect(alphaReviewer).toContainText('Conversation enabled')
+      await expect(betaReviewer).toContainText('Conversation disabled')
+      await expect(alphaReviewer.locator('img')).toHaveAttribute('src', /^blob:/)
+      await expect(betaReviewer.locator('img')).toHaveAttribute('src', /^blob:/)
+      await screenshot('08-mention-avatars-environments')
+
+      // Searching by environment name narrows directly to that environment's bots.
+      await page.keyboard.type('beta')
+      await expect(menu.getByRole('option')).toHaveCount(1)
+      await expect(betaReviewer).toBeVisible()
+
+      // Enabling a disabled duplicate-named bot disambiguates it with its environment in the confirmation and chip.
+      await betaReviewer.click()
+      const question = page.getByRole('dialog', { name: 'Conversation with Reviewer (Studio Beta) is disabled' })
+      await expect(
+        question.getByText('Atlas and Reviewer (Studio Beta) cannot talk to each other yet.', { exact: false })
+      ).toBeVisible()
+      await question.getByRole('button', { name: 'Yes, enable' }).click()
+      await expect(question).toHaveCount(0)
+      expect(botPatches).toEqual([{ talksTo: ['nina', 'reviewer-a', 'reviewer-b'] }])
+
+      const betaChip = editor.locator('[data-peer-mention="reviewer-b"]')
+      await expect(betaChip).toContainText('Reviewer')
+      await expect(betaChip).toContainText('Studio Beta')
+      await expect(betaChip.locator('img')).toHaveAttribute('src', /^blob:/)
+
+      // A uniquely named bot keeps a compact chip with its custom avatar and environment in the tooltip.
+      await page.keyboard.type('and @ni')
+      await page.keyboard.press('Enter')
+      const ninaChip = editor.locator('[data-peer-mention="nina"]')
+      await expect(ninaChip).toContainText('Nina')
+      await expect(ninaChip).not.toContainText('Studio Alpha')
+      await expect(ninaChip).toHaveAttribute('title', 'Talk to Nina (Studio Alpha)')
+      await expect(ninaChip.locator('img')).toHaveAttribute('src', /^blob:/)
+    },
+    { environments: true }
   )
 })
 

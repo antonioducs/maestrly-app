@@ -4,6 +4,10 @@ export interface PeerMentionOption {
   name: string
   role: string
   tint: string
+  /** Version of the bot's custom picture (`bot-avatars`), when it has one. */
+  avatar?: string | null
+  /** Name of the environment the bot runs in, when the server has environments. */
+  environment?: string | null
   /** Whether the conversation's bot may already talk to this one (`talksTo`). */
   enabled: boolean
 }
@@ -27,8 +31,8 @@ function fold(text: string): string {
 }
 
 /**
- * The bots that match what follows the `@`, by name or role: names that start with it first, then names that contain
- * it, then roles; the given order otherwise.
+ * The bots that match what follows the `@`, by name, environment or role: names that start with it first, then names
+ * that contain it, then environments and roles; the given order otherwise.
  */
 export function filterPeerMentionOptions(peers: readonly PeerMentionOption[], query: string): PeerMentionOption[] {
   const q = fold(query.trim())
@@ -37,6 +41,7 @@ export function filterPeerMentionOptions(peers: readonly PeerMentionOption[], qu
     const name = fold(peer.name)
     if (name.startsWith(q)) return 0
     if (name.includes(q)) return 1
+    if (peer.environment && fold(peer.environment).includes(q)) return 2
     return fold(peer.role).includes(q) ? 2 : 3
   }
   return peers
@@ -44,6 +49,20 @@ export function filterPeerMentionOptions(peers: readonly PeerMentionOption[], qu
     .filter((item) => item.rank < 3)
     .sort((a, b) => a.rank - b.rank)
     .map((item) => item.peer)
+}
+
+/** Whether more than one listed bot shares this name (ignoring case and accents). */
+export function isDuplicatePeerName(peers: readonly PeerMentionOption[], name: string): boolean {
+  const folded = fold(name.trim())
+  if (!folded) return false
+  let count = 0
+  for (const peer of peers) {
+    if (fold(peer.name.trim()) === folded) {
+      count++
+      if (count > 1) return true
+    }
+  }
+  return false
 }
 
 /** Where `query` first matches `text`, ignoring case and accents, to highlight it. */
