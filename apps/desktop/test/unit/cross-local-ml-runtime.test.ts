@@ -27,7 +27,7 @@ function pe(machine = 0x8664, optionalHeaderMagic = 0x20b) {
 async function fixture(files: Record<string, Buffer | string>) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cross-local-ml-test-'))
   temporaryRoots.push(directory)
-  const archive = path.join(directory, 'local-ml-runtime-2.17.2-3-win-x64.tar.gz')
+  const archive = path.join(directory, 'local-ml-runtime-2.17.2-4-win-x64.tar.gz')
   const sidecar = archive.replace(/\.tar\.gz$/, '.json')
   const pack = tar.pack()
   const destination = createWriteStream(archive)
@@ -47,7 +47,7 @@ async function fixture(files: Record<string, Buffer | string>) {
     sidecar,
     `${JSON.stringify({
       schema: 1,
-      version: '2.17.2-3',
+      version: '2.17.2-4',
       target: 'win-x64',
       sha256: createHash('sha256').update(contents).digest('hex'),
       archiveBytes: (await stat(archive)).size,

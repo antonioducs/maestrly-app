@@ -54,19 +54,19 @@ describe('runtime asset registry', () => {
       'win-x64',
     ])
     expect(RUNTIME_ASSET_REGISTRY['local-ml-runtime'].targets['mac-arm64']).toMatchObject({
-      hash: { algorithm: 'sha256', digest: '340426b0cd541446c70ff29792727fd2a0faeb5d7f6bb969a7de291959460089' },
-      downloadBytes: 43_294_395,
-      unpackedBytes: 146_635_449,
+      hash: { algorithm: 'sha256', digest: '2c53d63d5e7f5b92c7e026fae2628dbb5171ee7333fca5705d934a3157b5746e' },
+      downloadBytes: 43_299_865,
+      unpackedBytes: 146_660_450,
     })
     expect(RUNTIME_ASSET_REGISTRY['local-ml-runtime'].targets['linux-x64']).toMatchObject({
-      hash: { algorithm: 'sha256', digest: 'f8b4bf02d3053710745580b0ba306fa4b7da1386b3975a11768fae33e57b866f' },
-      downloadBytes: 51_830_491,
-      unpackedBytes: 160_270_372,
+      hash: { algorithm: 'sha256', digest: '05448a6666019cfa1282422166de50143d89c3f0c6c8cafe11fe73dc49b0d70d' },
+      downloadBytes: 51_835_944,
+      unpackedBytes: 160_295_373,
     })
     expect(RUNTIME_ASSET_REGISTRY['local-ml-runtime'].targets['win-x64']).toMatchObject({
-      hash: { algorithm: 'sha256', digest: 'dddcac49613fa2e32a210b03afc3d27f74547c661f7d6d7eabb9027207a2f234' },
-      downloadBytes: 40_936_697,
-      unpackedBytes: 134_478_057,
+      hash: { algorithm: 'sha256', digest: '77899f2968caeb9be3e0822cc8e81632d89d87f15dd50536930f675aef811f66' },
+      downloadBytes: 40_942_124,
+      unpackedBytes: 134_503_058,
     })
     for (const target of Object.values(RUNTIME_ASSET_REGISTRY['local-ml-runtime'].targets)) {
       expect(target?.criticalPaths).toContain('models/ggml-silero-v6.2.0.bin')
@@ -82,7 +82,7 @@ describe('runtime asset registry', () => {
       'cYxzGcRRoBrncyHlR8ed4yXwcoVJZC1pipGULSyJkGFKXJw/Uu57BklvzayuAptjJIipamnOk32CfUkk1F0bLw=='
     )
     expect(RUNTIME_ASSET_REGISTRY['github-copilot-runtime']).toMatchObject({ version: '1.0.71' })
-    expect(RUNTIME_ASSET_REGISTRY['local-ml-runtime']).toMatchObject({ version: '2.17.2-3' })
+    expect(RUNTIME_ASSET_REGISTRY['local-ml-runtime']).toMatchObject({ version: '2.17.2-4' })
   })
 
   it('accepts the real archive size of every fetched target', () => {

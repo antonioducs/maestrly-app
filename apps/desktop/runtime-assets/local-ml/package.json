@@ -1,7 +1,7 @@
 {
   "name": "@maestrly/local-ml-runtime-build",
   "private": true,
-  "version": "2.17.2-3",
+  "version": "2.17.2-4",
   "dependencies": {
     "@xenova/transformers": "2.17.2"
   },
@@ -12,7 +12,7 @@
   },
   "overrides": {
     "sharp": "0.35.5",
-    "semver": "^7.5.4",
-    "protobufjs": "^7.2.6"
+    "semver": "^7.8.6",
+    "protobufjs": "^7.6.6"
   }
 }
