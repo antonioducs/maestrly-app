@@ -34,6 +34,9 @@ import {
   CheckCheck,
   AudioLines,
   History,
+  ListChecks,
+  Trash2,
+  X,
 } from 'lucide-react'
 import { DndContext } from '@dnd-kit/core'
 import { SortableContext, type useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
@@ -60,6 +63,20 @@ import { useQuickTooltip } from '@/components/sidebar/use-quick-tooltip'
 import { useWorkspaceDnd } from '@/components/sidebar/use-workspace-dnd'
 import { useSidebarMenus, type OpenTargets, type OpenExternalTarget } from '@/components/sidebar/use-sidebar-menus'
 import { useConvRows } from '@/components/sidebar/conv-rows'
+import { SelectionCheckbox } from '@/components/sidebar/SelectionCheckbox'
+import { BulkDeleteConversationsDialog } from '@/components/sidebar/BulkDeleteConversationsDialog'
+import {
+  collectVisibleConversationEntries,
+  groupSelectionState,
+  pruneConversationSelection,
+  toggleConversationSelection,
+  toggleGroupSelection,
+  toggleSelectAllVisible,
+  uniqueVisibleIds,
+  type BulkDeleteProgress,
+  type BulkDeleteResult,
+} from '@/components/sidebar/conversation-selection'
+import { toast } from '@/components/ui/toaster'
 import { SidebarPanelHeader, type SidebarCreateAction } from '@/components/sidebar/SidebarHeader'
 import { SidebarRail } from '@/components/sidebar/SidebarRail'
 import { UpdateCard } from '@/components/sidebar/UpdateCard'
@@ -221,6 +238,10 @@ interface Props {
 
   onPinConversation: (conv: Conversation, pinned: boolean) => Promise<void> | void
   onDeleteConversation: (conv: Conversation) => void
+  onDeleteConversations: (
+    conversations: Conversation[],
+    onProgress?: (progress: BulkDeleteProgress) => void
+  ) => Promise<BulkDeleteResult>
 
   onMigrateConversation: (conv: Conversation) => void
   /** The hosts a conversation can move to now. */
@@ -317,6 +338,7 @@ export function Sidebar({
   onArchiveConversation,
   onPinConversation,
   onDeleteConversation,
+  onDeleteConversations,
   onMigrateConversation,
   moveTargetsOf,
   onMoveConversation,
@@ -517,10 +539,24 @@ export function Sidebar({
 
   // The machine the sidebar lists sorts and groups its own workspaces, with the groups kept on it. A host that does not
   // answer keeps its last lists, which cannot change until it does.
+  const listedChats = selectedSection ? (selectedSection.shell?.standaloneConversations ?? []) : standaloneConversations
   const listedWorkspaces = selectedSection ? (selectedSection.shell?.workspaces ?? []) : workspaces
   const listedGroups = selectedSection ? (selectedSection.shell?.groups ?? []) : groups
   const listedEditable =
     !selectedSection || (selectedSection.host.state === 'online' && Boolean(selectedSection.shell?.loaded))
+
+  const navRef = useRef<HTMLElement | null>(null)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const selectionAnchorRef = useRef<string | null>(null)
+  const [bulkDeleteTargets, setBulkDeleteTargets] = useState<Conversation[]>([])
+  const [bulkDeleting, setBulkDeleting] = useState(false)
+  const bulkDeletingRef = useRef(false)
+  bulkDeletingRef.current = bulkDeleting
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState<BulkDeleteProgress | null>(null)
+  const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null)
+
   const { sensors, draggingWs, loose, byGroup, buildFlatIds, onDragStart, onDragCancel, onDragEnd } = useWorkspaceDnd({
     workspaces: listedWorkspaces,
     groups: listedGroups,
@@ -528,7 +564,7 @@ export function Sidebar({
     onReorderGroups,
     onMoveWorkspaceToGroup,
   })
-  const dndOff = renaming !== null || renamingGroup !== null || !listedEditable
+  const dndOff = renaming !== null || renamingGroup !== null || !listedEditable || selectionMode
 
   const startRenameGroup = (group: WorkspaceGroup) => {
     setRenamingGroup(group.id)
@@ -550,7 +586,20 @@ export function Sidebar({
 
   const stopPointer = (e: ReactPointerEvent) => e.stopPropagation()
 
+  const exitSelection = useCallback(() => {
+    setSelectionMode(false)
+    setSelectedIds(new Set())
+    selectionAnchorRef.current = null
+  }, [])
+
+  const enterSelection = useCallback(() => {
+    setRenaming(null)
+    setRenamingGroup(null)
+    setSelectionMode(true)
+  }, [])
+
   function startRename(conv: Conversation, instanceKey: string) {
+    if (selectionMode) exitSelection()
     setRenaming({ convId: conv.id, instanceKey })
     setRenameValue(conv.name)
   }
@@ -584,8 +633,195 @@ export function Sidebar({
     [workspaces, hostSections]
   )
 
+  const listedConversations = useMemo<Conversation[]>(
+    () => (tab === 'chats' ? listedChats : tab === 'workspaces' ? listedWorkspaces.flatMap((ws) => ws.conversations) : []),
+    [tab, listedChats, listedWorkspaces]
+  )
+  const listedConversationIds = useMemo(() => new Set(listedConversations.map((c) => c.id)), [listedConversations])
+  const canSelectConversations =
+    (tab === 'chats' || tab === 'workspaces') && listedEditable && (listedConversations.length > 0 || selectionMode)
+  const visibleEntries = useMemo(
+    () =>
+      tab === 'chats' || tab === 'workspaces'
+        ? collectVisibleConversationEntries({
+            tab,
+            query,
+            chats: listedChats,
+            workspaces: listedWorkspaces,
+            groups: listedGroups,
+            collapsedFolders: collapsedGroups,
+            orchestraMembers,
+          })
+        : [],
+    [tab, query, listedChats, listedWorkspaces, listedGroups, collapsedGroups, orchestraMembers]
+  )
+  const visibleUniqueIds = useMemo(() => uniqueVisibleIds(visibleEntries), [visibleEntries])
+  const visibleIdSet = useMemo(() => new Set(visibleUniqueIds), [visibleUniqueIds])
+  const selectedConversations = useMemo(
+    () => listedConversations.filter((c) => selectedIds.has(c.id)),
+    [listedConversations, selectedIds]
+  )
+  const hiddenSelectedCount = useMemo(
+    () => selectedConversations.reduce((count, conv) => count + (visibleIdSet.has(conv.id) ? 0 : 1), 0),
+    [selectedConversations, visibleIdSet]
+  )
+  const allVisibleSelected = visibleUniqueIds.length > 0 && visibleUniqueIds.every((id) => selectedIds.has(id))
+  const listedWorkspaceNames = useMemo(
+    () => new Map(listedWorkspaces.map((ws) => [ws.id, ws.name])),
+    [listedWorkspaces]
+  )
+
+  useEffect(() => {
+    if (!bulkDeletingRef.current) exitSelection()
+  }, [tab, selectedHostId, exitSelection])
+
+  useEffect(() => {
+    if (!listedEditable && !bulkDeleting && selectionMode) exitSelection()
+  }, [listedEditable, bulkDeleting, selectionMode, exitSelection])
+
+  useEffect(() => {
+    setSelectedIds((current) => pruneConversationSelection(current, listedConversationIds))
+  }, [listedConversationIds])
+
+  const toggleConvSelection = useCallback(
+    (conv: Conversation, instanceKey: string, range = false) => {
+      setRenaming(null)
+      setRenamingGroup(null)
+      setSelectionMode(true)
+      setSelectedIds((current) => {
+        const result = toggleConversationSelection(current, conv.id, {
+          instanceKey,
+          visibleEntries,
+          anchorKey: selectionAnchorRef.current,
+          range,
+        })
+        selectionAnchorRef.current = result.selected.size > 0 ? result.anchorKey : null
+        return result.selected
+      })
+    },
+    [visibleEntries]
+  )
+
+  const toggleGroupConvSelection = useCallback((members: Conversation[]) => {
+    if (members.length === 0) return
+    setSelectionMode(true)
+    setSelectedIds((current) =>
+      toggleGroupSelection(
+        current,
+        members.map((member) => member.id)
+      )
+    )
+  }, [])
+
+  const toggleSelectAll = useCallback(() => {
+    setSelectedIds((current) => toggleSelectAllVisible(current, visibleUniqueIds))
+  }, [visibleUniqueIds])
+
+  const openBulkDelete = useCallback(() => {
+    if (selectedConversations.length === 0 || bulkDeleting) return
+    setBulkDeleteError(null)
+    setBulkDeleteProgress(null)
+    setBulkDeleteTargets(selectedConversations)
+  }, [selectedConversations, bulkDeleting])
+
+  const cancelBulkDelete = useCallback(() => {
+    if (bulkDeleting) return
+    setBulkDeleteTargets([])
+    setBulkDeleteError(null)
+    setBulkDeleteProgress(null)
+  }, [bulkDeleting])
+
+  const confirmBulkDelete = useCallback(async () => {
+    if (bulkDeleteTargets.length === 0 || bulkDeleting) return
+    const targets = bulkDeleteTargets
+    setBulkDeleting(true)
+    setBulkDeleteError(null)
+    setBulkDeleteProgress({ completed: 0, total: targets.length })
+    try {
+      const result = await onDeleteConversations(targets, setBulkDeleteProgress)
+      if (result.failed.length > 0 && result.deletedIds.length === 0) {
+        setBulkDeleteError(t('sidebar.select.deleteFailed', { error: result.failed[0]!.error }))
+        return
+      }
+      setBulkDeleteTargets([])
+      setBulkDeleteProgress(null)
+      if (result.failed.length > 0) {
+        setSelectedIds(new Set(result.failed.map((entry) => entry.id)))
+        setSelectionMode(true)
+        toast({
+          id: 'sidebar-bulk-delete',
+          tone: 'warn',
+          icon: 'alert',
+          title: t('sidebar.select.deletedPartial', {
+            deleted: result.deletedIds.length,
+            total: targets.length,
+          }),
+          description: result.failed.map((entry) => `${entry.name}: ${entry.error}`).join(' · '),
+        })
+      } else {
+        exitSelection()
+        if (result.deletedIds.length > 0) {
+          toast({
+            id: 'sidebar-bulk-delete',
+            tone: 'ok',
+            icon: 'trash',
+            title: t('sidebar.select.deletedCount', { count: result.deletedIds.length }),
+          })
+        }
+      }
+    } catch (error) {
+      setBulkDeleteError(
+        t('sidebar.select.deleteFailed', { error: error instanceof Error ? error.message : String(error) })
+      )
+    } finally {
+      setBulkDeleting(false)
+    }
+  }, [bulkDeleteTargets, bulkDeleting, onDeleteConversations, exitSelection, t])
+
+  useEffect(() => {
+    if (!selectionMode || collapsed || bulkDeleteTargets.length > 0) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) return
+      const insideSidebar = target === document.body || Boolean(target && navRef.current?.contains(target))
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        exitSelection()
+      } else if (insideSidebar && (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a') {
+        if (visibleUniqueIds.length === 0) return
+        event.preventDefault()
+        setSelectedIds((current) => {
+          const next = new Set(current)
+          for (const id of visibleUniqueIds) next.add(id)
+          return next
+        })
+      } else if (
+        insideSidebar &&
+        (event.key === 'Delete' || event.key === 'Backspace') &&
+        selectedConversations.length > 0
+      ) {
+        event.preventDefault()
+        openBulkDelete()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    selectionMode,
+    collapsed,
+    bulkDeleteTargets.length,
+    visibleUniqueIds,
+    selectedConversations.length,
+    exitSelection,
+    openBulkDelete,
+  ])
+
   const menus = useSidebarMenus({
     orchestraMembers,
+    canSelectConversations,
+    selectedConversationIds: selectedIds,
+    onToggleSelectConversation: (conv, instanceKey) => toggleConvSelection(conv, instanceKey, false),
     onOpenChatWindow: (conversation) => {
       onSelect(conversation)
       requestChatWindow({ kind: 'conversation', id: conversation.id })
@@ -654,6 +890,15 @@ export function Sidebar({
     menus,
     routineOriginCounts,
     orchestraMembers,
+    collapsedGroups,
+    setCollapsedGroups,
+    selection: {
+      active: selectionMode,
+      canSelect: canSelectConversations,
+      selectedIds,
+      onToggle: toggleConvSelection,
+      onToggleGroup: toggleGroupConvSelection,
+    },
   })
 
   const renderConvFlat = (convs: Conversation[]) =>
@@ -663,6 +908,13 @@ export function Sidebar({
 
   const renderWorkspace = (ws: WorkspaceWithConversations, s?: ReturnType<typeof useSortable>) => {
     const isCollapsed = ws.collapsed && !q
+    const wsSelectionState =
+      selectionMode && ws.conversations.length > 0
+        ? groupSelectionState(
+            selectedIds,
+            ws.conversations.map((c) => c.id)
+          )
+        : 'none'
     const style: CSSProperties | undefined = s
       ? { transform: CSS.Transform.toString(s.transform), transition: s.transition }
       : undefined
@@ -681,11 +933,27 @@ export function Sidebar({
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <div
-              {...(s?.attributes ?? {})}
-              {...(s?.listeners ?? {})}
+              {...(!dndOff && s ? s.attributes : {})}
+              {...(!dndOff && s ? s.listeners : {})}
               data-workspace-header={ws.id}
-              className={cn('group flex items-center px-2 py-1', s && 'touch-none')}
+              className={cn(
+                'group flex items-center gap-1.5 px-2 py-1',
+                !dndOff && s && 'touch-none',
+                selectionMode && 'select-none'
+              )}
             >
+              {selectionMode && ws.conversations.length > 0 && (
+                <SelectionCheckbox
+                  state={wsSelectionState}
+                  label={
+                    wsSelectionState === 'all'
+                      ? t('sidebar.select.deselectWorkspace', { name: ws.name })
+                      : t('sidebar.select.selectWorkspace', { name: ws.name })
+                  }
+                  testId="sidebar-workspace-checkbox"
+                  onToggle={() => toggleGroupConvSelection(ws.conversations)}
+                />
+              )}
               <button
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                 onClick={() => onToggleWorkspaceCollapsed(ws.id)}
@@ -714,44 +982,46 @@ export function Sidebar({
                   </span>
                 )}
               </button>
-              <div className="pointer-events-none max-w-0 shrink-0 overflow-hidden opacity-0 transition-[max-width,opacity] duration-150 group-focus-within:max-w-[9rem] group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:max-w-[9rem] group-hover:pointer-events-auto group-hover:opacity-100 has-[[data-state=open]]:max-w-[9rem] has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100">
-                <div className="ml-1 flex w-max items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onPointerDown={stopPointer}
-                    className="size-6 shrink-0"
-                    onClick={() => onOpenProjectNotes(ws.id)}
-                    title={t('sidebar.projectNotes')}
-                  >
-                    <StickyNote className="size-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onPointerDown={stopPointer}
-                    className="size-6 shrink-0"
-                    onClick={() => onNewConversation(ws.id)}
-                    title={t('sidebar.newConversation')}
-                  >
-                    <Plus className="size-3.5" />
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onPointerDown={stopPointer}
-                        className="size-6 shrink-0"
-                        title={t('sidebar.more')}
-                      >
-                        <MoreHorizontal className="size-3.5" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">{workspaceMenuItems(ws, dropdownKit)}</DropdownMenuContent>
-                  </DropdownMenu>
+              {!selectionMode && (
+                <div className="pointer-events-none max-w-0 shrink-0 overflow-hidden opacity-0 transition-[max-width,opacity] duration-150 group-focus-within:max-w-[9rem] group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:max-w-[9rem] group-hover:pointer-events-auto group-hover:opacity-100 has-[[data-state=open]]:max-w-[9rem] has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100">
+                  <div className="ml-1 flex w-max items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onPointerDown={stopPointer}
+                      className="size-6 shrink-0"
+                      onClick={() => onOpenProjectNotes(ws.id)}
+                      title={t('sidebar.projectNotes')}
+                    >
+                      <StickyNote className="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onPointerDown={stopPointer}
+                      className="size-6 shrink-0"
+                      onClick={() => onNewConversation(ws.id)}
+                      title={t('sidebar.newConversation')}
+                    >
+                      <Plus className="size-3.5" />
+                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onPointerDown={stopPointer}
+                          className="size-6 shrink-0"
+                          title={t('sidebar.more')}
+                        >
+                          <MoreHorizontal className="size-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">{workspaceMenuItems(ws, dropdownKit)}</DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </ContextMenuTrigger>
           <ContextMenuContent>{workspaceMenuItems(ws, contextKit)}</ContextMenuContent>
@@ -766,7 +1036,7 @@ export function Sidebar({
               <WorkspaceConvList
                 workspaceId={ws.id}
                 nodes={buildConvTopNodes(ws.conversations)}
-                dndEnabled={renaming === null}
+                dndEnabled={renaming === null && !selectionMode}
                 findConversation={findConversation}
                 onReorder={onReorderConversations}
                 renderConv={(conv, dnd, isOver) =>
@@ -905,6 +1175,12 @@ export function Sidebar({
       items.push(
         <DropdownMenuItem key="group" onClick={() => void handleNewGroup()}>
           <Layers /> {t('sidebar.newGroup')}
+        </DropdownMenuItem>
+      )
+    if (canSelectConversations)
+      items.push(
+        <DropdownMenuItem key="select" onClick={selectionMode ? exitSelection : enterSelection}>
+          <ListChecks /> {selectionMode ? t('sidebar.select.done') : t('sidebar.select.start')}
         </DropdownMenuItem>
       )
     const lists = selectedSection ? selectedSection.shell : { standaloneArchivedCount, workspaces, showArchived }
@@ -1109,10 +1385,10 @@ export function Sidebar({
                     transform: CSS.Transform.toString(s.transform),
                     transition: s.transition,
                   }}
-                  {...s.attributes}
+                  {...(!dndOff ? s.attributes : {})}
                   className={cn('mb-0.5', s.isDragging && 'opacity-60')}
                 >
-                  {renderGroupHeader(g, members, s.listeners)}
+                  {renderGroupHeader(g, members, dndOff ? undefined : s.listeners)}
                   {!g.collapsed && (
                     <Droppable id={`groupdrop-${g.id}`}>
                       {(d) => (
@@ -1208,7 +1484,7 @@ export function Sidebar({
                 chats: chats.filter((chat) => q || chat.pinnedAt === null),
                 allChats: shell.standaloneConversations,
                 pinnedShown: hostPinnedChats.length > 0,
-                enabled: !q && renaming === null && online,
+                enabled: !q && renaming === null && online && !selectionMode,
                 onReorder: shell.actions.reorderStandaloneConversations,
               })
             ) : q ? (
@@ -1234,7 +1510,9 @@ export function Sidebar({
   }
   return (
     <nav
+      ref={navRef}
       data-sidebar-collapsed={collapsed || undefined}
+      data-selection-mode={selectionMode || undefined}
       className={cn(
         'flex shrink-0',
         // Collapsed, only the rail is left, and the strip over it joins the title bar of the views beside it.
@@ -1267,7 +1545,7 @@ export function Sidebar({
           tab={tab}
           create={createAction}
           actions={
-            tab === 'inbox' && (
+            tab === 'inbox' ? (
               <Button
                 variant="ghost"
                 size="icon"
@@ -1279,7 +1557,25 @@ export function Sidebar({
               >
                 <CheckCheck className="size-[15px]" />
               </Button>
-            )
+            ) : canSelectConversations ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                data-testid="sidebar-select-mode"
+                aria-pressed={selectionMode}
+                className={cn(
+                  'size-[26px]',
+                  selectionMode
+                    ? 'bg-primary/15 text-foreground hover:bg-primary/20'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+                onClick={selectionMode ? exitSelection : enterSelection}
+                title={selectionMode ? t('sidebar.select.done') : t('sidebar.select.start')}
+                aria-label={selectionMode ? t('sidebar.select.done') : t('sidebar.select.start')}
+              >
+                <ListChecks className="size-[15px]" />
+              </Button>
+            ) : undefined
           }
           viewMenu={viewMenu}
           query={query}
@@ -1352,7 +1648,7 @@ export function Sidebar({
                       chats: filteredChats,
                       allChats: standaloneConversations,
                       pinnedShown: !q && pinnedChats.length > 0,
-                      enabled: !q && renaming === null,
+                      enabled: !q && renaming === null && !selectionMode,
                       onReorder: onReorderStandaloneConversations,
                     })}
                     {standaloneConversations.length === 0 && !q && (
@@ -1517,9 +1813,98 @@ export function Sidebar({
           </div>
         </div>
 
+        {selectionMode && (
+          <div
+            role="region"
+            aria-label={t('sidebar.select.barLabel')}
+            data-testid="sidebar-selection-bar"
+            className="shrink-0 border-t border-border bg-black/25 px-2.5 py-2"
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="min-w-0 flex-1">
+                {selectedConversations.length > 0 ? (
+                  <div className="flex items-baseline gap-1.5">
+                    <span
+                      data-testid="sidebar-selection-count"
+                      className="truncate text-[12px] font-medium tabular-nums text-foreground"
+                    >
+                      {t('sidebar.select.count', { count: selectedConversations.length })}
+                    </span>
+                    {hiddenSelectedCount > 0 && (
+                      <span
+                        data-testid="sidebar-selection-hidden"
+                        className="truncate text-[10.5px] text-muted-foreground"
+                      >
+                        · {t('sidebar.select.hidden', { count: hiddenSelectedCount })}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span className="block truncate text-[11.5px] text-muted-foreground">{t('sidebar.select.hint')}</span>
+                )}
+              </div>
+              {visibleUniqueIds.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="sidebar-select-all"
+                  onClick={toggleSelectAll}
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground"
+                >
+                  {allVisibleSelected
+                    ? q
+                      ? t('sidebar.select.deselectVisible')
+                      : t('sidebar.select.deselectAll')
+                    : q
+                      ? t('sidebar.select.selectVisible', { count: visibleUniqueIds.length })
+                      : t('sidebar.select.selectAll', { count: visibleUniqueIds.length })}
+                </button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                data-testid="sidebar-select-cancel"
+                className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                aria-label={t('sidebar.select.cancel')}
+                title={t('sidebar.select.cancel')}
+                onClick={exitSelection}
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </Button>
+            </div>
+            <div className="mt-2 flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                data-testid="sidebar-delete-selected"
+                disabled={selectedConversations.length === 0 || bulkDeleting}
+                onClick={openBulkDelete}
+                className="h-7 flex-1 gap-1.5 text-xs"
+              >
+                <Trash2 aria-hidden="true" className="size-3.5" />
+                {selectedConversations.length > 0
+                  ? t('sidebar.select.deleteCount', { count: selectedConversations.length })
+                  : t('sidebar.select.delete')}
+              </Button>
+            </div>
+          </div>
+        )}
+
         {onOpenComputers && <PeerInUseChip onOpenSettings={onOpenComputers} />}
         <UpdateCard />
       </div>
+
+      <BulkDeleteConversationsDialog
+        conversations={bulkDeleteTargets}
+        statuses={statuses}
+        workspaceNames={listedWorkspaceNames}
+        busy={bulkDeleting}
+        progress={bulkDeleteProgress}
+        error={bulkDeleteError}
+        onCancel={cancelBulkDelete}
+        onConfirm={() => void confirmBulkDelete()}
+      />
 
       {quickTooltipNode}
     </nav>

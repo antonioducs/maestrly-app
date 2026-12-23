@@ -1971,6 +1971,64 @@ export default {
     support: 'Suporte',
     welcomeTour: 'Tour de boas-vindas',
     about: 'Sobre o Maestrly',
+    select: {
+      start: 'Selecionar conversas',
+      done: 'Cancelar seleção',
+      cancel: 'Cancelar seleção',
+      selectItem: 'Selecionar',
+      deselectItem: 'Desmarcar',
+      selectNamed: 'Selecionar {{name}}',
+      deselectNamed: 'Desmarcar {{name}}',
+      selectGroup: 'Selecionar todas em {{name}}',
+      deselectGroup: 'Desmarcar todas em {{name}}',
+      selectWorkspace: 'Selecionar todas em {{name}}',
+      deselectWorkspace: 'Desmarcar todas em {{name}}',
+      barLabel: 'Conversas selecionadas',
+      hint: 'Selecione conversas',
+      count_one: '{{count}} selecionada',
+      count_other: '{{count}} selecionadas',
+      hidden_one: '{{count}} fora do filtro',
+      hidden_other: '{{count}} fora do filtro',
+      selectAll: 'Todas ({{count}})',
+      selectVisible: 'Visíveis ({{count}})',
+      deselectAll: 'Limpar',
+      deselectVisible: 'Limpar',
+      delete: 'Excluir',
+      deleteCount_one: 'Excluir {{count}} conversa',
+      deleteCount_other: 'Excluir {{count}} conversas',
+      deletedCount_one: '{{count}} conversa excluída',
+      deletedCount_other: '{{count}} conversas excluídas',
+      deletedPartial: '{{deleted}} de {{total}} conversas excluídas',
+      deleteFailed: 'Não foi possível excluir as conversas: {{error}}',
+      deleteDialog: {
+        title_one: 'Excluir {{count}} conversa permanentemente?',
+        title_other: 'Excluir {{count}} conversas permanentemente?',
+        descStandalone_one: 'Isso exclui permanentemente o chat e seus arquivos. Essa ação não pode ser desfeita.',
+        descStandalone_other:
+          'Isso exclui permanentemente esses {{count}} chats e seus arquivos. Essa ação não pode ser desfeita.',
+        descWorktree_one:
+          'Isso exclui permanentemente a conversa e remove sua worktree isolada e branch quando nenhuma outra conversa as compartilha. Essa ação não pode ser desfeita.',
+        descWorktree_other:
+          'Isso exclui permanentemente essas {{count}} conversas e remove suas worktrees isoladas e branches quando nenhuma outra conversa as compartilha. Essa ação não pode ser desfeita.',
+        descMixed_one:
+          'Isso exclui permanentemente a conversa e seus arquivos, worktree e branch quando aplicável. Essa ação não pode ser desfeita.',
+        descMixed_other:
+          'Isso exclui permanentemente essas {{count}} conversas e seus arquivos, worktrees isoladas e branches quando aplicável. Essa ação não pode ser desfeita.',
+        descLocal_one:
+          'Isso exclui permanentemente a conversa e apaga sua branch se ela não estiver ativa no momento. Essa ação não pode ser desfeita.',
+        descLocal_other:
+          'Isso exclui permanentemente essas {{count}} conversas e apaga suas branches se não estiverem ativas no momento. Essa ação não pode ser desfeita.',
+        standalone: 'Chat avulso',
+        runningRow: 'Trabalhando agora · será parada',
+        runningWarning_one: '1 conversa selecionada está em execução e será parada antes da exclusão.',
+        runningWarning_other:
+          '{{count}} conversas selecionadas estão em execução e serão paradas antes da exclusão.',
+        confirm_one: 'Excluir {{count}} conversa',
+        confirm_other: 'Excluir {{count}} conversas',
+        deleting: 'Excluindo…',
+        deletingProgress: 'Excluindo {{completed}} de {{total}}…',
+      },
+    },
   },
 
   notes: {

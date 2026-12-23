@@ -22,6 +22,7 @@ import {
   ArrowRightLeft,
   ArrowUpRight,
   AudioLines,
+  ListChecks,
   ListX,
 } from 'lucide-react'
 import type { Conversation, WorkspaceGroup, WorkspaceWithConversations } from '../../../preload'
@@ -65,6 +66,9 @@ export function useSidebarMenus({
   onDeleteGroup,
   newSiblingConversation,
   orchestraMembers,
+  canSelectConversations,
+  selectedConversationIds,
+  onToggleSelectConversation,
 }: {
   openTargets: OpenTargets
   onOpenExternal: (scope: 'conv' | 'workspace', id: string, target: OpenExternalTarget) => void
@@ -96,6 +100,9 @@ export function useSidebarMenus({
   newSiblingConversation: (sourceConvId: string) => Promise<void>
   /** Live members of every root conversation the window lists, by root id (shell keys). */
   orchestraMembers?: ReadonlyMap<string, readonly Conversation[]>
+  canSelectConversations?: boolean
+  selectedConversationIds?: ReadonlySet<string>
+  onToggleSelectConversation?: (conv: Conversation, instanceKey: string) => void
 }) {
   const { t } = useTranslation('ui')
 
@@ -281,6 +288,17 @@ export function useSidebarMenus({
       </m.Item>
       {isOrchestraRoot(conv) && closeGroupItem(conv.id, m)}
       {openSubmenu('conv', conv.id, m)}
+      {canSelectConversations && onToggleSelectConversation && (
+        <m.Item
+          onClick={(e: MouseEvent) => {
+            e.stopPropagation()
+            onToggleSelectConversation(conv, instanceKey)
+          }}
+        >
+          <ListChecks />{' '}
+          {selectedConversationIds?.has(conv.id) ? t('sidebar.select.deselectItem') : t('sidebar.select.selectItem')}
+        </m.Item>
+      )}
       <m.Separator />
       <m.Item
         destructive

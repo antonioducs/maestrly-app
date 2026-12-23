@@ -196,6 +196,7 @@ function DesktopShell({
     handleDelete,
     handleArchiveSiblings,
     handleDeleteSiblings,
+    handleDeleteConversations,
     handleReorderWorkspaces,
     handleReorderConversations,
     handleCreateGroup,
@@ -1412,6 +1413,20 @@ function DesktopShell({
                   (actions) => actions.deleteConversation(conv)
                 )
               }
+              onDeleteConversations={async (conversations, onProgress) => {
+                if (conversations.length === 0) return { deletedIds: [], failed: [] }
+                const targetHostId = hostOfKey(conversations[0]!.id)
+                if (targetHostId === LOCAL_HOST_ID) return handleDeleteConversations(conversations, onProgress)
+                const shell = remoteRef.current[targetHostId]
+                if (!shell) {
+                  const message = t('orchestra.close.hostAway')
+                  return {
+                    deletedIds: [],
+                    failed: conversations.map((conv) => ({ id: conv.id, name: conv.name, error: message })),
+                  }
+                }
+                return shell.actions.deleteConversations(conversations, onProgress)
+              }}
               onMigrateConversation={migration.openMigration}
               moveTargetsOf={(conv) => moveTargetsFor(conv.id, hosts)}
               onMoveConversation={move.open}

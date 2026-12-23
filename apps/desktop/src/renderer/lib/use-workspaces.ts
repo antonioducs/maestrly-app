@@ -7,6 +7,12 @@ import { i18n } from './i18n'
 import type { Conversation, WorkspaceGroup, WorkspaceWithConversations } from '../../preload'
 import { type HostId, LOCAL_HOST_ID } from '../../shared/host-key'
 import type { OrchestraCloseRequest, OrchestraCloseResult } from '../../shared/orchestra'
+import {
+  cleanConversationDeleteError,
+  orderConversationsForDeletion,
+  type BulkDeleteProgress,
+  type BulkDeleteResult,
+} from '@/components/sidebar/conversation-selection'
 
 type UseWorkspacesParams = {
   active: Conversation | null
@@ -215,6 +221,45 @@ export function useWorkspaces({
   )
 
   /**
+   * Bulk permanent deletion from sidebar multi-select: orders dispatched workers before their roots, deletes
+   * sequentially so shared-worktree reference counting and git locks stay race-free, and reports per-item failures.
+   */
+  const handleDeleteConversations = useCallback(
+    async (
+      conversations: Conversation[],
+      onProgress?: (progress: BulkDeleteProgress) => void
+    ): Promise<BulkDeleteResult> => {
+      if (conversations.length === 0) return { deletedIds: [], failed: [] }
+      const ordered = orderConversationsForDeletion(conversations)
+      const ids = ordered.map((c) => c.id)
+      const idSet = new Set(ids)
+      setActive((current) => (current && idSet.has(current.id) ? null : current))
+      for (const conv of ordered) forgetConvDrawerState(conv.id)
+
+      const deletedIds: string[] = []
+      const failed: BulkDeleteResult['failed'] = []
+      const total = ordered.length
+      onProgress?.({ completed: 0, total })
+
+      await whileDeleting(ids, async () => {
+        for (let index = 0; index < ordered.length; index++) {
+          const conv = ordered[index]!
+          try {
+            await api.deleteConversation(conv.id)
+            deletedIds.push(conv.id)
+          } catch (error) {
+            failed.push({ id: conv.id, name: conv.name, error: cleanConversationDeleteError(error) })
+          }
+          onProgress?.({ completed: index + 1, total })
+        }
+      })
+
+      return { deletedIds, failed }
+    },
+    [setActive, whileDeleting, forgetConvDrawerState, api]
+  )
+
+  /**
    * "Close group…": the host archives or deletes the orchestra (deepest members first, the root last) and says what it
    * closed. Deleting hides what is expected to go while it works, as the other deletes do; afterwards the lists are
    * read again and a conversation that closed is left, with its drawer state, like after an ordinary delete.
@@ -338,6 +383,7 @@ export function useWorkspaces({
     handleDelete,
     handleArchiveSiblings,
     handleDeleteSiblings,
+    handleDeleteConversations,
     handleCloseOrchestra,
     handleReorderWorkspaces,
     handleReorderConversations,
