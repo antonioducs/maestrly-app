@@ -592,6 +592,7 @@ export default {
     peerDisabled: 'Conversa desabilitada',
     peerEmpty: 'Nenhum bot com “{{query}}”',
     peerChipTitle: 'Conversar com {{name}}',
+    peerChipTitleEnvironment: 'Conversar com {{name}} ({{environment}})',
     remove: 'Remover',
     stop: 'Parar',
     send: 'Enviar',

@@ -2,15 +2,23 @@ import { describe, it, expect } from 'vitest'
 import {
   filterPeerMentionOptions,
   findPeerMentions,
+  isDuplicatePeerName,
   peerMentionMatchRange,
   type PeerMentionOption,
 } from '../../src/shared/chat-peer-mentions'
 
-const peer = (id: string, name: string, role = '', enabled = true): PeerMentionOption => ({
+const peer = (
+  id: string,
+  name: string,
+  role = '',
+  enabled = true,
+  environment: string | null = null
+): PeerMentionOption => ({
   id,
   name,
   role,
   tint: '#13a394',
+  environment,
   enabled,
 })
 
@@ -41,8 +49,32 @@ describe('filterPeerMentionOptions', () => {
     expect(filterPeerMentionOptions([nina, joao], 'joão')).toEqual([joao])
   })
 
+  it('matches bots by environment name after name matches', () => {
+    const revA = peer('rev-a', 'Revisor', '', false, 'Canal Produção')
+    const revB = peer('rev-b', 'Revisor', '', true, 'Canal Secundário')
+    const prodBot = peer('prod-bot', 'Produtor', '', true, 'Outros')
+    expect(filterPeerMentionOptions([revA, revB, prodBot], 'prod').map((item) => item.id)).toEqual([
+      'prod-bot',
+      'rev-a',
+    ])
+    expect(filterPeerMentionOptions([revA, revB], 'secundario').map((item) => item.id)).toEqual(['rev-b'])
+  })
+
   it('returns nothing when no bot matches', () => {
     expect(filterPeerMentionOptions([nina, nova], 'zz')).toEqual([])
+  })
+})
+
+describe('isDuplicatePeerName', () => {
+  it('detects repeated bot names ignoring case and accents', () => {
+    const a = peer('a', 'Revisor', '', true, 'Env A')
+    const b = peer('b', 'revisor', '', false, 'Env B')
+    const c = peer('c', 'João', '', true, 'Env A')
+    const d = peer('d', 'joao', '', true, 'Env B')
+    expect(isDuplicatePeerName([a, b, nina], 'Revisor')).toBe(true)
+    expect(isDuplicatePeerName([c, d], 'João')).toBe(true)
+    expect(isDuplicatePeerName([a, nina], 'Revisor')).toBe(false)
+    expect(isDuplicatePeerName([a, b], '')).toBe(false)
   })
 })
 

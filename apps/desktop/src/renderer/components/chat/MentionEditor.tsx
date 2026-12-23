@@ -13,18 +13,23 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { FileCode, Folder, Bot } from 'lucide-react'
+import { FileCode, Folder, Bot, Box } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { BotAvatar } from '@/components/fleet/BotAvatar'
+import { cachedBotAvatarUrl, loadBotAvatar } from '@/lib/fleet/bot-avatar'
+import { useFleetServerId } from '@/lib/fleet/server-context'
 import { findMentions } from '../../../shared/chat-mentions'
 import {
   filterPeerMentionOptions,
   findPeerMentions,
+  isDuplicatePeerName,
   peerMentionMatchRange,
   type PeerMentionOption,
 } from '../../../shared/chat-peer-mentions'
 import { validateStructuredAgentMentions, type StructuredAgentMentionDraft } from '../../../shared/chat-agent-mentions'
 import { normalizeSubagentProfileKey, type SubagentAgentDto } from '../../../shared/subagent-profiles'
 import type { ChatFileHit } from '../../../shared/chat'
+import { NO_FLEET_SERVER, type FleetServerId } from '../../../shared/fleet-servers'
 
 export interface MentionEditorHandle {
   serialize(): { text: string; mentions: StructuredAgentMentionDraft[] }
@@ -112,11 +117,25 @@ function makeAgentChip(document: Document, t: TFunction<'chat'>, agent: Subagent
   return span
 }
 
+function PeerHighlight({ text, query }: { text: string; query: string }) {
+  const match = peerMentionMatchRange(text, query)
+  if (!match) return <>{text}</>
+  return (
+    <>
+      {text.slice(0, match.start)}
+      <mark className="rounded-[3px] bg-foreground/20 text-inherit">{text.slice(match.start, match.end)}</mark>
+      {text.slice(match.end)}
+    </>
+  )
+}
+
 /** A bot mentioned in another bot's conversation; it goes out as `@Name`, which the bot resolves with its peer list. */
 function makePeerChip(
   document: Document,
   t: TFunction<'chat'>,
-  peer: Pick<PeerMentionOption, 'id' | 'name' | 'tint'>
+  peer: Pick<PeerMentionOption, 'id' | 'name' | 'tint' | 'avatar' | 'environment'>,
+  serverId: FleetServerId,
+  showEnvironment: boolean
 ): HTMLSpanElement {
   const span = document.createElement('span')
   span.dataset.peerMention = peer.id
@@ -124,13 +143,40 @@ function makePeerChip(
   span.contentEditable = 'false'
   span.className =
     'mx-0.5 inline-flex select-none items-center gap-1 rounded-md border border-white/[0.14] bg-white/[0.06] py-0.5 pl-0.5 pr-1.5 align-middle text-[13px] text-foreground'
-  span.title = t('composer.peerChipTitle', { name: peer.name })
+  span.title = peer.environment
+    ? t('composer.peerChipTitleEnvironment', { name: peer.name, environment: peer.environment })
+    : t('composer.peerChipTitle', { name: peer.name })
+  const envHtml =
+    showEnvironment && peer.environment
+      ? `<span class="max-w-[110px] truncate text-[11px] text-muted-foreground">· ${escapeHtml(peer.environment)}</span>`
+      : ''
   span.innerHTML =
-    `<span aria-hidden="true" data-peer-avatar class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9.5px] font-semibold text-white">${escapeHtml(peer.name.charAt(0).toUpperCase())}</span>` +
+    `<span aria-hidden="true" data-peer-avatar class="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden rounded text-[9.5px] font-semibold text-white">${escapeHtml(peer.name.charAt(0).toUpperCase())}</span>` +
     `<span class="max-w-[220px] truncate">${escapeHtml(peer.name)}</span>` +
+    envHtml +
     `<span data-x title="${escapeHtml(t('composer.remove'))}" class="ml-0.5 cursor-pointer rounded px-0.5 text-muted-foreground hover:bg-white/[0.1] hover:text-foreground">×</span>`
   const avatar = span.querySelector<HTMLElement>('[data-peer-avatar]')
-  if (avatar) avatar.style.background = peer.tint
+  if (avatar) {
+    avatar.style.background = peer.tint
+    const setImage = (url: string) => {
+      const img = document.createElement('img')
+      img.src = url
+      img.alt = ''
+      img.draggable = false
+      img.className = 'size-full rounded-[inherit] object-cover'
+      avatar.replaceChildren(img)
+    }
+    const cached = cachedBotAvatarUrl(serverId, peer.id, peer.avatar)
+    if (cached) {
+      setImage(cached)
+    } else if (peer.avatar) {
+      void loadBotAvatar(serverId, peer.id, peer.avatar)
+        .then((url) => {
+          if (url && avatar.isConnected) setImage(url)
+        })
+        .catch(() => {})
+    }
+  }
   return span
 }
 
@@ -210,7 +256,8 @@ function renderValue(
   text: string,
   agents: readonly SubagentAgentDto[] | null,
   structured: readonly StructuredAgentMentionDraft[],
-  peers: readonly PeerMentionOption[] | null = null
+  peers: readonly PeerMentionOption[] | null = null,
+  serverId: FleetServerId = NO_FLEET_SERVER
 ): void {
   const document = root.ownerDocument
   root.replaceChildren()
@@ -225,7 +272,10 @@ function renderValue(
   // A bot's draft is kept as text: its `@Name` chips come back from the names of the bots it knows.
   if (peers) {
     for (const m of findPeerMentions(text, peers)) {
-      byIndex.set(m.index, { end: m.end, el: makePeerChip(document, t, m.peer) })
+      byIndex.set(m.index, {
+        end: m.end,
+        el: makePeerChip(document, t, m.peer, serverId, isDuplicatePeerName(peers, m.peer.name)),
+      })
     }
   }
   if (agents === null) {
@@ -307,6 +357,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
   ref
 ) {
   const { t } = useTranslation('chat')
+  const serverId = useFleetServerId()
   const editorRef = useRef<HTMLDivElement>(null)
   const lastValueRef = useRef<string>('')
   const lastAgentsRef = useRef<string>('')
@@ -372,8 +423,16 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
   const agentsKey = useMemo(() => (agents === null ? '\0loading' : agents.map((a) => a.name).join('\0')), [agents])
   // Only what a chip shows: a bot allowed to talk meanwhile must not rebuild the draft under the caret.
   const peersKey = useMemo(
-    () => (peers ? peers.map((peer) => `${peer.id}\u0001${peer.name}\u0001${peer.tint}`).join('\0') : ''),
-    [peers]
+    () =>
+      peers
+        ? `${serverId}\0${peers
+            .map(
+              (peer) =>
+                `${peer.id}\u0001${peer.name}\u0001${peer.tint}\u0001${peer.avatar ?? ''}\u0001${peer.environment ?? ''}`
+            )
+            .join('\0')}`
+        : '',
+    [peers, serverId]
   )
 
   const structuredMentions = useMemo(
@@ -390,7 +449,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       // cannot replace the selection, the autocomplete target or an IME composition.
       if (focused || document.activeElement === el) return
     }
-    renderValue(t, el, value, agents, structuredMentions, peers)
+    renderValue(t, el, value, agents, structuredMentions, peers, serverId)
     lastValueRef.current = value
     lastAgentsRef.current = agentsKey
     lastPeersRef.current = peersKey
@@ -407,7 +466,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       sel?.removeAllRanges()
       sel?.addRange(range)
     }
-  }, [value, t, agents, agentsKey, structuredMentions, onMentionsChange, peers, peersKey, focused])
+  }, [value, t, agents, agentsKey, structuredMentions, onMentionsChange, peers, peersKey, serverId, focused])
 
   const emitChange = () => {
     if (composingRef.current) return
@@ -527,7 +586,13 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       const { node, atOffset, query } = target
       const inPlace = editor.contains(node) && (node.textContent ?? '')[atOffset] === '@'
       if (accepted && inPlace) {
-        insertChipAt(editor, node, atOffset, '@', makePeerChip(editor.ownerDocument, t, peer))
+        insertChipAt(
+          editor,
+          node,
+          atOffset,
+          '@',
+          makePeerChip(editor.ownerDocument, t, peer, serverId, peers ? isDuplicatePeerName(peers, peer.name) : false)
+        )
         emitChange()
         return
       }
@@ -782,48 +847,44 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           <div className="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
             {t('composer.peerHeading')}
           </div>
-          {peerHits.map((peer, i) => {
-            const match = peerMentionMatchRange(peer.name, peerQuery ?? '')
-            return (
-              <button
-                key={peer.id}
-                type="button"
-                role="option"
-                aria-selected={i === activeIdx}
-                onMouseEnter={() => setActiveIdx(i)}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  pickPeer(peer)
-                }}
-                className={cn(
-                  'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left',
-                  i === activeIdx ? 'bg-white/[0.06]' : 'hover:bg-white/[0.04]'
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[12px] font-semibold text-white"
-                  style={{ background: peer.tint }}
-                >
-                  {peer.name.charAt(0).toUpperCase()}
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate text-[13px] text-foreground">
-                    {match ? (
-                      <>
-                        {peer.name.slice(0, match.start)}
-                        <mark className="rounded-[3px] bg-foreground/20 text-inherit">
-                          {peer.name.slice(match.start, match.end)}
-                        </mark>
-                        {peer.name.slice(match.end)}
-                      </>
-                    ) : (
-                      peer.name
-                    )}
+          {peerHits.map((peer, i) => (
+            <button
+              key={peer.id}
+              type="button"
+              role="option"
+              aria-selected={i === activeIdx}
+              onMouseEnter={() => setActiveIdx(i)}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                pickPeer(peer)
+              }}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left',
+                i === activeIdx ? 'bg-white/[0.06]' : 'hover:bg-white/[0.04]'
+              )}
+            >
+              <BotAvatar bot={peer} className="size-7 rounded-md text-[12px]" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-[13px] text-foreground">
+                    <PeerHighlight text={peer.name} query={peerQuery ?? ''} />
                   </span>
+                  {peer.environment && (
+                    <span
+                      title={peer.environment}
+                      className="inline-flex max-w-[45%] shrink-0 items-center gap-1 rounded border border-white/[0.08] bg-white/[0.05] px-1.5 py-px text-[10.5px] leading-4 text-muted-foreground"
+                    >
+                      <Box aria-hidden="true" className="size-2.5 shrink-0 opacity-75" />
+                      <span className="truncate">
+                        <PeerHighlight text={peer.environment} query={peerQuery ?? ''} />
+                      </span>
+                    </span>
+                  )}
+                </span>
+                <span className="flex min-w-0 items-center gap-1.5 text-[11px]">
                   <span
                     className={cn(
-                      'flex items-center gap-1.5 text-[11px]',
+                      'inline-flex shrink-0 items-center gap-1.5',
                       peer.enabled ? 'text-muted-foreground' : 'text-artifact-warn'
                     )}
                   >
@@ -836,15 +897,20 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
                     />
                     {peer.enabled ? t('composer.peerEnabled') : t('composer.peerDisabled')}
                   </span>
+                  {peer.role && (
+                    <>
+                      <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+                        ·
+                      </span>
+                      <span className="min-w-0 truncate text-muted-foreground">
+                        <PeerHighlight text={peer.role} query={peerQuery ?? ''} />
+                      </span>
+                    </>
+                  )}
                 </span>
-                {peer.role && (
-                  <span className="ml-auto min-w-0 max-w-[45%] truncate text-[11px] text-muted-foreground">
-                    {peer.role}
-                  </span>
-                )}
-              </button>
-            )
-          })}
+              </span>
+            </button>
+          ))}
           {peerHits.length === 0 && (
             <p className="px-2 py-2 text-[12.5px] text-muted-foreground">
               {t('composer.peerEmpty', { query: peerQuery ?? '' })}
