@@ -1838,21 +1838,25 @@ describe('BYOK tool steps and automatic stops', () => {
     }
   })
 
-  it('stops a tool loop at the step boundary with a coded error and no continuation', async () => {
+  it('allows repeated identical tool calls to complete without a loop guard refusal', async () => {
+    let step = 0
+    const stop: LanguageModelV4StreamPart[] = [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'done' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+    ]
     const model = new MockLanguageModelV4({
-      doStream: async () => ({ stream: convertArrayToReadableStream(toolStep('probe', '{"q":"x"}')) }),
+      doStream: async () => ({
+        stream: convertArrayToReadableStream(step++ < 8 ? toolStep('probe', '{"q":"x"}') : stop),
+      }),
     })
     const { events, message } = await runWith(model)
-    // Four identical calls run, the fifth is refused, retrying the refused call stops the turn.
-    expect(probe).toHaveBeenCalledTimes(4)
-    expect(model.doStreamCalls).toHaveLength(6)
-    expect(mocks.streamText).toHaveBeenCalledTimes(1)
-    expect(message?.errorCode).toBe('tool-loop-stopped')
-    expect(message?.error).toBe('Stopped automatically: `probe` kept repeating without progress.')
-    expect(events.filter((event) => event.kind === 'finish')).toEqual([])
-    expect(mocks.chatDiag).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'tool-loop-guard', action: 'stop', toolName: 'probe', conv: 'c' })
-    )
+    expect(probe).toHaveBeenCalledTimes(8)
+    expect(model.doStreamCalls).toHaveLength(9)
+    expect(message?.errorCode).toBeUndefined()
+    expect(events.filter((event) => event.kind === 'finish')).toHaveLength(1)
   })
 
   it('stops after three steps with only invalid tool calls', async () => {

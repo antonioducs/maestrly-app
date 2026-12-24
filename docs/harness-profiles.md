@@ -378,48 +378,24 @@ takes precedence over the model id, and Anthropic and OpenAI Responses take none
 
 Add a transform only with evidence of a provider rejecting the schema.
 
-### Loops and repetition
+### Automatic stops and repetition
 
-The loop guard keeps one state per run: a turn, or a subagent, which guards the tools it receives
-again, so a parent and its children count apart. A call is its tool plus canonical arguments; no
-progress means the same result, text and error flag, again.
+Maestrly does not block or stop turns for repeated tool calls or repeated tool errors: valid tool
+execution is governed by the normal turn and runtime limits.
 
-For `browser_evaluate` and `browser_press_key`, an action can return the same value while scrolling
-or navigating. After a successful call, the guard also compares a private hash of the tab URL,
-document scroll coordinates and dimensions, and scrolled nested containers with the previous
-observation for that call. A change resets the repeat count. If either observation is unavailable,
-the guard compares results alone. The read is bounded in DOM traversal and has a 250 ms deadline.
-Neither the observation nor its hash is added to the tool output or diagnostics.
+In the BYOK AI SDK runners, two narrow safeguards still stop broken generations at the boundary:
 
-Interactive browser and desktop actions (`browser_evaluate`, `browser_scroll`, `browser_press_key`,
-`browser_click`, `computer_scroll`, `computer_key`, `computer_click`, and their siblings) do not
-encode the resulting UI state in their text response, so successful repeats skip the 3rd-call note
-and 5th-call refusal and only stop after 30 identical calls with no observed progress. Repeated
-identical failures on these tools still warn, refuse, and stop on the standard failure schedule.
+- **Invalid tool calls**: three steps in a row whose tool calls are all invalid (unknown tool or
+  unrepairable arguments) end the turn at the step boundary with a coded error and no continuation;
+  a subagent fails with the reason, which the parent reads in the `task` result.
+- **Repetitive output**: checked once the turn's text or reasoning passes 16,000 characters, then
+  every 4,000 — 60-character windows repeated at least five times over half of the text, a dominant
+  line, or one passage repeated five times in a row. Text whose lines are mostly distinct (tables,
+  code, lists) skips the first two checks. The BYOK runners abort the request and end with a coded
+  error.
 
-| Situation | Note on the result | Refused | Stop |
-|---|---|---|---|
-| Identical call, identical result | 3rd | 5th | Retrying a refused call, or 3 refusals in the turn |
-| Identical failure | 2nd | 3rd | 4th |
-| Interactive UI actions (`browser_evaluate`, `browser_scroll`, `browser_press_key`, `computer_scroll`…) | — | — | 30 identical results without progress (failures still 2nd / 3rd / 4th) |
-| Pollers (`wait_conversation`, `terminal_read`, `browser_wait_for`…) | — | — | 30 identical results |
-| Steps with only invalid calls (BYOK) | Error to the model | — | 3 steps in a row |
-
-A successful call to a tool that is not read-only clears the counts of every other call.
-Cancellations and permission decisions are not counted.
-
-In the AI SDK loops, a stop ends the turn at the step boundary with a coded error and no continuation;
-a subagent fails with the reason, which the parent reads in the `task` result. Claude, Codex, Copilot,
-Antigravity and Cursor run their own loop, so there the stop is soft: every later tool call of the
-turn is refused with the instruction to stop and report.
-
-Repetitive output is checked once the turn's text or reasoning passes 16,000 characters, then every
-4,000: 60-character windows repeated at least five times over half of the text, a dominant line, or
-one passage repeated five times in a row. Text whose lines are mostly distinct (tables, code, lists)
-skips the first two checks. The BYOK runners abort the request and end with a coded error.
-
-Diagnostics record `tool-call-repaired`, `tool-history-sanitized`, `tool-loop-guard` and
-`repetitive-output-stopped` without arguments or output.
+Diagnostics record `tool-call-repaired`, `tool-history-sanitized`, `tool-loop-guard` (for
+`invalid-tool-calls` stops) and `repetitive-output-stopped` without arguments or output.
 
 Tools still run only after their step finishes. Starting them while the model streams would save
 little and would bypass what keeps cut streams, retries and permissions consistent.

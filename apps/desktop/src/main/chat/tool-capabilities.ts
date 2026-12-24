@@ -10,7 +10,7 @@ import {
 } from './tool-output'
 import { toolOutputImages, toolOutputMedia, type ChatToolImage, type ChatToolMedia } from '../../shared/chat'
 import { CODEX_AUDIO_MEDIA_TYPES } from './media-magic'
-import { createToolLoopGuard, hardenToolSetForModel, type ToolLoopGuard } from './tool-robustness'
+import { hardenToolSetForModel } from './tool-robustness'
 
 /**
  * Capability decision shared by BYOK and the subscription runners.
@@ -39,8 +39,7 @@ export function canExposeGeneratedImageTool(args: { mode: ChatBehavior; enabled:
 
 /**
  * Wraps a host ToolSet at the model boundary so a child model can have different vision/media capability than its parent.
- * Every runtime passes its tools through here, so it also applies the tool-call robustness layer, including a loop
- * guard for the run: the caller's, when it needs to read the guard's state, or a new one.
+ * Every runtime passes its tools through here, so it also applies the tool-call robustness layer.
  */
 export function adaptToolSetForModel(args: {
   tools: ToolSet
@@ -50,9 +49,8 @@ export function adaptToolSetForModel(args: {
   codexAudioOnly?: boolean
   describeImage?: (image: ChatToolImage) => Promise<{ text: string; model?: string } | null>
   describeMedia?: DescribeToolMedia
-  loopGuard?: ToolLoopGuard
 }): ToolSet {
-  return hardenToolSetForModel(adaptToolMultimodal(args), { loopGuard: args.loopGuard ?? createToolLoopGuard() })
+  return hardenToolSetForModel(adaptToolMultimodal(args))
 }
 
 function mediaItemNeedsFallback(

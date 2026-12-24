@@ -503,7 +503,7 @@ async function callTool(state: ToolsetState, params: Record<string, unknown>): P
       }
       parsed = validation.value
     }
-    // These two offsets are advertised only by this host. Keep them visible to the loop guard and hooks
+    // These two offsets are advertised only by this host. Keep them visible to hooks
     // even though the shared validator strips unknown fields.
     if (pageable && (name === 'grep' || name === 'glob') && isRecord(args) && args.offset !== undefined) {
       if (!Number.isSafeInteger(args.offset) || Number(args.offset) < 1)
