@@ -37,8 +37,18 @@ import {
 } from '@/components/sidebar/conv-top-nodes'
 import { compactAge } from '@/components/sidebar/relative-time'
 import { OrchestraCountBadge } from '@/components/sidebar/OrchestraCountBadge'
+import { SelectionCheckbox } from '@/components/sidebar/SelectionCheckbox'
+import { groupSelectionState } from '@/components/sidebar/conversation-selection'
 import { orchestraRootStatus } from '@/lib/orchestra-roots'
 import type { MouseEvent } from 'react'
+
+export interface SidebarRowSelection {
+  active: boolean
+  canSelect: boolean
+  selectedIds: ReadonlySet<string>
+  onToggle: (conv: Conversation, instanceKey: string, range: boolean) => void
+  onToggleGroup: (members: Conversation[]) => void
+}
 
 export function useConvRows({
   statuses,
@@ -60,6 +70,9 @@ export function useConvRows({
   menus,
   routineOriginCounts,
   orchestraMembers,
+  collapsedGroups,
+  setCollapsedGroups,
+  selection,
 }: {
   statuses: Record<string, AgentStatus>
   attention: Set<string>
@@ -81,11 +94,17 @@ export function useConvRows({
   routineOriginCounts?: ReadonlyMap<string, number>
   /** Live members of every root conversation the window lists, by root id (shell keys). */
   orchestraMembers?: ReadonlyMap<string, readonly Conversation[]>
+  collapsedGroups?: Record<string, boolean>
+  setCollapsedGroups?: Dispatch<SetStateAction<Record<string, boolean>>>
+  selection?: SidebarRowSelection
 }) {
   const { t } = useTranslation('ui')
   const { t: tRoutines } = useTranslation('routines')
   const [locale] = useLocale()
   const { convMenuItems, sharedFolderMenuItems, dispatchFolderMenuItems } = menus
+  const [internalCollapsedGroups, setInternalCollapsedGroups] = useState<Record<string, boolean>>({})
+  const effectiveCollapsedGroups = collapsedGroups ?? internalCollapsedGroups
+  const effectiveSetCollapsedGroups = setCollapsedGroups ?? setInternalCollapsedGroups
 
   const dateFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
@@ -117,7 +136,7 @@ export function useConvRows({
     return undefined
   }
 
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const isSelecting = selection?.active ?? false
 
   const convItem = (
     conv: Conversation,
@@ -140,23 +159,52 @@ export function useConvRows({
     const statusLabel = isRoot && status !== ownStatus ? orchestraStatusLabel(status) : undefined
     const isArchived = conv.archived === 1
     const isRenaming = renaming?.instanceKey === opts.instanceKey
+    const isChecked = selection?.selectedIds.has(conv.id) ?? false
     const contextLabel = opts.contextLabel
     const contextTooltip = opts.contextTooltip ?? contextLabel
     const row = (
       <li
         {...opts.dnd}
+        data-conv-id={conv.id}
+        data-checked={isChecked ? 'true' : undefined}
         data-orchestra-root={isRoot || undefined}
-        onClick={() => !isRenaming && onSelect(conv)}
-        onDoubleClick={() => startRename(conv, opts.instanceKey)}
+        onMouseDown={(e) => {
+          if (isSelecting && e.shiftKey) e.preventDefault()
+        }}
+        onClick={(e) => {
+          if (isRenaming) return
+          if (selection?.canSelect && (isSelecting || e.metaKey || e.ctrlKey)) {
+            e.preventDefault()
+            selection.onToggle(conv, opts.instanceKey, e.shiftKey)
+            return
+          }
+          onSelect(conv)
+        }}
+        onDoubleClick={() => !isSelecting && startRename(conv, opts.instanceKey)}
         className={cn(
           'conv-item group relative mx-1.5 flex cursor-pointer gap-2 rounded-md py-1.5 pr-1 text-[13px] text-sidebar-foreground hover:bg-white/[0.04]',
           contextLabel ? 'items-start' : 'items-center',
           opts.pl,
+          isSelecting && 'select-none gap-1.5',
           conv.id === activeId && 'conv-selected text-foreground',
+          isChecked && 'bg-primary/[0.11] text-foreground hover:bg-primary/[0.15]',
           isArchived && 'opacity-45',
           opts.isOver && 'ring-1 ring-inset ring-primary/60'
         )}
       >
+        {isSelecting && selection && (
+          <SelectionCheckbox
+            state={isChecked ? 'all' : 'none'}
+            label={
+              isChecked
+                ? t('sidebar.select.deselectNamed', { name: conv.name })
+                : t('sidebar.select.selectNamed', { name: conv.name })
+            }
+            testId="sidebar-conv-checkbox"
+            onToggle={(range) => selection.onToggle(conv, opts.instanceKey, range)}
+            className={cn(contextLabel && 'mt-0.5')}
+          />
+        )}
         {opts.num != null && (
           <span
             className={cn(
@@ -252,7 +300,8 @@ export function useConvRows({
         {!isRenaming && (
           <span
             className={cn(
-              'flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-muted-foreground/80 group-hover:hidden',
+              'flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-muted-foreground/80',
+              !isSelecting && 'group-hover:hidden',
               contextLabel && 'mt-0.5'
             )}
             title={timeTitle(conv)}
@@ -287,7 +336,7 @@ export function useConvRows({
           </span>
         )}
 
-        {!isRenaming && (
+        {!isRenaming && !isSelecting && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -321,20 +370,28 @@ export function useConvRows({
     members: Conversation[],
     opts: { dnd?: DragHandle; isOver?: boolean } = {}
   ) => {
-    const open = !collapsedGroups[info.key]
+    const open = !effectiveCollapsedGroups[info.key]
     const folderAttention = members.some((mm) => attention.has(mm.id))
     const source = activeSiblingSource(members)
     const sourceId = source?.id ?? members[0]!.id
     const creating = source ? creatingSiblings.has(source.id) : false
     const createDisabled = creating || !source
+    const folderSelectionState =
+      isSelecting && selection
+        ? groupSelectionState(
+            selection.selectedIds,
+            members.map((m) => m.id)
+          )
+        : 'none'
     return (
       <li key={`group:${info.key}`} {...opts.dnd}>
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <div
-              onClick={() => setCollapsedGroups((groups) => ({ ...groups, [info.key]: !groups[info.key] }))}
+              onClick={() => effectiveSetCollapsedGroups((groups) => ({ ...groups, [info.key]: !groups[info.key] }))}
               className={cn(
                 'group/folder mx-1.5 flex cursor-pointer items-center gap-1.5 rounded-md py-1.5 pl-3 pr-1 text-[13px] text-sidebar-foreground hover:bg-white/[0.04]',
+                isSelecting && 'select-none',
                 opts.isOver && 'ring-1 ring-inset ring-primary/60'
               )}
             >
@@ -342,6 +399,18 @@ export function useConvRows({
                 <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
               ) : (
                 <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
+              )}
+              {isSelecting && selection && (
+                <SelectionCheckbox
+                  state={folderSelectionState}
+                  label={
+                    folderSelectionState === 'all'
+                      ? t('sidebar.select.deselectGroup', { name: info.branch })
+                      : t('sidebar.select.selectGroup', { name: info.branch })
+                  }
+                  testId="sidebar-folder-checkbox"
+                  onToggle={() => selection.onToggleGroup(members)}
+                />
               )}
               {open ? (
                 <FolderOpen className="size-3.5 shrink-0 text-primary/70" />
@@ -362,33 +431,37 @@ export function useConvRows({
                   className="size-2 shrink-0 rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)]"
                 />
               )}
-              <button
-                data-no-drag
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void newSiblingConversation(sourceId)
-                }}
-                disabled={createDisabled}
-                title={t('sidebar.newSiblingConversation')}
-                className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/folder:opacity-100 disabled:opacity-100"
-              >
-                {creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-              </button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
+              {!isSelecting && (
+                <>
                   <button
                     data-no-drag
-                    onClick={(e) => e.stopPropagation()}
-                    title={t('sidebar.siblingFolderActions')}
-                    className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/folder:opacity-100 data-[state=open]:opacity-100"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void newSiblingConversation(sourceId)
+                    }}
+                    disabled={createDisabled}
+                    title={t('sidebar.newSiblingConversation')}
+                    className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/folder:opacity-100 disabled:opacity-100"
                   >
-                    <MoreHorizontal className="size-3.5" />
+                    {creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
                   </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                  {sharedFolderMenuItems(members, creating, dropdownKit)}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        data-no-drag
+                        onClick={(e) => e.stopPropagation()}
+                        title={t('sidebar.siblingFolderActions')}
+                        className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/folder:opacity-100 data-[state=open]:opacity-100"
+                      >
+                        <MoreHorizontal className="size-3.5" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                      {sharedFolderMenuItems(members, creating, dropdownKit)}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              )}
               <span className="shrink-0 rounded bg-white/[0.05] px-1 text-[10px] text-muted-foreground">
                 {members.length}
               </span>
@@ -409,7 +482,7 @@ export function useConvRows({
     opts: { dnd?: DragHandle; isOver?: boolean; swarmTasks?: ReadonlyMap<string, MaestroSwarmTask> } = {}
   ) => {
     const collapseKey = `dispatch:${info.rootId}`
-    const open = !collapsedGroups[collapseKey]
+    const open = !effectiveCollapsedGroups[collapseKey]
     const folderAttention = members.some((mm) => attention.has(mm.id))
     const rootInFolder = members.some((mm) => mm.id === info.rootId)
     const rootConv = findConversation?.(info.rootId) ?? members.find((mm) => mm.id === info.rootId)
@@ -417,14 +490,22 @@ export function useConvRows({
     const rootName = rootConv?.name ?? info.rootName
     const originConv = rootInFolder ? undefined : rootConv
     const originTarget = originConv ? { conv: originConv, onOpen: onSelect } : undefined
+    const folderSelectionState =
+      isSelecting && selection
+        ? groupSelectionState(
+            selection.selectedIds,
+            members.map((m) => m.id)
+          )
+        : 'none'
     return (
       <li key={collapseKey} data-testid="sidebar-dispatch-folder" data-dispatch-root={info.rootId} {...opts.dnd}>
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <div
-              onClick={() => setCollapsedGroups((groups) => ({ ...groups, [collapseKey]: !groups[collapseKey] }))}
+              onClick={() => effectiveSetCollapsedGroups((groups) => ({ ...groups, [collapseKey]: !groups[collapseKey] }))}
               className={cn(
                 'group/folder mx-1.5 flex cursor-pointer items-center gap-1.5 rounded-md py-1.5 pl-3 pr-1 text-[13px] text-sidebar-foreground hover:bg-white/[0.04]',
+                isSelecting && 'select-none',
                 opts.isOver && 'ring-1 ring-inset ring-primary/60'
               )}
             >
@@ -432,6 +513,18 @@ export function useConvRows({
                 <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
               ) : (
                 <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
+              )}
+              {isSelecting && selection && (
+                <SelectionCheckbox
+                  state={folderSelectionState}
+                  label={
+                    folderSelectionState === 'all'
+                      ? t('sidebar.select.deselectGroup', { name: rootName })
+                      : t('sidebar.select.selectGroup', { name: rootName })
+                  }
+                  testId="sidebar-dispatch-folder-checkbox"
+                  onToggle={() => selection.onToggleGroup(members)}
+                />
               )}
               {open ? (
                 <FolderOpen className="size-3.5 shrink-0 text-violet-400/80" />
@@ -451,7 +544,7 @@ export function useConvRows({
                   className="size-2 shrink-0 rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)]"
                 />
               )}
-              {originConv && (
+              {!isSelecting && originConv && (
                 <button
                   type="button"
                   data-no-drag
@@ -467,22 +560,24 @@ export function useConvRows({
                   <ArrowUpRight className="size-3.5" aria-hidden="true" />
                 </button>
               )}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    data-no-drag
-                    onClick={(e) => e.stopPropagation()}
-                    title={t('sidebar.siblingFolderActions')}
-                    className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/folder:opacity-100 data-[state=open]:opacity-100"
-                  >
-                    <MoreHorizontal className="size-3.5" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                  {dispatchFolderMenuItems(members, dropdownKit, originTarget, info.rootId)}
-                </DropdownMenuContent>
-              </DropdownMenu>
+              {!isSelecting && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      data-no-drag
+                      onClick={(e) => e.stopPropagation()}
+                      title={t('sidebar.siblingFolderActions')}
+                      className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/folder:opacity-100 data-[state=open]:opacity-100"
+                    >
+                      <MoreHorizontal className="size-3.5" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                    {dispatchFolderMenuItems(members, dropdownKit, originTarget, info.rootId)}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
               <span className="shrink-0 rounded bg-white/[0.05] px-1 text-[10px] text-muted-foreground">
                 {members.length}
               </span>

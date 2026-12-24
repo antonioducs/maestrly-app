@@ -1963,6 +1963,64 @@ export default {
     support: 'Support',
     welcomeTour: 'Welcome tour',
     about: 'About Maestrly',
+    select: {
+      start: 'Select conversations',
+      done: 'Cancel selection',
+      cancel: 'Cancel selection',
+      selectItem: 'Select',
+      deselectItem: 'Deselect',
+      selectNamed: 'Select {{name}}',
+      deselectNamed: 'Deselect {{name}}',
+      selectGroup: 'Select all in {{name}}',
+      deselectGroup: 'Deselect all in {{name}}',
+      selectWorkspace: 'Select all in {{name}}',
+      deselectWorkspace: 'Deselect all in {{name}}',
+      barLabel: 'Selected conversations',
+      hint: 'Select conversations',
+      count_one: '{{count}} selected',
+      count_other: '{{count}} selected',
+      hidden_one: '{{count}} filtered out',
+      hidden_other: '{{count}} filtered out',
+      selectAll: 'All ({{count}})',
+      selectVisible: 'Shown ({{count}})',
+      deselectAll: 'None',
+      deselectVisible: 'Clear',
+      delete: 'Delete',
+      deleteCount_one: 'Delete {{count}} conversation',
+      deleteCount_other: 'Delete {{count}} conversations',
+      deletedCount_one: 'Deleted {{count}} conversation',
+      deletedCount_other: 'Deleted {{count}} conversations',
+      deletedPartial: 'Deleted {{deleted}} of {{total}} conversations',
+      deleteFailed: 'Could not delete conversations: {{error}}',
+      deleteDialog: {
+        title_one: 'Delete {{count}} conversation permanently?',
+        title_other: 'Delete {{count}} conversations permanently?',
+        descStandalone_one: 'This permanently deletes the chat and its files. This action cannot be undone.',
+        descStandalone_other:
+          'This permanently deletes these {{count}} chats and their files. This action cannot be undone.',
+        descWorktree_one:
+          'This permanently deletes the conversation and removes its isolated worktree and branch when no other conversation shares them. This action cannot be undone.',
+        descWorktree_other:
+          'This permanently deletes these {{count}} conversations and removes their isolated worktrees and branches when no other conversation shares them. This action cannot be undone.',
+        descMixed_one:
+          'This permanently deletes the conversation and its files, worktree, and branch where applicable. This action cannot be undone.',
+        descMixed_other:
+          'This permanently deletes these {{count}} conversations and their files, isolated worktrees, and branches where applicable. This action cannot be undone.',
+        descLocal_one:
+          'This permanently deletes the conversation and deletes its branch if it is not currently checked out. This action cannot be undone.',
+        descLocal_other:
+          'This permanently deletes these {{count}} conversations and deletes their branches if they are not currently checked out. This action cannot be undone.',
+        standalone: 'Standalone chat',
+        runningRow: 'Working now · will be stopped',
+        runningWarning_one: '1 selected conversation is currently running and will be stopped before deletion.',
+        runningWarning_other:
+          '{{count}} selected conversations are currently running and will be stopped before deletion.',
+        confirm_one: 'Delete {{count}} conversation',
+        confirm_other: 'Delete {{count}} conversations',
+        deleting: 'Deleting…',
+        deletingProgress: 'Deleting {{completed}} of {{total}}…',
+      },
+    },
   },
 
   notes: {

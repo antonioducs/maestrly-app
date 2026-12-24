@@ -6,6 +6,7 @@ import type { RemoteConversationLabel } from '../../../shared/hosts'
 import type { OrchestraCloseRequest, OrchestraCloseResult } from '../../../shared/orchestra'
 import type { Tab as DrawerTab } from '@/components/Drawer'
 import type { AgentStatus } from '@/components/sidebar/StatusIcon'
+import type { BulkDeleteProgress, BulkDeleteResult } from '@/components/sidebar/conversation-selection'
 import { useAgentStatuses } from '@/lib/use-agent-statuses'
 import { usePlans } from '@/lib/use-plans'
 import { useWorkspaces } from '@/lib/use-workspaces'
@@ -36,6 +37,10 @@ export interface HostShellActions {
   archiveConversation: (conversation: Conversation, archived: boolean) => void
   pinConversation: (conversation: Conversation, pinned: boolean) => Promise<void> | void
   deleteConversation: (conversation: Conversation) => void
+  deleteConversations: (
+    conversations: Conversation[],
+    onProgress?: (progress: BulkDeleteProgress) => void
+  ) => Promise<BulkDeleteResult>
   archiveSiblings: (members: Conversation[], archived: boolean) => void
   deleteSiblings: (members: Conversation[]) => void
   /** "Close group…" on the host. The request and result are the host's own, as its close preview gave them. */
@@ -229,6 +234,13 @@ export function RemoteHostRuntime({
       pinConversation: (conversation, pinned) =>
         latest.current.handlePinConversation(hostConversation(conversation), pinned),
       deleteConversation: (conversation) => void latest.current.handleDelete(hostConversation(conversation)),
+      deleteConversations: async (conversations, onProgress) => {
+        const result = await latest.current.handleDeleteConversations(conversations.map(hostConversation), onProgress)
+        return {
+          deletedIds: result.deletedIds.map((id) => hostKey(hostId, id)),
+          failed: result.failed.map((entry) => ({ ...entry, id: hostKey(hostId, entry.id) })),
+        }
+      },
       archiveSiblings: (members, archived) =>
         void latest.current.handleArchiveSiblings(members.map(hostConversation), archived),
       deleteSiblings: (members) => void latest.current.handleDeleteSiblings(members.map(hostConversation)),
