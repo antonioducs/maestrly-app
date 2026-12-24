@@ -1299,7 +1299,10 @@ describe('Codex lifecycle chat IPC integration', () => {
     resolveFinalRead(accountB)
 
     await vi.waitFor(() => expect(h.deleteAll).toHaveBeenCalledTimes(1))
-    expect(h.manager.getStatus.mock.calls).toEqual([[true], [true]])
+    expect(h.manager.getStatus.mock.calls).toEqual([
+      [{ force: true, refreshToken: false }],
+      [{ force: true, refreshToken: false }],
+    ])
   })
 
   it('deduplicates initial identity reconciliation', async () => {

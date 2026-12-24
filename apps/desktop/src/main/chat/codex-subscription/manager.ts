@@ -7,10 +7,12 @@ import {
   CodexAppServerClosedError,
   CodexAppServerProcessError,
   CodexAppServerProtocolError,
+  CodexAppServerTimeoutError,
   type CodexAppServerConnectOptions,
   type CodexRequestOptions,
   type CodexTurnControlCacheEntry,
 } from './client'
+import { chatDiag } from '../diag-log'
 import {
   codexLongContextWindowOverride,
   discardNativeSubagentCatalogOverride,
@@ -200,6 +202,13 @@ export interface CodexSubscriptionLoginWaitOptions {
   timeoutMs?: number
 }
 
+export interface CodexStatusOptions {
+  /** Bypass the in-memory status cache and query `codex app-server` again. */
+  force?: boolean
+  /** Ask `account/read` to perform a proactive OAuth token refresh against OpenAI. Defaults to `false`. */
+  refreshToken?: boolean
+}
+
 export interface CodexSubscriptionManagerDependencies {
   /** Additional account slot; absent/null means the default account. Suffixes app-owned CODEX_HOME. */
   accountId?: string | null
@@ -210,6 +219,11 @@ export interface CodexSubscriptionManagerDependencies {
   getAppVersion: () => string
   ensureDirectory: (directory: string) => Promise<void>
   removeDirectory: (directory: string) => Promise<void>
+  /** Preventive idle recycle thresholds; override in tests. */
+  maxClientThreads?: number
+  maxClientAgeMs?: number
+  idleRecycleDelayMs?: number
+  now?: () => number
 }
 
 interface LoginWaiter {
@@ -243,6 +257,10 @@ interface CachedModelMetadata extends CodexModelCapabilities {
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60_000
 const MODEL_PAGE_LIMIT = 100
 const MAX_MODEL_PAGES = 100
+/** Recycle an idle app-server after accumulating this many started/resumed threads or this uptime. */
+const DEFAULT_MAX_CLIENT_THREADS = 64
+const DEFAULT_MAX_CLIENT_AGE_MS = 6 * 60 * 60_000
+const DEFAULT_IDLE_RECYCLE_DELAY_MS = 30_000
 
 async function defaultEnsureDirectory(directory: string): Promise<void> {
   await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -483,11 +501,12 @@ export class CodexSubscriptionManager {
   private runtimeLease: RuntimeAssetLease | null = null
   private unsubscribeNotification: (() => void) | null = null
   private statusCache: CodexSubscriptionStatus | null = null
-  private statusPromise: Promise<CodexSubscriptionStatus> | null = null
+  private statusPromise: { promise: Promise<CodexSubscriptionStatus>; refreshToken: boolean } | null = null
   private modelsCache: readonly CodexSubscriptionModel[] | null = null
   private modelsPromise: Promise<readonly CodexSubscriptionModel[]> | null = null
   private rateLimitsCache: CodexAccountRateLimits | null = null
   private rateLimitsPromise: Promise<CodexAccountRateLimits | null> | null = null
+  private idleRecycleTimer: NodeJS.Timeout | null = null
   /** null = unknown for this client generation; false = Method not found (fail-open). */
   private rateLimitsSupported: boolean | null = null
   /** Per model and nominal setting: a 1M turn must never narrow a default turn (or vice versa). */
@@ -578,8 +597,27 @@ export class CodexSubscriptionManager {
     // while the directory still represents pre-wipe state.
     while (this.resetPromise) await this.resetPromise
     if (this.disposed) throw new CodexAppServerClosedError('Codex subscription manager is disposed')
-    if (this.client?.state === 'ready') return this.handOut(this.client)
-    if (this.client) {
+    let recycledStale: { client: CodexAppServerClient; lease: RuntimeAssetLease | null } | null = null
+    if (this.client?.state === 'ready') {
+      if (this.shouldRecycleClient(this.client)) {
+        if (this.canRecycleIdleClient(this.client)) {
+          const active = this.client
+          const lease = this.runtimeLease
+          this.runtimeLease = null
+          this.detachClient(active)
+          this.runtime = null
+          this.invalidateCaches()
+          this.recordClientRecycled(active, 'preventive-idle')
+          recycledStale = { client: active, lease }
+        } else {
+          this.scheduleIdleRecycle()
+          return this.handOut(this.client)
+        }
+      } else {
+        return this.handOut(this.client)
+      }
+    }
+    if (!recycledStale && this.client) {
       const staleClient = this.client
       this.lastError = staleClient.failure
       this.detachClient(staleClient)
@@ -589,12 +627,21 @@ export class CodexSubscriptionManager {
       await staleClient.close().catch(() => undefined)
       this.releaseRuntimeLease()
     }
-    if (this.clientPromise) return this.handOut(await this.clientPromise)
+    if (!recycledStale && this.clientPromise) return this.handOut(await this.clientPromise)
 
     const generation = ++this.connectionGeneration
     const abort = new AbortController()
     this.connectAbort = abort
-    const promise = this.createClient(generation, abort.signal)
+    const promise = (async () => {
+      if (recycledStale) {
+        try {
+          await recycledStale.client.close({ gracePeriodMs: 1_000 }).catch(() => undefined)
+        } finally {
+          recycledStale.lease?.release()
+        }
+      }
+      return this.createClient(generation, abort.signal)
+    })()
     this.clientPromise = promise
 
     try {
@@ -609,24 +656,34 @@ export class CodexSubscriptionManager {
     return this.getClient().then((client) => client.request<TResult>(method, params, options))
   }
 
-  async getStatus(force = false): Promise<CodexSubscriptionStatus> {
+  async getStatus(options: boolean | CodexStatusOptions = false): Promise<CodexSubscriptionStatus> {
+    const force =
+      typeof options === 'boolean' ? options : options.force === true || options.refreshToken === true
+    const refreshToken = typeof options === 'boolean' ? options : options.refreshToken === true
     while (true) {
       if (this.disposed) return this.disposedStatus()
       if (!force && this.statusCache) return this.statusCache
 
+      const inFlight = this.statusPromise
+      if (inFlight && refreshToken && !inFlight.refreshToken) {
+        await inFlight.promise
+        continue
+      }
+
       const generation = this.cacheGeneration
-      const promise = this.statusPromise ?? this.loadStatus(force)
-      this.statusPromise = promise
+      const entry = inFlight ?? { promise: this.loadStatus(refreshToken), refreshToken }
+      this.statusPromise = entry
       try {
-        const status = await promise
+        const status = await entry.promise
         if (this.disposed) return this.disposedStatus()
         // `account/updated`, logout, reset and disconnect all invalidate the generation. A response that
         // started before that boundary may describe the previous account/client, so retry against the current one.
         if (generation !== this.cacheGeneration) continue
-        this.statusCache = status
+        // Never poison the cached snapshot with transient transport/timeout errors; keep future reads recoverable.
+        this.statusCache = status.state === 'ready' ? status : null
         return status
       } finally {
-        if (this.statusPromise === promise) this.statusPromise = null
+        if (this.statusPromise === entry) this.statusPromise = null
       }
     }
   }
@@ -738,6 +795,19 @@ export class CodexSubscriptionManager {
     if (!normalized) throw new Error('Codex thread id is required')
     const client = await this.getClient()
     await client.deleteThread({ threadId: normalized }, options)
+  }
+
+  /** Best-effort unsubscribe on the live app-server without spawning a new process. */
+  async unsubscribeThread(threadId: string, options?: CodexRequestOptions): Promise<void> {
+    const normalized = threadId.trim()
+    if (!normalized) return
+    const client = this.client
+    if (client?.state !== 'ready') return
+    if (typeof client.unsubscribeThread === 'function') {
+      await client.unsubscribeThread({ threadId: normalized }, options)
+    } else if (typeof client.request === 'function') {
+      await client.request('thread/unsubscribe', { threadId: normalized }, options)
+    }
   }
 
   async listModels(force = false): Promise<readonly CodexSubscriptionModel[]> {
@@ -895,9 +965,91 @@ export class CodexSubscriptionManager {
     return this.handouts
   }
 
+  private now(): number {
+    return this.dependencies.now ? this.dependencies.now() : Date.now()
+  }
+
+  private get maxClientThreads(): number {
+    const value = this.dependencies.maxClientThreads ?? DEFAULT_MAX_CLIENT_THREADS
+    return Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY
+  }
+
+  private get maxClientAgeMs(): number {
+    const value = this.dependencies.maxClientAgeMs ?? DEFAULT_MAX_CLIENT_AGE_MS
+    return Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY
+  }
+
+  private get idleRecycleDelayMs(): number {
+    const value = this.dependencies.idleRecycleDelayMs ?? DEFAULT_IDLE_RECYCLE_DELAY_MS
+    return Number.isFinite(value) && value >= 0 ? value : DEFAULT_IDLE_RECYCLE_DELAY_MS
+  }
+
+  private shouldRecycleClient(client: CodexAppServerClient): boolean {
+    if (typeof client.threadsStarted === 'number' && client.threadsStarted >= this.maxClientThreads) return true
+    if (typeof client.startedAt === 'number' && this.now() - client.startedAt >= this.maxClientAgeMs) return true
+    return false
+  }
+
+  private canRecycleIdleClient(client: CodexAppServerClient): boolean {
+    if (this.disposed || this.client !== client) return false
+    if (this.resetPromise || this.clientPromise) return false
+    if (this.statusPromise || this.modelsPromise || this.rateLimitsPromise) return false
+    if ([...this.loginRecords.values()].some((record) => record.completion === null)) return false
+    const baseListeners = this.unsubscribeNotification ? 1 : 0
+    return !client.isBusy && (client.notificationListenerCount ?? 0) <= baseListeners
+  }
+
+  private recordClientRecycled(client: CodexAppServerClient, reason: string): void {
+    chatDiag({
+      kind: 'codex-subscription-client-recycled',
+      reason,
+      pid: typeof client.pid === 'number' ? client.pid : null,
+      uptimeMs: typeof client.startedAt === 'number' ? Math.max(0, this.now() - client.startedAt) : null,
+      threadsStarted: typeof client.threadsStarted === 'number' ? client.threadsStarted : null,
+    })
+  }
+
+  private clearIdleRecycleTimer(): void {
+    if (!this.idleRecycleTimer) return
+    clearTimeout(this.idleRecycleTimer)
+    this.idleRecycleTimer = null
+  }
+
+  private scheduleIdleRecycle(delayMs = this.idleRecycleDelayMs): void {
+    if (this.disposed || !this.client || this.idleRecycleTimer) return
+    if (!Number.isFinite(delayMs)) return
+    const waitMs = Math.max(0, Math.min(delayMs, 24 * 60 * 60_000))
+    const timer = setTimeout(() => {
+      if (this.idleRecycleTimer === timer) this.idleRecycleTimer = null
+      if (this.disposed || !this.client) return
+      if (!this.shouldRecycleClient(this.client)) {
+        this.scheduleIdleRecycleIfNeeded()
+        return
+      }
+      void this.recycleConnection(undefined, 'preventive-idle').then((recycled) => {
+        if (!recycled && !this.disposed && this.client) this.scheduleIdleRecycle(this.idleRecycleDelayMs)
+      })
+    }, waitMs)
+    timer.unref()
+    this.idleRecycleTimer = timer
+  }
+
+  private scheduleIdleRecycleIfNeeded(): void {
+    if (this.disposed || !this.client || this.idleRecycleTimer) return
+    if (this.shouldRecycleClient(this.client)) {
+      this.scheduleIdleRecycle(this.idleRecycleDelayMs)
+      return
+    }
+    if (typeof this.client.startedAt === 'number' && Number.isFinite(this.maxClientAgeMs)) {
+      const remainingMs = this.client.startedAt + this.maxClientAgeMs - this.now()
+      this.scheduleIdleRecycle(Math.max(this.idleRecycleDelayMs, remainingMs))
+    }
+  }
+
   /** Counted in the same tick the caller receives the client, so a recycle racing the handout sees it. */
   private handOut(client: CodexAppServerClient): CodexAppServerClient {
     this.handouts += 1
+    this.scheduleIdleRecycleIfNeeded()
     return client
   }
 
@@ -908,7 +1060,7 @@ export class CodexSubscriptionManager {
    * and the close happen in the same tick, so work that starts after it gets a new connection. The closed
    * connection is not reported as a failure.
    */
-  async recycleConnection(unusedSince?: number): Promise<boolean> {
+  async recycleConnection(unusedSince?: number, reason = 'requested'): Promise<boolean> {
     if (this.disposed) return true
     if (this.resetPromise || this.clientPromise) return false
     if (this.statusPromise || this.modelsPromise || this.rateLimitsPromise) return false
@@ -923,6 +1075,7 @@ export class CodexSubscriptionManager {
     this.detachClient(active)
     this.runtime = null
     this.invalidateCaches()
+    this.recordClientRecycled(active, reason)
     try {
       await active.close()
     } finally {
@@ -934,6 +1087,7 @@ export class CodexSubscriptionManager {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.clearIdleRecycleTimer()
     this.connectionGeneration += 1
     this.connectAbort?.abort(new CodexAppServerClosedError('Codex subscription manager is disposed'))
     this.connectAbort = null
@@ -1195,10 +1349,52 @@ export class CodexSubscriptionManager {
     }
   }
 
+  private async recoverFromControlTimeout(
+    client: CodexAppServerClient,
+    reason: 'account-read-timeout' | 'model-list-timeout',
+    inFlightKind: 'status' | 'models'
+  ): Promise<boolean> {
+    if (this.disposed || this.client !== client) return false
+    if (this.resetPromise || this.clientPromise) return false
+    if (inFlightKind !== 'status' && this.statusPromise) return false
+    if (inFlightKind !== 'models' && this.modelsPromise) return false
+    if (this.rateLimitsPromise) return false
+    if ([...this.loginRecords.values()].some((record) => record.completion === null)) return false
+    const baseListeners = this.unsubscribeNotification ? 1 : 0
+    if (client.isBusy === true || (client.notificationListenerCount ?? 0) > baseListeners) return false
+
+    const lease = this.runtimeLease
+    this.runtimeLease = null
+    this.detachClient(client)
+    this.runtime = null
+    this.recordClientRecycled(client, reason)
+    try {
+      await client.close({ gracePeriodMs: 1_000 })
+    } catch {
+      // Best-effort close of a hung process; ProcessTree escalates to SIGKILL.
+    } finally {
+      lease?.release()
+    }
+    return true
+  }
+
   private async loadStatus(refreshToken: boolean): Promise<CodexSubscriptionStatus> {
     try {
-      const client = await this.getClient()
-      const response = await client.readAccount({ refreshToken })
+      let client = await this.getClient()
+      let response: Awaited<ReturnType<CodexAppServerClient['readAccount']>>
+      try {
+        response = await client.readAccount({ refreshToken })
+      } catch (error) {
+        if (
+          error instanceof CodexAppServerTimeoutError &&
+          (await this.recoverFromControlTimeout(client, 'account-read-timeout', 'status'))
+        ) {
+          client = await this.getClient()
+          response = await client.readAccount({ refreshToken })
+        } else {
+          throw error
+        }
+      }
       this.lastError = null
       return {
         state: 'ready',
@@ -1227,30 +1423,41 @@ export class CodexSubscriptionManager {
     }
   }
 
-  private async loadModels(): Promise<readonly CodexSubscriptionModel[]> {
+  private async loadModels(allowTimeoutRetry = true): Promise<readonly CodexSubscriptionModel[]> {
     const client = await this.getClient()
     const models: CodexSubscriptionModel[] = []
     const seenCursors = new Set<string>()
     let cursor: string | null = null
 
-    for (let pageIndex = 0; pageIndex < MAX_MODEL_PAGES; pageIndex += 1) {
-      const page: RawModelPage = await client.request<RawModelPage>('model/list', {
-        cursor,
-        limit: MODEL_PAGE_LIMIT,
-        includeHidden: false,
-      })
-      if (!Array.isArray(page.data)) throw new CodexAppServerProtocolError('model/list returned invalid data')
-      models.push(...page.data.map(parseModel))
+    try {
+      for (let pageIndex = 0; pageIndex < MAX_MODEL_PAGES; pageIndex += 1) {
+        const page: RawModelPage = await client.request<RawModelPage>('model/list', {
+          cursor,
+          limit: MODEL_PAGE_LIMIT,
+          includeHidden: false,
+        })
+        if (!Array.isArray(page.data)) throw new CodexAppServerProtocolError('model/list returned invalid data')
+        models.push(...page.data.map(parseModel))
 
-      if (page.nextCursor === null || page.nextCursor === undefined) return this.enrichModelMetadata(models)
-      if (typeof page.nextCursor !== 'string' || !page.nextCursor) {
-        throw new CodexAppServerProtocolError('model/list returned an invalid nextCursor')
+        if (page.nextCursor === null || page.nextCursor === undefined) return this.enrichModelMetadata(models)
+        if (typeof page.nextCursor !== 'string' || !page.nextCursor) {
+          throw new CodexAppServerProtocolError('model/list returned an invalid nextCursor')
+        }
+        if (seenCursors.has(page.nextCursor)) {
+          throw new CodexAppServerProtocolError(`model/list repeated cursor ${page.nextCursor}`)
+        }
+        seenCursors.add(page.nextCursor)
+        cursor = page.nextCursor
       }
-      if (seenCursors.has(page.nextCursor)) {
-        throw new CodexAppServerProtocolError(`model/list repeated cursor ${page.nextCursor}`)
+    } catch (error) {
+      if (
+        allowTimeoutRetry &&
+        error instanceof CodexAppServerTimeoutError &&
+        (await this.recoverFromControlTimeout(client, 'model-list-timeout', 'models'))
+      ) {
+        return this.loadModels(false)
       }
-      seenCursors.add(page.nextCursor)
-      cursor = page.nextCursor
+      throw error
     }
 
     throw new CodexAppServerProtocolError(`model/list exceeded ${MAX_MODEL_PAGES} pages`)
@@ -1436,6 +1643,7 @@ export class CodexSubscriptionManager {
 
   private detachClient(client: CodexAppServerClient | null): void {
     if (!client || this.client !== client) return
+    this.clearIdleRecycleTimer()
     this.unsubscribeNotification?.()
     this.unsubscribeNotification = null
     this.client = null

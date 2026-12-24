@@ -26,6 +26,7 @@ class FakeCodexClient {
   readonly startThreadCalls: unknown[] = []
   readonly startTurnCalls: unknown[] = []
   readonly deleteThreadCalls: unknown[] = []
+  readonly unsubscribeThreadCalls: unknown[] = []
   private readonly listeners = new Set<NotificationListener>()
   private turnScript: CodexNotification[] = []
   deleteThreadError: Error | null = null
@@ -60,6 +61,11 @@ class FakeCodexClient {
     this.deleteThreadCalls.push(params)
     if (this.deleteThreadError) throw this.deleteThreadError
     return {}
+  }
+
+  async unsubscribeThread(params: unknown): Promise<{ status: string }> {
+    this.unsubscribeThreadCalls.push(params)
+    return { status: 'unsubscribed' }
   }
 
   onNotification(listener: NotificationListener): () => void {
@@ -200,9 +206,40 @@ describe('durable ephemeral Codex summarizer lifecycle', () => {
 
     expect(result.text).toBe('summary ok')
     expect(listCodexThreadCleanup()).toHaveLength(0)
-    // Legacy raw fallback ignores cleanup failure best-effort.
+    // Legacy raw fallback ignores cleanup failure best-effort, and releases the subscription if delete fails.
     expect(client.deleteThreadCalls).toHaveLength(1)
+    expect(client.unsubscribeThreadCalls).toEqual([{ threadId: 'thread_ephemeral' }])
     expect(codexManagerMock.deleteThread).not.toHaveBeenCalled()
+  })
+
+  it('disables native integrations and uses non-ephemeral threads so thread/delete unloads them', async () => {
+    const client = new FakeCodexClient()
+    client.queueTurn(completedTurn())
+
+    await summarizeWithCodexRuntime({
+      client: client as unknown as CodexAppServerClient,
+      cwd: '/repo',
+      modelId: 'gpt-6-luna',
+      system: 'system',
+      prompt: 'resuma',
+      signal: new AbortController().signal,
+    })
+
+    expect(client.startThreadCalls[0]).toMatchObject({
+      ephemeral: false,
+      config: {
+        'features.apps': false,
+        'features.plugins': false,
+        'features.tool_suggest': false,
+        'features.multi_agent': false,
+        'features.multi_agent_v2': false,
+        'features.shell_tool': false,
+        'features.image_generation': false,
+        web_search: 'disabled',
+      },
+    })
+    expect(client.deleteThreadCalls).toEqual([{ threadId: 'thread_ephemeral' }])
+    expect(client.unsubscribeThreadCalls).toEqual([])
   })
 })
 

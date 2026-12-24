@@ -23,11 +23,16 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function isNonPersistedThreadError(error: string): boolean {
+  return /^thread is not persisted and cannot be deleted(?::.*)?$/i.test(error.trim())
+}
+
 function threadAlreadyMissing(error: string): boolean {
   const message = error.trim()
   return (
     /^(?:thread|rollout)(?:\s+\S+)?\s+(?:not found|does not exist)(?::.*)?$/i.test(message) ||
-    /^no (?:thread|rollout)(?:\s+found)?(?::.*)?$/i.test(message)
+    /^no (?:thread|rollout)(?:\s+found)?(?::.*)?$/i.test(message) ||
+    isNonPersistedThreadError(message)
   )
 }
 
@@ -52,8 +57,15 @@ async function deleteQueuedThread(
     }
   } catch (cause) {
     const error = messageOf(cause)
-    // Hard-delete is idempotent from the product's perspective: absence is already the desired final state.
+    // Hard-delete is idempotent from the product's perspective: absence (or a legacy ephemeral thread that
+    // cannot be deleted on disk) is already the desired final state. For non-persisted threads, still release
+    // the app-server subscription best-effort.
     if (threadAlreadyMissing(error)) {
+      if (isNonPersistedThreadError(error)) {
+        await manager
+          .unsubscribeThread?.(cleanup.threadId, { signal: AbortSignal.timeout(2_000), timeoutMs: 2_000 })
+          .catch(() => undefined)
+      }
       clearCodexThreadCleanup(cleanup.threadId)
       return {
         conversationId: cleanup.conversationId,
@@ -116,12 +128,26 @@ export async function deleteCodexThreadForConversation(
   options: { signal?: AbortSignal } = {}
 ): Promise<CodexThreadCleanupResult> {
   const binding = getCodexThreadBinding(conversationId)
-  if (!binding) return { conversationId, threadId: null, remoteDeleted: false }
-  // Local invalidation and tombstone creation are atomic. The user action proceeds offline, but the ID is never lost.
-  if (!retireCodexThreadBinding(conversationId, binding.threadId)) {
-    queueCodexThreadCleanup(conversationId, binding.threadId, binding.accountId)
+  if (binding) {
+    // Local invalidation and tombstone creation are atomic. The user action proceeds offline, but the ID is never lost.
+    if (!retireCodexThreadBinding(conversationId, binding.threadId)) {
+      queueCodexThreadCleanup(conversationId, binding.threadId, binding.accountId)
+    }
   }
-  return deleteManagedCodexThread(conversationId, binding.threadId, { ...options, accountId: binding.accountId })
+  // Drain every tombstone queued for this conversation too (e.g. threads retired inside a DB transaction during
+  // background compaction or tool pruning before this cleanup runs).
+  const queued = listCodexThreadCleanup().filter((item) => item.conversationId === conversationId)
+  if (!binding && queued.length === 0) return { conversationId, threadId: null, remoteDeleted: false }
+  const results = await Promise.all(
+    queued.map((cleanup) => deleteQueuedThread(getCodexSubscriptionManager(cleanup.accountId), cleanup, options.signal))
+  )
+  if (binding) {
+    return (
+      results.find((result) => result.threadId === binding.threadId) ??
+      deleteManagedCodexThread(conversationId, binding.threadId, { ...options, accountId: binding.accountId })
+    )
+  }
+  return results[results.length - 1] ?? { conversationId, threadId: null, remoteDeleted: false }
 }
 
 /**

@@ -2264,11 +2264,16 @@ function experimentalContextUnavailable(error: unknown): boolean {
   )
 }
 
+function isNonPersistedThreadError(error: string): boolean {
+  return /^thread is not persisted and cannot be deleted(?::.*)?$/i.test(error.trim())
+}
+
 function threadAlreadyMissing(error: string): boolean {
   const message = error.trim()
   return (
     /^(?:thread|rollout)(?:\s+\S+)?\s+(?:not found|does not exist)(?::.*)?$/i.test(message) ||
-    /^no (?:thread|rollout)(?:\s+found)?(?::.*)?$/i.test(message)
+    /^no (?:thread|rollout)(?:\s+found)?(?::.*)?$/i.test(message) ||
+    isNonPersistedThreadError(message)
   )
 }
 
@@ -2280,17 +2285,23 @@ async function retireCodexThread(
 ): Promise<void> {
   retireCodexThreadBinding(conversationId, threadId)
   queueCodexThreadCleanup(conversationId, threadId, accountId)
+  const manager = getCodexSubscriptionManager(accountId)
   try {
     // Always delete through the OWNER account's manager (binding/tombstone accountId), never the current run's
     // client: "not found" under the wrong account would clear the tombstone and orphan the real thread.
-    await getCodexSubscriptionManager(accountId).deleteThread(threadId, {
+    await manager.deleteThread(threadId, {
       signal: options?.signal ?? AbortSignal.timeout(15_000),
     })
     clearCodexThreadCleanup(threadId)
   } catch (error) {
     const message = errorMessage(error)
-    // An absent thread satisfies hard-delete; do not retain its tombstone forever.
+    // An absent (or non-persisted ephemeral) thread satisfies hard-delete; do not retain its tombstone forever.
     if (threadAlreadyMissing(message)) {
+      if (isNonPersistedThreadError(message)) {
+        await manager
+          .unsubscribeThread?.(threadId, { signal: AbortSignal.timeout(2_000), timeoutMs: 2_000 })
+          .catch(() => undefined)
+      }
       clearCodexThreadCleanup(threadId)
       return
     }

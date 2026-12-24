@@ -244,11 +244,11 @@ describe('generateImageWithCodexRuntime ephemeral thread', () => {
     expect(readdirSync(path.join(artifactsRoot, 'conv_img'))).toEqual([`${image.artifactId}.png`])
     // Handles and metadata contain no base64; bytes live only in files.
     expect(JSON.stringify(image)).not.toContain(PNG_1X1.slice(0, 32))
-    // Ephemeral threads never survive requests or create resumable bindings.
+    // One-shot threads are created non-ephemeral so `thread/delete` actually unloads them from app-server RAM.
     expect(client.deleteThreadCalls).toEqual([{ threadId: 'thread_img' }])
     // The thread starts with imagegen enabled and everything else disabled.
     expect(client.startThreadCalls[0]).toMatchObject({
-      ephemeral: true,
+      ephemeral: false,
       environments: [],
       config: { 'features.image_generation': true, 'features.shell_tool': false, web_search: 'disabled' },
     })

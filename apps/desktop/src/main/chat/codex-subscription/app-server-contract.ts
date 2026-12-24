@@ -2,10 +2,14 @@
  * Process contract Maestrly uses to start `codex app-server`. Shared by the subscription manager and the runtime
  * update validator so a candidate Codex release is exercised with exactly the production arguments.
  *
- * Feature gates resolved at process start. Cover ONLY LEGACY multi-agent (v1): for 5.6 models, remote catalog
- * `multi_agent_version` registers `spawn_agent`/`wait_agent` regardless of these flags or per-thread
- * `features.multi_agent*: false`. Do NOT rely on these as a gate; actual suppression comes from
- * `model_catalog_json` in process argv (see model-catalog-override.ts).
+ * Feature gates resolved at process start:
+ * - `multi_agent` / `multi_agent_v2` cover ONLY LEGACY multi-agent (v1): for 5.6+ models, remote catalog
+ *   `multi_agent_version` registers `spawn_agent`/`wait_agent` regardless of these flags or per-thread
+ *   `features.multi_agent*: false`. Do NOT rely on these as a gate; actual suppression comes from
+ *   `model_catalog_json` in process argv (see model-catalog-override.ts).
+ * - `apps`, `plugins`, and `tool_suggest` are disabled process-wide (in addition to per-thread
+ *   `CODEX_NATIVE_INTEGRATIONS_OFF`) so the `codex_apps` remote MCP (`https://chatgpt.com/backend-api/ps/mcp`)
+ *   and curated plugin git sync never run for any thread or auth-change broadcast.
  */
 export const CODEX_SUBSCRIPTION_APP_SERVER_ARGS = [
   'app-server',
@@ -13,6 +17,12 @@ export const CODEX_SUBSCRIPTION_APP_SERVER_ARGS = [
   'multi_agent',
   '--disable',
   'multi_agent_v2',
+  '--disable',
+  'apps',
+  '--disable',
+  'plugins',
+  '--disable',
+  'tool_suggest',
 ] as const
 
 /**

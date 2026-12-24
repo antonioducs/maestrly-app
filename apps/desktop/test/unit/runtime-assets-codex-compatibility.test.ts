@@ -136,12 +136,18 @@ describe('validateCodexRuntime', () => {
     expect(env.CODEX_HOME).toContain(path.join(tempRoot, 'maestrly-codex-validate-'))
     expect(Object.keys(env).some((name) => /^(OPENAI_|AZURE_OPENAI_)/i.test(name))).toBe(false)
 
-    expect(connectOptions?.binaryArgs?.slice(0, 5)).toEqual([
+    expect(connectOptions?.binaryArgs?.slice(0, 11)).toEqual([
       'app-server',
       '--disable',
       'multi_agent',
       '--disable',
       'multi_agent_v2',
+      '--disable',
+      'apps',
+      '--disable',
+      'plugins',
+      '--disable',
+      'tool_suggest',
     ])
     expect(connectOptions?.binaryArgs?.at(-1)).toMatch(/^model_catalog_json=.*maestrly-model-catalog\.json$/)
     expect(connectOptions?.unsetEnvPrefixes).toEqual(['CODEX_', 'OPENAI_', 'AZURE_OPENAI_'])

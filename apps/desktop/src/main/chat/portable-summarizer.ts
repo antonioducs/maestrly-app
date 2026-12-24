@@ -7,6 +7,7 @@ import type { CopilotSession, SessionEvent } from '@github/copilot-sdk'
 import type { SDKMessage, SDKResultMessage, SDKRateLimitInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { NormalizedAiUsage } from './runner'
 import type { CodexAppServerClient } from './codex-subscription/client'
+import { CODEX_NATIVE_INTEGRATIONS_OFF } from './codex-subscription/app-server-contract'
 import { deleteEphemeralCodexThread } from './codex-subscription/lifecycle'
 import { queueCodexThreadCleanup } from './codex-subscription/thread-store'
 import { codexTextInput } from './codex-subscription/protocol'
@@ -383,10 +384,13 @@ export async function summarizeWithCodexRuntime(args: {
         cwd: args.cwd,
         approvalPolicy: 'untrusted',
         sandbox: 'read-only',
-        ephemeral: true,
+        // Non-ephemeral so `thread/delete` in `finally` actually unloads the thread from app-server RAM
+        // and removes its rollout (`codex app-server` rejects `thread/delete` on `ephemeral: true` threads).
+        ephemeral: false,
         dynamicTools: [],
         environments: [],
         config: {
+          ...CODEX_NATIVE_INTEGRATIONS_OFF,
           ...(requestedContextWindow != null ? { model_context_window: requestedContextWindow } : {}),
           ...(runtimeProfile.declaresExperimentalContext
             ? { 'features.context_management.experimental_mode': runtimeProfile.experimentalContextEnabled }
@@ -575,14 +579,28 @@ export async function summarizeWithCodexRuntime(args: {
       }
       if (args.conversationId) {
         // Managed hard-delete: success clears the tombstone; failure retains it for durable retry. No binding.
-        await deleteEphemeralCodexThread(args.conversationId, threadId, {
+        const cleanup = await deleteEphemeralCodexThread(args.conversationId, threadId, {
           signal: AbortSignal.timeout(15_000),
           accountId: args.accountId ?? null,
         }).catch(() => undefined)
+        if (!cleanup?.remoteDeleted) {
+          await args.client
+            .unsubscribeThread?.({ threadId }, { signal: AbortSignal.timeout(2_000), timeoutMs: 2_000 })
+            .catch(() => {})
+        }
       } else {
+        let deleted = false
         await args.client
           .deleteThread({ threadId }, { signal: AbortSignal.timeout(15_000), timeoutMs: 15_000 })
+          .then(() => {
+            deleted = true
+          })
           .catch(() => {})
+        if (!deleted) {
+          await args.client
+            .unsubscribeThread?.({ threadId }, { signal: AbortSignal.timeout(2_000), timeoutMs: 2_000 })
+            .catch(() => {})
+        }
       }
     }
   }

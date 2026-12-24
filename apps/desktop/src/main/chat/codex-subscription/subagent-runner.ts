@@ -804,6 +804,12 @@ export async function runCodexSubagent(args: RunCodexSubagentArgs): Promise<Code
       // Ephemeral threads are intentionally not persisted, so `thread/delete` is invalid for them. The parent
       // may release the active lifecycle record only after this runner observed a terminal notification.
       args.removeThread(threadId, turnTerminal || !turnStartRequested)
+      if (!args.persistRuntime) {
+        // Release the app-server subscription best-effort so ephemeral workers do not stay subscribed indefinitely.
+        void args.client
+          .unsubscribeThread?.({ threadId }, { signal: AbortSignal.timeout(2_000), timeoutMs: 2_000 })
+          .catch(() => {})
+      }
     }
   }
 
