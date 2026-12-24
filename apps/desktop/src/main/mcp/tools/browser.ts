@@ -1,11 +1,9 @@
 import { z } from 'zod'
 import * as bc from '../../browser-control'
-import { browserProgress, browserProgressHash } from '../../chat/tool-robustness/browser-progress'
 import { browserBackendFor, type BrowserBackendLease } from './browser-backend'
 import type { McpToolContext } from './context'
 
 const SCREENSHOT_METADATA_TIMEOUT_MS = 1_000
-const EVALUATE_PROGRESS_TIMEOUT_MS = 250
 
 function shortBrowserError(error: unknown): string {
   return String((error as Error)?.message ?? error)
@@ -37,20 +35,6 @@ export function registerBrowserTools(ctx: McpToolContext): void {
   ): Promise<T> => {
     const control = controlFor(extra)
     return withBrowserLease((lease) => operation(lease.page, control))
-  }
-  const recordBrowserProgress = async (
-    browser: bc.BrowserPage,
-    control: bc.BrowserControlOperationOptions
-  ): Promise<void> => {
-    const progress = browserProgress.getStore()
-    if (!progress) return
-    try {
-      const state = await bc.pageProgress(browser, { ...control, timeoutMs: EVALUATE_PROGRESS_TIMEOUT_MS })
-      if (state) progress.hash = browserProgressHash(browser.getURL(), state)
-    } catch {
-      // The action already ran. A missing observation falls back to comparing its result alone.
-    }
-    control.signal?.throwIfAborted()
   }
 
   server.registerTool(
@@ -280,7 +264,6 @@ export function registerBrowserTools(ctx: McpToolContext): void {
     async ({ key, modifiers }, extra) => {
       return withBrowserActivity(extra, async (browser, control) => {
         await bc.pressKey(browser, key, modifiers, control)
-        await recordBrowserProgress(browser, control)
         const combo = modifiers?.length ? `${modifiers.join('+')}+${key}` : key
         return { content: [{ type: 'text', text: t('returns.browser.key', { combo }) }] }
       })
@@ -364,7 +347,6 @@ export function registerBrowserTools(ctx: McpToolContext): void {
     async ({ expression }, extra) => {
       return withBrowserActivity(extra, async (browser, control) => {
         const r = await bc.evaluate(browser, expression, control)
-        await recordBrowserProgress(browser, control)
         return { content: [{ type: 'text', text: r.value }] }
       })
     }

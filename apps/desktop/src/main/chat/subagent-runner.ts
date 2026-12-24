@@ -66,8 +66,6 @@ import type { SubagentMessageOwnership } from './subagent-ownership'
 import {
   createRepetitionWatch,
   createToolCallRepair,
-  createToolLoopGuard,
-  guardToolSet,
   hardenToolSetForModel,
   MAX_INVALID_TOOL_STEPS,
   type RepetitionVerdict,
@@ -577,13 +575,10 @@ export async function runSubagent(args: {
     }
     // Subagents use the compact MCP surface and do not enable native tool search.
     const stepTools = createStepTools(tools, false)
-    // The run's own loop guard wraps the final ToolSet; a parent guard inside passes the calls through.
-    const subLoopGuard = createToolLoopGuard({ agent: args.agentName, conv: args.conversationId })
-    tools = guardToolSet(stepTools.tools, subLoopGuard)
+    tools = hardenToolSetForModel(stepTools.tools)
     const subRepetition = createRepetitionWatch()
     let invalidToolStop = false
     const subToolStop = (completed: ReadonlyArray<{ toolCalls: ReadonlyArray<{ invalid?: boolean }> }>) => {
-      if (subLoopGuard.stopped) return true
       invalidToolStop ||= trailingInvalidToolSteps(completed) >= MAX_INVALID_TOOL_STEPS
       return invalidToolStop
     }
@@ -784,9 +779,6 @@ export async function runSubagent(args: {
               break
             case 'finish': {
               reconcileNormalizedUsage(usage, attemptUsage, part.totalUsage)
-              if (subLoopGuard.stopped) {
-                throw automaticStop(`\`${subLoopGuard.stopped.toolName}\` kept repeating without progress.`)
-              }
               if (invalidToolStop) {
                 chatDiag({
                   kind: 'tool-loop-guard',

@@ -176,7 +176,6 @@ import { runnerHookContext, wrapToolSetWithHooks } from './plugin-hooks'
 import {
   createRepetitionWatch,
   createToolCallRepair,
-  createToolLoopGuard,
   MAX_INVALID_TOOL_STEPS,
   type RepetitionVerdict,
   sanitizeHistoryMessages,
@@ -1291,7 +1290,6 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   const stepTools = createStepTools(allTools, nativeToolSearch)
   // Plugin hooks run around every tool, the same way for every provider.
   allTools = wrapToolSetWithHooks(stepTools.tools, runnerHookContext({ conversationId, cwd, mode, signal, emit }))
-  const loopGuard = createToolLoopGuard({ conv: conversationId, model: selection.modelId })
   allTools = adaptToolSetForModel({
     tools: allTools,
     supportsImages: !dropImages,
@@ -1299,7 +1297,6 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
     supportsVideo: false,
     describeImage: (image) => describeEphemeralToolImage({ image, conversationId, cwd, signal }),
     describeMedia: (media) => describeEphemeralToolMedia({ media, conversationId, cwd, signal }),
-    loopGuard,
   })
 
   // Project context (cwd AGENTS.md/CLAUDE.md + workspace memory) → append to system prompt.
@@ -1661,12 +1658,11 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
   // The request the last model step received, so mid-turn compaction can repeat it against the prompt cache.
   let lastRequest: LiveRequest | null = null
 
-  // Automatic stops: a tool loop or steps with only invalid tool calls end the turn at the step boundary, and
-  // repetitive output cuts the generation. Each ends with a coded error and never with a continuation.
+  // Automatic stops: steps with only invalid tool calls end the turn at the step boundary, and repetitive output
+  // cuts the generation. Each ends with a coded error and never with a continuation.
   const repetition = createRepetitionWatch()
   let invalidToolStop = false
   const toolStop: StopCondition<typeof allTools> = ({ steps }) => {
-    if (loopGuard.stopped) return true
     invalidToolStop ||= trailingInvalidToolSteps(steps) >= MAX_INVALID_TOOL_STEPS
     return invalidToolStop
   }
@@ -2008,13 +2004,7 @@ export async function runChat(args: RunChatArgs): Promise<RunChatResult> {
               lastStepInput = finishUsage.totalInput
               lastStepOutput = finishUsage.output
             }
-            // The tool stop ended the loop at a step boundary ('tool-calls'): an outcome, never a cut stream.
-            if (!signal.aborted && loopGuard.stopped) {
-              return stopAutomatically(
-                'tool-loop-stopped',
-                `Stopped automatically: \`${loopGuard.stopped.toolName}\` kept repeating without progress.`
-              )
-            }
+            // The invalid-tool stop ended the loop at a step boundary ('tool-calls'): an outcome, never a cut stream.
             if (!signal.aborted && invalidToolStop) {
               chatDiag({
                 kind: 'tool-loop-guard',
