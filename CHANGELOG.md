@@ -5,6 +5,63 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-24
+
+### Added
+
+- **Sidebar multi-select and bulk conversation deletion**: adds selection mode
+  to both `Workspaces` and `Chats` (local and connected remote hosts) from the
+  sidebar header button, view menu, conversation menu (**Select**), or
+  `Cmd/Ctrl + click`. Supports single toggle, visual-order `Shift + click`
+  ranges, tri-state checkboxes on workspace and Maestro/worktree group headers,
+  a compact bottom action bar with filter-aware counts, **All / Shown / Clear**,
+  **Delete**, and keyboard shortcuts (`Escape`, `Cmd/Ctrl + A`,
+  `Delete`/`Backspace`). `BulkDeleteConversationsDialog` lists selected
+  conversations and running-agent warnings, stops and removes dispatched workers
+  before their Maestro root sequentially, and keeps only failed items selected
+  on partial failure.
+- **Bot avatars and environments in `@` mentions**: displays custom bot avatars
+  and environment badges inside the `@` mention menu, allows filtering by
+  environment name, caches resolved avatar URLs synchronously to prevent
+  initial flashes, and disambiguates duplicate bot names across environments
+  in inserted mention chips, tooltips, and the enable-conversation confirmation
+  dialog.
+
+### Changed
+
+- **Dependency and security maintenance**: resolves all open Dependabot
+  security advisories and clears all 50 exceptions in
+  `config/npm-audit-allowlist.json` (`tar` via `node-gyp@^13.2.0` and
+  `app-builder-lib` `tar@^8.2.0`, `css-select@^7.0.0` under
+  `react-native-svg`, and Local ML runtime `2.17.2-4` with `protobufjs@7.6.6`
+  and `semver@7.8.6`). Includes routine dependency updates across the
+  workspaces and GitHub Actions (`actions/setup-node` `7.2.0`).
+
+### Fixed
+
+- **Removed tool loop guard blocking repeated tool calls**: removes
+  `ToolLoopGuard` and its extra post-call DOM progress evaluation from desktop
+  and bot turns so repeated valid tool calls and transient UI errors no longer
+  trigger turn-wide refusals or block wrap-up tools like `routine_report`.
+  Keeps BYOK safeguards (`MAX_INVALID_TOOL_STEPS`, `repetition-watch`, history
+  repair, and `MAX_STEPS`) and read compatibility for historical
+  `tool-loop-stopped` messages. See [Harness profiles](docs/harness-profiles.md)
+  and [Chat context](docs/chat-context.md).
+- **Codex app-server auth refresh, thread lifecycle, and idle recycling**:
+  decouples cache bypass from proactive OAuth token refreshes
+  (`refreshToken: false` on turn admission, `account/updated`, IPC, and model
+  listing), stops caching transient error statuses, disables native
+  `apps`/`plugins`/`tool_suggest` integrations process-wide and on summarizer
+  threads, runs one-shot helper threads with `ephemeral: false` so
+  `thread/delete` unloads them immediately (draining legacy and
+  transaction-retired tombstones), and recycles idle clients after RPC timeouts
+  or long uptime/thread counts (6 hours / 64 threads).
+- **Promoted Maestro and plan-handoff conversation dispatch**: allows Maestro
+  orchestrators to dispatch workers even when they carry prior dispatch
+  history, permits user-initiated `kind = 'plan'` handoffs to dispatch when
+  confirmation is off, and renders sidebar swarm phase badges for promoted
+  Maestro conversations.
+
 ## [0.51.2] - 2026-12-22
 
 ### Fixed
