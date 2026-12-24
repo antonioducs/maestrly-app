@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { getConversation } from '../../store'
 import type { CodexAppServerClient } from '../codex-subscription/client'
+import { CODEX_NATIVE_INTEGRATIONS_OFF } from '../codex-subscription/app-server-contract'
 import { codexTextInput } from '../codex-subscription/protocol'
 import { codexImageGenConnected } from '../image-gen'
 import { recordModelCallUsage } from '../usage-diagnostics'
@@ -108,7 +109,9 @@ export async function searchWithCodexRuntime(args: {
         cwd: args.cwd,
         approvalPolicy: 'untrusted',
         sandbox: 'read-only',
-        ephemeral: true,
+        // Non-ephemeral so `thread/delete` in `finally` actually unloads the thread from app-server RAM
+        // and removes its rollout (`codex app-server` rejects `thread/delete` on `ephemeral: true` threads).
+        ephemeral: false,
         dynamicTools: [],
         // Empty = official contract to disable environment access (shell/apply_patch/view_image).
         environments: [],
@@ -125,9 +128,7 @@ export async function searchWithCodexRuntime(args: {
           'features.multi_agent': false,
           'features.multi_agent_v2': false,
           'features.shell_tool': false,
-          'features.apps': false,
-          'features.plugins': false,
-          'features.tool_suggest': false,
+          ...CODEX_NATIVE_INTEGRATIONS_OFF,
           'features.image_generation': false,
           web_search: 'live',
         },
@@ -246,7 +247,18 @@ export async function searchWithCodexRuntime(args: {
     off()
     if (threadId) {
       if (turnId) await args.client.interruptTurn({ threadId, turnId }).catch(() => {})
-      await args.client.deleteThread({ threadId }, { signal: AbortSignal.timeout(15_000) }).catch(() => {})
+      let deleted = false
+      await args.client
+        .deleteThread({ threadId }, { signal: AbortSignal.timeout(15_000) })
+        .then(() => {
+          deleted = true
+        })
+        .catch(() => {})
+      if (!deleted) {
+        await args.client
+          .unsubscribeThread?.({ threadId }, { signal: AbortSignal.timeout(2_000), timeoutMs: 2_000 })
+          .catch(() => {})
+      }
     }
   }
 }

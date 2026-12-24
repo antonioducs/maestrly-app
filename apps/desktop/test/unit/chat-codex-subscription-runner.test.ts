@@ -7471,7 +7471,7 @@ describe('Codex subscription runner', () => {
           dynamicTools: expect.not.arrayContaining([expect.objectContaining({ name: 'generate_image' })]),
         })
         expect(client.startThreadCalls[1]).toMatchObject({
-          ephemeral: true,
+          ephemeral: false,
           model: 'gpt-5.6-mini',
           dynamicTools: [],
           config: { 'features.image_generation': true },
@@ -7578,7 +7578,7 @@ describe('Codex subscription runner', () => {
       expect(defaultClient.startThreadCalls).toHaveLength(1)
       expect(defaultClient.startThreadCalls[0]).toMatchObject({
         model: 'gpt-5.6-mini',
-        ephemeral: true,
+        ephemeral: false,
         config: { 'features.image_generation': true },
       })
       expect(codexManagerBridge.getCodexSubscriptionManager).toHaveBeenCalledWith(null)
@@ -7767,7 +7767,7 @@ describe('Codex subscription runner', () => {
       )
       expect(childStart.config['features.image_generation']).toBe(false)
       expect(client.startThreadCalls[2]).toMatchObject({
-        ephemeral: true,
+        ephemeral: false,
         dynamicTools: [],
         config: { 'features.image_generation': true },
       })

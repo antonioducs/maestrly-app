@@ -124,6 +124,12 @@ lines.on('line', (line) => {
       success(message.id, {})
       send({ method: 'thread/deleted', params: { threadId: message.params.threadId } })
       break
+    case 'thread/unsubscribe':
+      success(message.id, { status: 'unsubscribed' })
+      break
+    case 'thread/loaded/list':
+      success(message.id, { data: ['thread-1'], nextCursor: null })
+      break
     case 'turn/start':
       success(message.id, { turn: { id: 'turn-1', receivedInput: message.params.input } })
       send({ method: 'turn/started', params: { threadId: message.params.threadId, turn: { id: 'turn-1' } } })
@@ -361,5 +367,21 @@ describe('CodexAppServerClient', () => {
         clientInfo: { name: 'maestrly_test', title: null, version: '1.0.0' },
       })
     ).rejects.toBeInstanceOf(CodexAppServerProcessError)
+  })
+
+  it('tracks started threads, supports unsubscribe/loaded list, and rejects timed-out RPCs', async () => {
+    const client = await connect()
+    expect(client.pid).toBeGreaterThan(0)
+    expect(client.threadsStarted).toBe(0)
+
+    await client.startThread({ cwd: '/repo' })
+    await client.resumeThread({ threadId: 'thread-1' })
+    expect(client.threadsStarted).toBe(2)
+
+    await expect(client.unsubscribeThread({ threadId: 'thread-1' })).resolves.toEqual({ status: 'unsubscribed' })
+    await expect(client.listLoadedThreads()).resolves.toEqual({ data: ['thread-1'], nextCursor: null })
+    await expect(client.request('test/hang', {}, { timeoutMs: 40 })).rejects.toThrow(
+      'Codex app-server request "test/hang" timed out after 40ms'
+    )
   })
 })

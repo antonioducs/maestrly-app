@@ -92,7 +92,7 @@ describe('searchWithCodexRuntime', () => {
     client.notifications = [searchItem, answerItem, completed()]
     expect(await run(client)).toEqual({ kind: 'summary', text: ANSWER })
     expect(client.startThreadCalls[0]).toMatchObject({
-      ephemeral: true,
+      ephemeral: false,
       environments: [],
       dynamicTools: [],
       config: { web_search: 'live', 'features.image_generation': false, 'features.shell_tool': false },

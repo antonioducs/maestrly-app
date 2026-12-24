@@ -189,11 +189,13 @@ export class CodexAppServerClient {
   private readonly serverRequestAbort = new AbortController()
   private readonly defaultRequestTimeoutMs: number
   private readonly stderrBufferLimit: number
+  readonly startedAt = Date.now()
   private readonly spawned: Promise<void>
   private readonly exited: Promise<CodexProcessExit>
   private resolveExited!: (exit: CodexProcessExit) => void
   private outerAbortCleanup: (() => void) | undefined
   private requestId = 0
+  private _threadsStarted = 0
   private stderrTail = ''
   private didExit = false
   private terminalError: Error | null = null
@@ -368,6 +370,15 @@ export class CodexAppServerClient {
     return this.terminalError
   }
 
+  get pid(): number | null {
+    return this.child.pid ?? null
+  }
+
+  /** Total threads started or resumed over this app-server connection (used for idle recycling). */
+  get threadsStarted(): number {
+    return this._threadsStarted
+  }
+
   /** Whether this client is establishing a connection, running a turn/RPC, or serving a server request. */
   get isBusy(): boolean {
     return (
@@ -440,15 +451,31 @@ export class CodexAppServerClient {
   }
 
   startThread(params: CodexThreadStartParams = {}, options?: CodexRequestOptions): Promise<CodexThreadStartResponse> {
+    this._threadsStarted += 1
     return this.request('thread/start', params, options)
   }
 
   resumeThread(params: CodexThreadResumeParams, options?: CodexRequestOptions): Promise<CodexThreadResumeResponse> {
+    this._threadsStarted += 1
     return this.request('thread/resume', params, options)
   }
 
   deleteThread(params: CodexThreadDeleteParams, options?: CodexRequestOptions): Promise<CodexThreadDeleteResponse> {
     return this.request('thread/delete', params, options)
+  }
+
+  unsubscribeThread(
+    params: { threadId: string },
+    options?: CodexRequestOptions
+  ): Promise<{ status: string }> {
+    return this.request('thread/unsubscribe', params, options)
+  }
+
+  listLoadedThreads(
+    params: { cursor?: string | null; limit?: number | null } = {},
+    options?: CodexRequestOptions
+  ): Promise<{ data: string[]; nextCursor: string | null }> {
+    return this.request('thread/loaded/list', params, options)
   }
 
   startTurn(params: CodexTurnStartParams, options?: CodexRequestOptions): Promise<CodexTurnStartResponse> {
@@ -538,6 +565,15 @@ export class CodexAppServerClient {
           if (!pending) return
           this.pending.delete(id)
           pending.cleanup()
+          chatDiag({
+            kind: 'codex-app-server-rpc-timeout',
+            method,
+            timeoutMs,
+            pid: this.pid,
+            uptimeMs: Math.max(0, Date.now() - this.startedAt),
+            pendingCount: this.pending.size,
+            threadsStarted: this._threadsStarted,
+          })
           reject(new CodexAppServerTimeoutError(method, timeoutMs))
         }, timeoutMs)
         timer.unref()

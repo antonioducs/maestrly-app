@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({
   manager: {
     getStatus: vi.fn(),
     deleteThread: vi.fn(),
+    unsubscribeThread: vi.fn(),
   },
 }))
 
@@ -21,6 +22,7 @@ import {
   listCodexThreadCleanup,
   listCodexThreadBindings,
   putCodexThreadBinding,
+  retireCodexThreadBinding,
 } from '../../src/main/chat/codex-subscription/thread-store'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
@@ -46,6 +48,7 @@ describe('Codex thread lifecycle', () => {
     freshDb()
     h.manager.getStatus.mockReset().mockResolvedValue({ authenticated: true })
     h.manager.deleteThread.mockReset().mockResolvedValue(undefined)
+    h.manager.unsubscribeThread.mockReset().mockResolvedValue(undefined)
   })
 
   afterEach(() => {
@@ -202,6 +205,46 @@ describe('Codex thread lifecycle', () => {
       }),
     ])
     expect(h.manager.deleteThread).toHaveBeenCalledTimes(2)
+    expect(listCodexThreadCleanup()).toEqual([])
+  })
+
+  it('clears legacy non-persisted ephemeral tombstones and releases their subscription', async () => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, {})
+    bind(conversation.id, 'thread-legacy-ephemeral')
+    h.manager.deleteThread.mockRejectedValueOnce(
+      new Error('thread is not persisted and cannot be deleted: thread-legacy-ephemeral')
+    )
+
+    await expect(deleteCodexThreadForConversation(conversation.id)).resolves.toEqual({
+      conversationId: conversation.id,
+      threadId: 'thread-legacy-ephemeral',
+      remoteDeleted: true,
+    })
+    expect(h.manager.unsubscribeThread).toHaveBeenCalledWith(
+      'thread-legacy-ephemeral',
+      expect.objectContaining({ timeoutMs: 2_000 })
+    )
+    expect(listCodexThreadCleanup()).toEqual([])
+  })
+
+  it('drains conversation tombstones already retired inside a database transaction', async () => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, {})
+    bind(conversation.id, 'thread-retired-in-tx')
+    expect(retireCodexThreadBinding(conversation.id, 'thread-retired-in-tx')).toBe(true)
+    expect(getCodexThreadBinding(conversation.id)).toBeNull()
+    expect(listCodexThreadCleanup()).toHaveLength(1)
+
+    await expect(deleteCodexThreadForConversation(conversation.id)).resolves.toEqual({
+      conversationId: conversation.id,
+      threadId: 'thread-retired-in-tx',
+      remoteDeleted: true,
+    })
+    expect(h.manager.deleteThread).toHaveBeenCalledWith(
+      'thread-retired-in-tx',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect(listCodexThreadCleanup()).toEqual([])
   })
 })

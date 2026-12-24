@@ -563,6 +563,12 @@ describe('CodexSubscriptionManager', () => {
         'multi_agent',
         '--disable',
         'multi_agent_v2',
+        '--disable',
+        'apps',
+        '--disable',
+        'plugins',
+        '--disable',
+        'tool_suggest',
         '-c',
         `model_catalog_json=${path.join(codexHome, 'maestrly-model-catalog.json')}`,
       ],
@@ -1129,6 +1135,12 @@ describe('CodexSubscriptionManager', () => {
       'multi_agent',
       '--disable',
       'multi_agent_v2',
+      '--disable',
+      'apps',
+      '--disable',
+      'plugins',
+      '--disable',
+      'tool_suggest',
     ])
     const overridePath = path.join(codexHome, 'maestrly-model-catalog.json')
     expect(connectOptions[1].binaryArgs).toEqual([
@@ -1137,6 +1149,12 @@ describe('CodexSubscriptionManager', () => {
       'multi_agent',
       '--disable',
       'multi_agent_v2',
+      '--disable',
+      'apps',
+      '--disable',
+      'plugins',
+      '--disable',
+      'tool_suggest',
       '-c',
       `model_catalog_json=${overridePath}`,
     ])
@@ -1180,6 +1198,12 @@ describe('CodexSubscriptionManager', () => {
       'multi_agent',
       '--disable',
       'multi_agent_v2',
+      '--disable',
+      'apps',
+      '--disable',
+      'plugins',
+      '--disable',
+      'tool_suggest',
     ])
     expect(connectOptions[1].binaryArgs).toContain('-c')
     expect(connectOptions[1].binaryArgs?.at(-1)).toBe(
@@ -1347,6 +1371,12 @@ describe('CodexSubscriptionManager', () => {
       'multi_agent',
       '--disable',
       'multi_agent_v2',
+      '--disable',
+      'apps',
+      '--disable',
+      'plugins',
+      '--disable',
+      'tool_suggest',
     ])
     await expect(stat(overridePath)).rejects.toMatchObject({ code: 'ENOENT' })
 
@@ -1571,5 +1601,261 @@ describe('CodexSubscriptionManager', () => {
       await managerA.dispose()
       await managerB.dispose()
     }
+  })
+
+  it('bypasses status cache without forcing OAuth token refresh when refreshToken is false', async () => {
+    const readAccountCalls: Array<{ refreshToken?: boolean }> = []
+    let readCount = 0
+    const fakeClient = {
+      state: 'ready' as const,
+      failure: null,
+      isBusy: false,
+      notificationListenerCount: 1,
+      readAccount: vi.fn(async (params: { refreshToken?: boolean } = {}) => {
+        readAccountCalls.push(params)
+        readCount += 1
+        return {
+          account: {
+            type: 'chatgpt' as const,
+            email: `${params.refreshToken ? 'refreshed' : 'local'}-${readCount}@example.com`,
+            planType: 'pro' as const,
+          },
+          requiresOpenaiAuth: true,
+        }
+      }),
+      onNotification: vi.fn(() => () => {}),
+      waitForExit: vi.fn(() => new Promise<never>(() => {})),
+      close: vi.fn(async () => {}),
+    }
+
+    await manager?.dispose()
+    manager = new CodexSubscriptionManager({
+      resolveRuntime: () => runtime(process.execPath),
+      connectClient: async () => fakeClient as unknown as CodexAppServerClient,
+      getUserDataPath: () => userDataPath,
+      getAppVersion: () => '9.8.7-test',
+    })
+
+    const initial = await manager.getStatus()
+    expect(initial.account).toMatchObject({ email: 'local-1@example.com' })
+
+    const bypassed = await manager.getStatus({ force: true, refreshToken: false })
+    expect(bypassed.account).toMatchObject({ email: 'local-2@example.com' })
+
+    const explicitRefresh = await manager.getStatus({ force: true, refreshToken: true })
+    expect(explicitRefresh.account).toMatchObject({ email: 'refreshed-3@example.com' })
+    expect(readAccountCalls).toEqual([{ refreshToken: false }, { refreshToken: false }, { refreshToken: true }])
+  })
+
+  it('recycles an idle degraded app-server and retries once on account/read timeout', async () => {
+    const closeFirst = vi.fn(async () => {})
+    const firstClient = {
+      state: 'ready' as const,
+      failure: null,
+      isBusy: false,
+      pid: 1001,
+      startedAt: Date.now() - 5_000,
+      threadsStarted: 12,
+      notificationListenerCount: 1,
+      readAccount: vi.fn(async () => {
+        throw new CodexAppServerTimeoutError('account/read', 30_000)
+      }),
+      onNotification: vi.fn(() => () => {}),
+      waitForExit: vi.fn(() => new Promise<never>(() => {})),
+      close: closeFirst,
+    }
+    const secondClient = {
+      state: 'ready' as const,
+      failure: null,
+      isBusy: false,
+      pid: 1002,
+      startedAt: Date.now(),
+      threadsStarted: 0,
+      notificationListenerCount: 1,
+      readAccount: vi.fn(async () => ({
+        account: { type: 'chatgpt' as const, email: 'recovered@example.com', planType: 'pro' as const },
+        requiresOpenaiAuth: true,
+      })),
+      onNotification: vi.fn(() => () => {}),
+      waitForExit: vi.fn(() => new Promise<never>(() => {})),
+      close: vi.fn(async () => {}),
+    }
+    const connect = vi
+      .fn()
+      .mockResolvedValueOnce(firstClient as unknown as CodexAppServerClient)
+      .mockResolvedValueOnce(secondClient as unknown as CodexAppServerClient)
+
+    await manager?.dispose()
+    manager = new CodexSubscriptionManager({
+      resolveRuntime: () => runtime(process.execPath),
+      connectClient: connect,
+      getUserDataPath: () => userDataPath,
+      getAppVersion: () => '9.8.7-test',
+    })
+
+    const status = await manager.getStatus({ force: true, refreshToken: false })
+    expect(status).toMatchObject({
+      state: 'ready',
+      authenticated: true,
+      account: { type: 'chatgpt', email: 'recovered@example.com', planType: 'pro' },
+    })
+    expect(closeFirst).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledTimes(2)
+    expect(chatDiag).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'codex-subscription-client-recycled',
+        reason: 'account-read-timeout',
+        pid: 1001,
+        threadsStarted: 12,
+      })
+    )
+  })
+
+  it('does not kill a busy app-server on account/read timeout and does not poison the status cache', async () => {
+    const closeBusy = vi.fn(async () => {})
+    const readAccount = vi
+      .fn()
+      .mockRejectedValueOnce(new CodexAppServerTimeoutError('account/read', 30_000))
+      .mockResolvedValueOnce({
+        account: { type: 'chatgpt' as const, email: 'healthy@example.com', planType: 'pro' as const },
+        requiresOpenaiAuth: true,
+      })
+    const busyClient = {
+      state: 'ready' as const,
+      failure: null,
+      isBusy: true,
+      notificationListenerCount: 2,
+      readAccount,
+      onNotification: vi.fn(() => () => {}),
+      waitForExit: vi.fn(() => new Promise<never>(() => {})),
+      close: closeBusy,
+    }
+    const connect = vi.fn(async () => busyClient as unknown as CodexAppServerClient)
+
+    await manager?.dispose()
+    manager = new CodexSubscriptionManager({
+      resolveRuntime: () => runtime(process.execPath),
+      connectClient: connect,
+      getUserDataPath: () => userDataPath,
+      getAppVersion: () => '9.8.7-test',
+    })
+
+    const failed = await manager.getStatus({ force: true, refreshToken: false })
+    expect(failed.state).toBe('error')
+    expect(failed.error?.message).toContain('timed out after 30000ms')
+    expect(closeBusy).not.toHaveBeenCalled()
+    // Error status must not be cached so the next non-forced read recovers cleanly.
+    expect(manager.getStatusSnapshot()).toBeNull()
+
+    const recovered = await manager.getStatus()
+    expect(recovered).toMatchObject({
+      state: 'ready',
+      authenticated: true,
+      account: { email: 'healthy@example.com' },
+    })
+    expect(manager.getStatusSnapshot()).toBe(recovered)
+  })
+
+  it('recycles an idle app-server and retries once on model/list timeout', async () => {
+    const closeFirst = vi.fn(async () => {})
+    const firstClient = {
+      state: 'ready' as const,
+      failure: null,
+      isBusy: false,
+      notificationListenerCount: 1,
+      request: vi.fn(async () => {
+        throw new CodexAppServerTimeoutError('model/list', 30_000)
+      }),
+      onNotification: vi.fn(() => () => {}),
+      waitForExit: vi.fn(() => new Promise<never>(() => {})),
+      close: closeFirst,
+    }
+    const secondClient = {
+      state: 'ready' as const,
+      failure: null,
+      isBusy: false,
+      notificationListenerCount: 1,
+      request: vi.fn(async () => ({
+        data: [{ id: 'gpt-6-luna', model: 'gpt-6-luna', displayName: 'Luna', inputModalities: ['text'] }],
+        nextCursor: null,
+      })),
+      onNotification: vi.fn(() => () => {}),
+      waitForExit: vi.fn(() => new Promise<never>(() => {})),
+      close: vi.fn(async () => {}),
+    }
+    const connect = vi
+      .fn()
+      .mockResolvedValueOnce(firstClient as unknown as CodexAppServerClient)
+      .mockResolvedValueOnce(secondClient as unknown as CodexAppServerClient)
+
+    await manager?.dispose()
+    manager = new CodexSubscriptionManager({
+      resolveRuntime: () => runtime(process.execPath),
+      connectClient: connect,
+      getUserDataPath: () => userDataPath,
+      getAppVersion: () => '9.8.7-test',
+    })
+
+    const models = await manager.listModels(true)
+    expect(models.map((m) => m.id)).toEqual(['gpt-6-luna'])
+    expect(closeFirst).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledTimes(2)
+  })
+
+  it('preventively recycles an idle app-server once thread count or age thresholds are reached', async () => {
+    let clock = 1_000_000
+    const makeFakeClient = (pid: number) => {
+      const client = {
+        state: 'ready' as const,
+        failure: null,
+        isBusy: false,
+        pid,
+        startedAt: clock,
+        threadsStarted: 0,
+        notificationListenerCount: 1,
+        onNotification: vi.fn(() => () => {}),
+        waitForExit: vi.fn(() => new Promise<never>(() => {})),
+        close: vi.fn(async () => {}),
+      }
+      return client
+    }
+    const c1 = makeFakeClient(2001)
+    const c2 = makeFakeClient(2002)
+    const c3 = makeFakeClient(2003)
+    const connect = vi
+      .fn()
+      .mockResolvedValueOnce(c1 as unknown as CodexAppServerClient)
+      .mockResolvedValueOnce(c2 as unknown as CodexAppServerClient)
+      .mockResolvedValueOnce(c3 as unknown as CodexAppServerClient)
+
+    await manager?.dispose()
+    manager = new CodexSubscriptionManager({
+      resolveRuntime: () => runtime(process.execPath),
+      connectClient: connect,
+      getUserDataPath: () => userDataPath,
+      getAppVersion: () => '9.8.7-test',
+      maxClientThreads: 5,
+      maxClientAgeMs: 60_000,
+      idleRecycleDelayMs: 60_000,
+      now: () => clock,
+    })
+
+    expect(await manager.getClient()).toBe(c1)
+    // Threshold reached while busy -> must not recycle yet.
+    c1.threadsStarted = 5
+    c1.isBusy = true
+    expect(await manager.getClient()).toBe(c1)
+    expect(c1.close).not.toHaveBeenCalled()
+
+    // Once idle, next getClient recycles c1 cleanly before handing out c2.
+    c1.isBusy = false
+    expect(await manager.getClient()).toBe(c2)
+    expect(c1.close).toHaveBeenCalledTimes(1)
+
+    // Age threshold also triggers preventive recycle when idle.
+    c2.startedAt = clock
+    clock += 60_001
+    expect(await manager.getClient()).toBe(c3)
+    expect(c2.close).toHaveBeenCalledTimes(1)
   })
 })

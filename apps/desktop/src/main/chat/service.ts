@@ -188,6 +188,7 @@ import {
   retryManagedCodexThreadCleanup,
   runCodexSubscriptionChat,
   type CodexActiveTurnControlPort,
+  type CodexStatusOptions,
   type CodexSubscriptionStatus,
 } from './codex-subscription'
 import { resolveCodexContextWindow } from './codex-subscription/context-window'
@@ -1217,26 +1218,38 @@ function reconcileCodexIdentity(
 }
 
 async function codexAuthStatus(
-  refresh = false,
+  options: boolean | CodexStatusOptions = false,
   admittedOperation?: PendingConversationOperation,
   accountId: string | null = null
 ): Promise<CodexSubscriptionAuthStatus> {
+  const initialForce =
+    typeof options === 'boolean' ? options : options.force === true || options.refreshToken === true
+  const initialRefreshToken = typeof options === 'boolean' ? options : options.refreshToken === true
   // ADDITIONAL slots bypass default-account reconciliation: each account's CODEX_HOME is exclusively
   // app-owned, and explicit slot login/removal flows define identity boundaries.
   if (accountId) {
-    return toCodexAuthStatus(await getCodexSubscriptionManager(accountId).getStatus(refresh), accountId)
+    return toCodexAuthStatus(
+      await getCodexSubscriptionManager(accountId).getStatus({
+        force: initialForce,
+        refreshToken: initialRefreshToken,
+      }),
+      accountId
+    )
   }
-  let force = refresh
+  let force = initialForce
+  let refreshToken = initialRefreshToken
   while (true) {
     const accountEpoch = codexAccountUpdateEpoch
-    const status = toCodexAuthStatus(await getCodexSubscriptionManager().getStatus(force))
+    const status = toCodexAuthStatus(await getCodexSubscriptionManager().getStatus({ force, refreshToken }))
     if (accountEpoch !== codexAccountUpdateEpoch) {
       force = true
+      refreshToken = false
       continue
     }
     if (!codexLoginPending) await reconcileCodexIdentity(status, admittedOperation, accountEpoch)
     if (accountEpoch !== codexAccountUpdateEpoch) {
       force = true
+      refreshToken = false
       continue
     }
     return !codexLoginPending && (status.state === 'signed-in' || status.state === 'signed-out')
@@ -1335,7 +1348,9 @@ function handleExternalCodexAccountUpdated(): void {
     while (handledEpoch !== codexAccountUpdateEpoch) {
       let targetEpoch = codexAccountUpdateEpoch
       const boundaryFingerprint = lastCodexAccountFingerprint
-      const status = await codexAuthStatus(true)
+      // `account/updated` already notified of an auth state change: re-read without triggering another
+      // proactive OAuth token refresh (which would rewrite auth.json and re-broadcast AuthChangeNotification).
+      const status = await codexAuthStatus({ force: true, refreshToken: false })
       // codexAuthStatus already repeats account/read until it gets the latest epoch's snapshot. Adopt that epoch;
       // looping with the old target would cause a third read and a false signed-out boundary.
       targetEpoch = codexAccountUpdateEpoch
@@ -3592,6 +3607,10 @@ function pruneToolOutputsBeforeCompaction(
     if (wc) sendChatEvent(wc, channel, event)
     else emitChatHost(conversationId, channel, event)
   }
+  if (outcome) {
+    // Drain retired native thread tombstones committed atomically inside the transaction above.
+    void deleteSubscriptionStateForConversation(conversationId).catch(() => undefined)
+  }
   return outcome
 }
 
@@ -4220,7 +4239,8 @@ async function startSendAttempt(
       // ensure its runtime before probing identity, so a missing/outdated installation does not become
       // `no-key`. ensureRuntimeAsset neither touches CODEX_HOME nor starts OAuth; the same slot is revalidated below.
       await ensurePackagedProviderAsset('codex-runtime', operation.controller.signal)
-      const status = await codexAuthStatus(true, operation, selectionAccountId)
+      // Bypass cache to pick up external logouts/switches without triggering a network OAuth refresh on every turn.
+      const status = await codexAuthStatus({ force: true, refreshToken: false }, operation, selectionAccountId)
       if (
         !conversationOperationIsCurrent(conversationId, operation) ||
         (!selectionAccountId && (codexIdentityTransitionPending || accountEpochAtAdmission !== codexAccountUpdateEpoch))
@@ -6787,7 +6807,7 @@ async function loginCodexSubscriptionAccount(
   const signingIn: CodexSubscriptionAuthStatus = { state: 'signing-in', authenticated: false, accountId }
   try {
     await ensurePackagedProviderAsset('codex-runtime')
-    const recovered = await codexAuthStatus(true, undefined, accountId)
+    const recovered = await codexAuthStatus({ force: true, refreshToken: false }, undefined, accountId)
     const recoveredWithAccount = { ...recovered, accountId }
     if (recovered.authenticated || recovered.state === 'signed-in') {
       broadcastCodexAccountAuth(accountId, recoveredWithAccount)
@@ -6816,7 +6836,7 @@ async function loginCodexSubscriptionAccount(
           })
           return
         }
-        const status = await codexAuthStatus(true, undefined, accountId)
+        const status = await codexAuthStatus({ force: true, refreshToken: false }, undefined, accountId)
         broadcastCodexAccountAuth(accountId, status)
       })
       .catch((error) => {
@@ -6846,7 +6866,7 @@ async function logoutCodexSubscriptionAccount(
     } finally {
       await deleteAllManagedCodexThreads({ accountId })
     }
-    const status = await codexAuthStatus(true, undefined, accountId)
+    const status = await codexAuthStatus({ force: true, refreshToken: false }, undefined, accountId)
     broadcastCodexAccountAuth(accountId, status)
     return { ok: true, status: { ...status, accountId } }
   } catch (error) {
@@ -10083,7 +10103,11 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
       if (!validSubscriptionAccountId('codex-subscription', accountId)) {
         return { state: 'unavailable', authenticated: false, accountId } satisfies CodexSubscriptionAuthStatus
       }
-      const status = await codexAuthStatus(payload?.refresh === true, undefined, accountId)
+      const status = await codexAuthStatus(
+        { force: payload?.refresh === true, refreshToken: false },
+        undefined,
+        accountId
+      )
       return accountId ? { ...status, accountId } : status
     }
   )
@@ -10097,7 +10121,9 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
       await ensurePackagedProviderAsset('codex-runtime')
       // Do not run identity reconciliation from this preflight: it is a read-only guard against resetting an
       // already-authenticated account, not a new authoritative admission/status cycle.
-      const recovered = toCodexAuthStatus(await getCodexSubscriptionManager().getStatus(true))
+      const recovered = toCodexAuthStatus(
+        await getCodexSubscriptionManager().getStatus({ force: true, refreshToken: false })
+      )
       if (recovered.authenticated || recovered.state === 'signed-in') {
         broadcastCodexAuth(recovered)
         return { ok: true, status: recovered }
@@ -10144,7 +10170,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
           // Guard against an old turn completing at the shutdown timeout boundary.
           await resetCodexAccountThreads()
           codexLoginPending = false
-          const authenticatedStatus = await codexAuthStatus(true)
+          const authenticatedStatus = await codexAuthStatus({ force: true, refreshToken: false })
           codexIdentityTransitionPending = false
           broadcastCodexAuth(authenticatedStatus)
         })
@@ -10195,7 +10221,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
         // Scope = default account: its logout must not delete additional slots' context.
         await deleteAllManagedCodexThreads({ accountId: null })
       }
-      const status = await codexAuthStatus(true)
+      const status = await codexAuthStatus({ force: true, refreshToken: false })
       codexIdentityTransitionPending = false
       broadcastCodexAuth(status)
       return { ok: true, status }
@@ -11886,7 +11912,7 @@ export async function listChatProviderModels(
   }
   const accountId = subscriptionAccountId(accountProviderId)
   if (isCodexSubscriptionProvider(providerId)) {
-    const status = await codexAuthStatus(force, undefined, accountId)
+    const status = await codexAuthStatus({ force, refreshToken: false }, undefined, accountId)
     if (!status.authenticated) return []
     const models = await getCodexSubscriptionManager(accountId).listModels(force)
     return visible(

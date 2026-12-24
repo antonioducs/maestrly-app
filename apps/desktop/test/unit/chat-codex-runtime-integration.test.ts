@@ -86,13 +86,8 @@ async function removeTemporaryDirectory(directory: string): Promise<void> {
   }
 }
 
-/**
- * These tests need no Codex plugins. With plugins on, every app-server start fetches the curated plugin repository
- * with `git` into CODEX_HOME; on Windows those `git` children could outlive the process tree kill and keep the test's
- * CODEX_HOME locked. Production conversations keep plugins; only chosen threads turn them off.
- */
-const NO_PLUGIN_SYNC = ['--disable', 'plugins'] as const
-const APP_SERVER_ARGS = [...CODEX_SUBSCRIPTION_APP_SERVER_ARGS, ...NO_PLUGIN_SYNC] as const
+/** Production args already disable `apps`, `plugins`, and `tool_suggest` process-wide. */
+const APP_SERVER_ARGS = CODEX_SUBSCRIPTION_APP_SERVER_ARGS
 
 /** Minimal pinned-runtime model fields; production overrides copy official catalogs. */
 function modelFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -1185,7 +1180,7 @@ describe.skipIf(!target || !existsSync(expectedBinary))('official Codex runtime'
       })
       client = await CodexAppServerClient.connect({
         binaryPath: expectedBinary,
-        binaryArgs: ['app-server', ...NO_PLUGIN_SYNC, '-c', `model_catalog_json=${catalogPath}`],
+        binaryArgs: ['app-server', '--disable', 'plugins', '-c', `model_catalog_json=${catalogPath}`],
         clientInfo: { name: 'maestrly-test', title: 'Maestrly Test', version: '0.0.0' },
         capabilities: { experimentalApi: true },
         env: { CODEX_HOME: codexHome, ...codexHostMcpProcessEnv() },
