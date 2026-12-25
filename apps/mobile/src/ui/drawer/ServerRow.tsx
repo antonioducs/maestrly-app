@@ -4,8 +4,18 @@ import { useTheme } from '../../theme/ThemeProvider'
 import { Icon } from '../icons'
 import { AppText } from '../primitives/Text'
 
-/** The server the drawer shows, with whether it is reachable; it opens the list of paired servers. */
-export function ServerRow({ name, online, onPress }: { name: string; online: boolean; onPress: () => void }) {
+/** The server or computer the drawer shows, with whether it is reachable; opens the list of paired hosts. */
+export function ServerRow({
+  name,
+  online,
+  kind = 'server',
+  onPress,
+}: {
+  name: string
+  online: boolean
+  kind?: 'server' | 'computer'
+  onPress: () => void
+}) {
   const { palette } = useTheme()
   const { t } = useI18n()
   const state = t(online ? 'common.connected' : 'common.offline')
@@ -13,7 +23,7 @@ export function ServerRow({ name, online, onPress }: { name: string; online: boo
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t('drawer.server', { name, state })}
+      accessibilityLabel={t(kind === 'computer' ? 'drawer.computer' : 'drawer.server', { name, state })}
       onPress={onPress}
       style={({ pressed }) => ({
         flexDirection: 'row',
@@ -41,9 +51,12 @@ export function ServerRow({ name, online, onPress }: { name: string; online: boo
         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: dot }} />
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <AppText numberOfLines={1} style={{ fontSize: 15, lineHeight: 19, fontWeight: '600' }}>
-          {name}
-        </AppText>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {kind === 'computer' ? <Icon name="laptop" size={14} color={palette.muted} /> : null}
+          <AppText numberOfLines={1} style={{ flexShrink: 1, fontSize: 15, lineHeight: 19, fontWeight: '600' }}>
+            {name}
+          </AppText>
+        </View>
         <AppText variant="small" tone="muted">
           {state}
         </AppText>

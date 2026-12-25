@@ -30,7 +30,16 @@ export const MOBILE_BRIDGE_LIMITS = {
 } as const
 
 /** Why a host closed a bridge socket; 4002 before a welcome also means a host that predates phones. */
-export const MOBILE_BRIDGE_CLOSE = { dead: 4001, badFrame: 4002, refused: 4003, slowClient: 4008 } as const
+export const MOBILE_BRIDGE_CLOSE = {
+  dead: 4001,
+  badFrame: 4002,
+  refused: 4003,
+  slowClient: 4008,
+  /** The paired computer removed this phone. */
+  removed: 4010,
+  /** The host rejected the bridge upgrade with HTTP 401. */
+  unauthorized: 4401,
+} as const
 
 const id = z.string().min(1).max(200)
 const name = z.string().max(400)

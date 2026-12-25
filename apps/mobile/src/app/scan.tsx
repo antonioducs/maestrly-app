@@ -1,4 +1,4 @@
-import { parsePairingLink } from '@maestrly/bot-fleet-protocol'
+import { parseComputerPairingLink, parsePairingLink } from '@maestrly/bot-fleet-protocol'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { router } from 'expo-router'
 import { useRef, useState } from 'react'
@@ -28,6 +28,12 @@ export default function Scan() {
 
   const onScanned = ({ data }: { data: string }) => {
     if (handled.current) return
+    const computerLink = parseComputerPairingLink(data)
+    if (computerLink) {
+      handled.current = true
+      router.replace({ pathname: '/pair', params: { computerLink: data } })
+      return
+    }
     const link = parsePairingLink(data)
     // Only a Maestrly pairing link leaves this screen; any other code is named and ignored.
     if (!link) {

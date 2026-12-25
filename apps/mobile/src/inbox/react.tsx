@@ -1,6 +1,7 @@
 import {
   FLEET_ATTENTION_FEATURE,
   FLEET_ENVIRONMENTS_FEATURE,
+  PEER_PHONE_ENV_ID,
   type FleetAttentionEntry,
   type FleetEnvironment,
 } from '@maestrly/bot-fleet-protocol'
@@ -20,9 +21,8 @@ import { AppState } from 'react-native'
 import type { ChatsController } from '../chats/controller'
 import { DEMO_SERVER, demoInitialReadEntries } from '../demo/demo-source'
 import type { FleetController } from '../fleet/controller'
-import { nativeStreamingFetch } from '../fleet/http-source'
 import { useNotifications } from '../notifications/NotificationsProvider'
-import type { PairedServer } from '../servers/registry'
+import { isComputerServer, type PairedServer } from '../servers/registry'
 import { useServers } from '../servers/ServersProvider'
 import { createBadgeSync, setAppBadgeCount } from './badge'
 import { createInboxController, type InboxController, type InboxServerInput } from './controller'
@@ -104,6 +104,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
     activate,
     setEnvironment,
     clientFor,
+    streamFetchFor,
     kv,
   } = useServers()
   const notifications = useNotifications()
@@ -120,6 +121,8 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   environmentIdRef.current = environmentId
   const clientForRef = useRef(clientFor)
   clientForRef.current = clientFor
+  const streamFetchForRef = useRef(streamFetchFor)
+  streamFetchForRef.current = streamFetchFor
   const notificationsRef = useRef(notifications)
   notificationsRef.current = notifications
 
@@ -150,12 +153,12 @@ export function InboxProvider({ children }: { children: ReactNode }) {
         kv,
         seedEntries: (serverId, now) => (serverId === DEMO_SERVER.id ? demoInitialReadEntries(now) : null),
         sendSeen: async (serverId, keys) => {
+          const server = serversRef.current.find((item) => item.id === serverId)
           const activeFleet = fleetRef.current
-          if (activeFleet && activeFleet.source.serverId === serverId) {
+          if (activeFleet && !isComputerServer(server) && activeFleet.source.serverId === serverId) {
             await activeFleet.source.call('attentionSeen', { body: { keys } })
             return
           }
-          const server = serversRef.current.find((item) => item.id === serverId)
           if (!server) return
           const client = await clientForRef.current(server)
           if (!client) return
@@ -186,19 +189,25 @@ export function InboxProvider({ children }: { children: ReactNode }) {
       if (!server || server.features.includes(FLEET_ATTENTION_FEATURE)) fallbackSyncRef.current.delete(id)
     }
     const inputs: InboxServerInput[] = currentServers.map((server) => {
-      const isActive = currentActive?.id === server.id && activeFleet?.source.serverId === server.id
+      const computer = isComputerServer(server)
+      const isActive = currentActive?.id === server.id && !computer && activeFleet?.source.serverId === server.id
+      const isActiveComputer = currentActive?.id === server.id && computer
       const supportsAttention = server.features.includes(FLEET_ATTENTION_FEATURE)
       const activeFleetState = isActive && activeFleet ? activeFleet.store.getState() : null
-      const activeChatsState = isActive && activeChats ? activeChats.store.getState() : null
+      const activeChatsState = (isActive || isActiveComputer) && activeChats ? activeChats.store.getState() : null
 
       if (supportsAttention) {
         const watched = watchersRef.current.get(server.id)?.watcher?.getState()
-        const environments =
-          isActive && activeFleetState && activeFleetState.environments.length > 0
+        const environments = computer
+          ? EMPTY_ENVIRONMENTS
+          : isActive && activeFleetState && activeFleetState.environments.length > 0
             ? environmentsMap(activeFleetState.environments)
             : (watched?.environments ?? EMPTY_ENVIRONMENTS)
         const chatFallback =
-          isActive && activeFleetState && environmentNeedsChatFallback(activeFleetState.environments, activeEnvId)
+          !computer &&
+          isActive &&
+          activeFleetState &&
+          environmentNeedsChatFallback(activeFleetState.environments, activeEnvId)
             ? fallbackChatObservations({
                 serverId: server.id,
                 serverName: server.name,
@@ -219,7 +228,12 @@ export function InboxProvider({ children }: { children: ReactNode }) {
           entries: watched?.entries ?? EMPTY_ENTRIES,
           environments,
           ...(activeFleetState ? { bots: activeFleetState.bots, inbox: activeFleetState.inbox } : {}),
-          ...(isActive ? { activeEnvironmentId: activeEnvId, chatLists: activeChatsState?.lists ?? null } : {}),
+          ...(isActive || isActiveComputer
+            ? {
+                activeEnvironmentId: computer ? PEER_PHONE_ENV_ID : activeEnvId,
+                chatLists: activeChatsState?.lists ?? null,
+              }
+            : {}),
           ...(chatFallback ? { fallback: chatFallback } : {}),
         }
       }
@@ -317,7 +331,8 @@ export function InboxProvider({ children }: { children: ReactNode }) {
 
     for (const server of servers) {
       if (!server.features.includes(FLEET_ATTENTION_FEATURE)) continue
-      const isActive = active?.id === server.id && fleetController?.source.serverId === server.id
+      const isActive =
+        !isComputerServer(server) && active?.id === server.id && fleetController?.source.serverId === server.id
       if (isActive && fleetController) {
         desired.set(server.id, {
           server,
@@ -327,7 +342,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
       } else if (server.id !== DEMO_SERVER.id) {
         desired.set(server.id, {
           server,
-          descriptor: `standalone:${server.id}:${server.origin}:${server.features.includes(FLEET_ENVIRONMENTS_FEATURE) ? 1 : 0}`,
+          descriptor: `standalone:${server.kind ?? 'server'}:${server.id}:${server.origin}:${server.features.includes(FLEET_ENVIRONMENTS_FEATURE) ? 1 : 0}`,
           shared: false,
         })
       }
@@ -387,7 +402,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
               mode: 'standalone',
               origin: client.origin,
               headers: client.headers,
-              fetchStream: nativeStreamingFetch,
+              fetchStream: streamFetchForRef.current(target.server),
             },
           })
           record.watcher = watcher

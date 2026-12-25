@@ -11,9 +11,9 @@ export const en = {
   'common.connected': 'Connected',
   'common.offline': 'Offline',
 
-  'welcome.title': 'Keep your bots moving from anywhere.',
+  'welcome.title': 'Keep your workspaces and bots moving from anywhere.',
   'welcome.lede':
-    'Connect to the Maestrly bot server you run. Follow your bots, approve what they do next, and answer their questions from your phone.',
+    'Connect to Maestrly on your computer or to your bot server. Follow your chats, approve what agents do next, and answer their questions from your phone.',
   'welcome.scan': 'Scan pairing code',
   'welcome.manual': 'Enter code manually',
   'welcome.demo': 'Explore a demo server',
@@ -22,7 +22,8 @@ export const en = {
 
   'scan.title': 'Scan pairing code',
   'scan.point': 'Point your camera at the code',
-  'scan.help': 'On your computer, open Maestrly, go to Settings → Bot server and choose Pair a phone.',
+  'scan.help':
+    'On your computer, open Maestrly, go to Settings → Computers (or Bot servers) and choose Pair a phone.',
   'scan.found': 'Code found',
   'scan.notMaestrly': 'This isn’t a Maestrly pairing code.',
   'scan.permissionTitle': 'Allow camera access',
@@ -33,15 +34,24 @@ export const en = {
   'scan.unavailable': 'The camera isn’t available here. Enter the code manually.',
 
   'pair.title': 'Enter pairing code',
+  'pair.target': 'Connect to',
+  'pair.targetComputer': 'Computer',
+  'pair.targetServer': 'Bot server',
   'pair.address': 'Server address',
   'pair.addressPlaceholder': 'https://bots.example.ts.net',
+  'pair.computerAddress': 'Computer address',
+  'pair.computerAddressPlaceholder': '192.168.1.20, 100.x.y.z or mac.ts.net',
   'pair.code': 'Pairing code',
   'pair.codeHelp':
     'Get a code from Maestrly on your computer (Settings → Bot server → Pair a phone), or run maestrly-bot-gateway pair on the server.',
+  'pair.computerCodeHelp':
+    'On your computer, open Maestrly, go to Settings → Computers and choose Pair a phone. Away from home, use Tailscale on both devices.',
   'pair.submit': 'Pair this phone',
   'pair.confirmTitle': 'Pair with {host}?',
   'pair.confirmBody':
     'This phone will see and direct every bot on this server. Continue only if you started pairing from your own computer.',
+  'pair.confirmComputerBody':
+    'This phone will see your workspaces and chats on this computer and receive its notifications. Continue only if you started pairing from your own computer.',
   'pair.confirm': 'Pair',
   'pair.pairing': 'Pairing…',
   'pair.talking': 'Talking to {host}',
@@ -53,14 +63,24 @@ export const en = {
   'pair.error.expired': 'This code has expired. Get a new code from your server and try again.',
   'pair.error.rate-limited': 'Too many attempts. Wait a minute and try again.',
   'pair.error.failed': 'Pairing didn’t work. Try again.',
+  'pair.computerError.address':
+    'Enter your computer’s IP address, .local name, Tailscale address, or https:// URL.',
+  'pair.computerError.unreachable':
+    'Can’t reach {host}. Make sure Maestrly is open on your computer with sharing enabled, and both devices share Wi-Fi or Tailscale.',
+  'pair.computerError.incompatible':
+    'This computer runs a version this app can’t pair with. Update Maestrly on your computer and try again.',
 
   'paired.title': 'Connected to {name}',
   'paired.body':
     'This phone now appears as “{device}” in the server’s device list. You can remove it from there at any time.',
+  'paired.bodyComputer':
+    'This phone now appears as “{device}” under Settings → Computers on your computer. You can remove it from there at any time.',
 
   'bots.count.one': '{count} bot',
   'bots.count.other': '{count} bots',
   'bots.working': '{count} working',
+  'workspaces.count.one': '{count} workspace',
+  'workspaces.count.other': '{count} workspaces',
 
   'home.empty.title': 'Choose a bot to start',
   'home.empty.body': 'Open the menu to see your bots and what waits on you.',
@@ -79,6 +99,8 @@ export const en = {
   'drawer.settings': 'Settings',
   'drawer.bots': 'Bots',
   'drawer.server': 'Server {name}, {state}. Switch server',
+  'drawer.computer': 'Computer {name}, {state}. Switch computer or server',
+  'drawer.searchComputer': 'Search chats and workspaces',
   'drawer.closeMenu': 'Close menu',
 
   'wait.permission': 'Needs approval',
@@ -430,6 +452,7 @@ export const en = {
 
   'settings.title': 'Settings',
   'settings.server': 'Server',
+  'settings.computer': 'Computer',
   'settings.appearance': 'Appearance',
   'settings.language': 'Language',
   'theme.system': 'System',
@@ -470,9 +493,11 @@ export const en = {
   'settings.forgetConfirm': 'Forget anyway',
   'settings.about': 'Maestrly {version}',
 
-  'servers.title': 'Servers',
-  'servers.add': 'Add a server',
-  'servers.foot': 'Each server is paired separately.',
+  'servers.title': 'Computers & servers',
+  'servers.computers': 'Computers',
+  'servers.botServers': 'Bot servers',
+  'servers.add': 'Add a computer or server',
+  'servers.foot': 'Each computer and server is paired separately.',
   'servers.active': 'In use',
 
   'chat.place': 'Chat · {server}',
@@ -1356,9 +1381,9 @@ export const ptBR: Record<keyof typeof en, string> = {
   'common.connected': 'Conectado',
   'common.offline': 'Sem conexão',
 
-  'welcome.title': 'Seus bots trabalhando de qualquer lugar.',
+  'welcome.title': 'Seus workspaces e bots andando de qualquer lugar.',
   'welcome.lede':
-    'Conecte-se ao servidor de bots da Maestrly que você mantém. Acompanhe seus bots, aprove o que eles fazem e responda às perguntas deles pelo celular.',
+    'Conecte-se à Maestrly do seu computador ou ao seu servidor de bots. Acompanhe seus chats, aprove o que os agentes fazem e responda às perguntas deles pelo celular.',
   'welcome.scan': 'Escanear código de pareamento',
   'welcome.manual': 'Digitar o código',
   'welcome.demo': 'Explorar um servidor de demonstração',
@@ -1367,7 +1392,8 @@ export const ptBR: Record<keyof typeof en, string> = {
 
   'scan.title': 'Escanear código de pareamento',
   'scan.point': 'Aponte a câmera para o código',
-  'scan.help': 'No computador, abra a Maestrly, vá em Ajustes → Servidor de bots e escolha Parear um celular.',
+  'scan.help':
+    'No computador, abra a Maestrly, vá em Configurações → Computadores (ou Servidores de bots) e escolha Parear celular.',
   'scan.found': 'Código encontrado',
   'scan.notMaestrly': 'Este não é um código de pareamento da Maestrly.',
   'scan.permissionTitle': 'Permita o acesso à câmera',
@@ -1378,15 +1404,24 @@ export const ptBR: Record<keyof typeof en, string> = {
   'scan.unavailable': 'A câmera não está disponível aqui. Digite o código.',
 
   'pair.title': 'Digitar código de pareamento',
+  'pair.target': 'Conectar a',
+  'pair.targetComputer': 'Computador',
+  'pair.targetServer': 'Servidor de bots',
   'pair.address': 'Endereço do servidor',
   'pair.addressPlaceholder': 'https://bots.example.ts.net',
+  'pair.computerAddress': 'Endereço do computador',
+  'pair.computerAddressPlaceholder': '192.168.1.20, 100.x.y.z ou mac.ts.net',
   'pair.code': 'Código de pareamento',
   'pair.codeHelp':
     'Gere um código na Maestrly do computador (Ajustes → Servidor de bots → Parear um celular) ou rode maestrly-bot-gateway pair no servidor.',
+  'pair.computerCodeHelp':
+    'No computador, abra a Maestrly, vá em Configurações → Computadores e escolha Parear celular. Fora de casa, use Tailscale nos dois aparelhos.',
   'pair.submit': 'Parear este celular',
   'pair.confirmTitle': 'Parear com {host}?',
   'pair.confirmBody':
     'Este celular vai ver e comandar todos os bots deste servidor. Só continue se você começou o pareamento no seu computador.',
+  'pair.confirmComputerBody':
+    'Este celular vai acessar os workspaces e chats deste computador e receber notificações dele. Só continue se você começou o pareamento no seu computador.',
   'pair.confirm': 'Parear',
   'pair.pairing': 'Pareando…',
   'pair.talking': 'Conectando a {host}',
@@ -1399,14 +1434,24 @@ export const ptBR: Record<keyof typeof en, string> = {
   'pair.error.expired': 'Este código expirou. Gere um novo no servidor e tente de novo.',
   'pair.error.rate-limited': 'Tentativas demais. Espere um minuto e tente de novo.',
   'pair.error.failed': 'O pareamento não funcionou. Tente de novo.',
+  'pair.computerError.address':
+    'Digite o IP do computador, nome .local, endereço Tailscale ou URL https://.',
+  'pair.computerError.unreachable':
+    'Não foi possível acessar {host}. Confira se a Maestrly está aberta no computador com compartilhamento ligado e se os dois aparelhos estão no mesmo Wi-Fi ou Tailscale.',
+  'pair.computerError.incompatible':
+    'Este computador roda uma versão com a qual o app não consegue parear. Atualize a Maestrly no computador e tente de novo.',
 
   'paired.title': 'Conectado a {name}',
   'paired.body':
     'Este celular agora aparece como “{device}” na lista de aparelhos do servidor. Você pode removê-lo de lá quando quiser.',
+  'paired.bodyComputer':
+    'Este celular agora aparece como “{device}” em Configurações → Computadores no seu computador. Você pode removê-lo de lá quando quiser.',
 
   'bots.count.one': '{count} bot',
   'bots.count.other': '{count} bots',
   'bots.working': '{count} trabalhando',
+  'workspaces.count.one': '{count} workspace',
+  'workspaces.count.other': '{count} workspaces',
 
   'home.empty.title': 'Escolha um bot para começar',
   'home.empty.body': 'Abra o menu para ver seus bots e o que espera por você.',
@@ -1425,6 +1470,8 @@ export const ptBR: Record<keyof typeof en, string> = {
   'drawer.settings': 'Ajustes',
   'drawer.bots': 'Bots',
   'drawer.server': 'Servidor {name}, {state}. Trocar de servidor',
+  'drawer.computer': 'Computador {name}, {state}. Trocar de computador ou servidor',
+  'drawer.searchComputer': 'Buscar chats e workspaces',
   'drawer.closeMenu': 'Fechar menu',
 
   'wait.permission': 'Precisa de aprovação',
@@ -1775,6 +1822,7 @@ export const ptBR: Record<keyof typeof en, string> = {
 
   'settings.title': 'Ajustes',
   'settings.server': 'Servidor',
+  'settings.computer': 'Computador',
   'settings.appearance': 'Aparência',
   'settings.language': 'Idioma',
   'theme.system': 'Sistema',
@@ -1817,9 +1865,11 @@ export const ptBR: Record<keyof typeof en, string> = {
   'settings.forgetConfirm': 'Esquecer mesmo assim',
   'settings.about': 'Maestrly {version}',
 
-  'servers.title': 'Servidores',
-  'servers.add': 'Adicionar um servidor',
-  'servers.foot': 'Cada servidor é pareado separadamente.',
+  'servers.title': 'Computadores e servidores',
+  'servers.computers': 'Computadores',
+  'servers.botServers': 'Servidores de bots',
+  'servers.add': 'Adicionar computador ou servidor',
+  'servers.foot': 'Cada computador e servidor é pareado separadamente.',
   'servers.active': 'Em uso',
 
   'chat.place': 'Chat · {server}',

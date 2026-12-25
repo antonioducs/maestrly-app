@@ -1,7 +1,7 @@
 import { fleetMetaFeatures } from '@maestrly/bot-fleet-protocol'
 import { DEMO_SERVER } from '../demo/demo-source'
 import type { GatewayClient } from '../gateway/client'
-import type { PairedServer } from './registry'
+import { isComputerServer, type PairedServer } from './registry'
 
 /** Minimum interval between `/v1/meta` feature refreshes for the same server. */
 export const META_REFRESH_THROTTLE_MS = 60_000
@@ -47,7 +47,7 @@ export function createMetaFeatureRefresher(options: MetaFeatureRefresherOptions)
       const currentNow = now()
       const tasks: Promise<void>[] = []
       for (const server of servers) {
-        if (server.id === DEMO_SERVER.id) continue
+        if (server.id === DEMO_SERVER.id || isComputerServer(server)) continue
         if (inFlight.has(server.id)) continue
         const last = lastAttemptAt.get(server.id)
         if (last !== undefined && currentNow - last < throttleMs) continue

@@ -16,7 +16,9 @@ import { registerRoutinesIpc } from './routines/ipc'
 import { createRoutineRunner, type RoutineRunner } from './routines/runner'
 import { createRoutineScheduler, type RoutineScheduler } from './routines/scheduler'
 import {
+  getRoutine,
   getRoutineSettings,
+  getRun,
   listActiveRuns,
   listRoutines,
   setRoutineOwnerTimeZone,
@@ -137,7 +139,7 @@ import {
 import { initSelectionBridge, watchConversation, stopSelectionBridge } from './selection-bridge'
 import { unwatchNotes, disposeNotes } from './notes/notes-service'
 import { registerNotesIpc } from './notes/notes-ipc'
-import { initPlanBroker, clearPlan, setPlanRecorder } from './plan-broker'
+import { initPlanBroker, clearPlan, getPending as getPendingPlan, observePlanEvents, setPlanRecorder } from './plan-broker'
 import { recordPlanDecision, recordStagedPlan } from './chat/plans/store'
 import {
   initDrawer,
@@ -179,6 +181,8 @@ import {
   servedVSCodeCommit,
 } from './vscode/vscode-server'
 import { VSCodeWarmup } from './vscode/vscode-warmup'
+import { loadFleetAccountOptions } from './fleet/instance/runtime'
+import { setHostModelOptions } from './remote-host/server/mobile-api'
 import { registerHostEditorIpc } from './remote-host/server/host-editor-ipc'
 import { HostEditor } from './remote-host/server/host-editor'
 import { HostFiles } from './remote-host/server/host-files'
@@ -191,9 +195,12 @@ import {
   initStore,
   listAllConversations,
   listAllConversationIds,
+  listConversationsForAttention,
   updateConversationStatus,
   markConversationAttention,
+  clearConversationAttention,
   getConversation,
+  getConversationAttentionState,
   withDispatchOrigin,
   getWorkspace,
   getSoundSettings,
@@ -210,6 +217,8 @@ import {
 import {
   activeChatRunCount,
   disposeChat,
+  getChatPermissionBroker,
+  getChatQuestionBroker,
   getGlobalMaestroOrchestratorProfile,
   isChatConversationRunning,
   primeChatTurnSelection,
@@ -260,7 +269,7 @@ import { type AssistantSettings, effectiveAssistantShortcut } from '../shared/as
 import { osFromPlatform } from '../shared/shortcuts'
 import { createHostInvoker, HostUnavailableError } from './remote-host/host-invoker'
 import { setAssistantHostAccess } from './assistant/assistant-context'
-import { createMaestroWorktreeConversation, deleteConversation } from './workspace-service'
+import { createMaestroWorktreeConversation, deleteConversation, observeConversationChanges } from './workspace-service'
 import { registerLocalConversationIpc } from './local-conversation/ipc'
 import { registerTurnSnapshotIpc } from './turn-snapshots/ipc'
 import { initTurnSnapshots } from './turn-snapshots/maintenance'
@@ -1708,7 +1717,9 @@ app.whenReady().then(async () => {
     }
   }
   if (!isHeadlessInstance() && mainWindow) {
-    // The owner's other computers use this one through the peer server while hosting is on (Settings → Computers).
+    // Phones choose a chat's model from this computer's full model catalog, including effort levels and Fast mode.
+    setHostModelOptions(() => loadFleetAccountOptions())
+    // The owner's other computers and phones use this one through the peer server while hosting is on (Settings → Computers).
     const hostFiles = new HostFiles({
       roots: () => hostFsRoots().map((root) => root.path),
       readRoots: () => [attachmentPreviewRoot()],
@@ -1726,6 +1737,56 @@ app.whenReady().then(async () => {
       table: ipcHandlerTable,
       hostFiles,
       editor,
+      attention: {
+        permissions: getChatPermissionBroker(),
+        questions: getChatQuestionBroker(),
+        watchStatuses: (listener) => {
+          const onStatus = ({ agentId, status }: { agentId: string; status: string }) => listener(agentId, status)
+          registry.on('status', onStatus)
+          return () => registry.off('status', onStatus)
+        },
+        conversation: (id) => getConversation(id),
+        listConversationsForAttention: () => listConversationsForAttention(),
+        conversationState: (id) => {
+          const state = getConversationAttentionState(id)
+          if (!state) return null
+          return {
+            status: state.status,
+            marked: state.marked,
+            hasPendingPlan: getPendingPlan(id) !== null,
+            eligible: !state.archived && !state.routine,
+            routine: !state.archived && state.routine,
+          }
+        },
+        hasPendingPlan: (id) => getPendingPlan(id) !== null,
+        routineRun: (id) => {
+          const conv = getConversation(id)
+          if (conv?.scope !== 'standalone' || !conv.routineRunId) return null
+          const run = getRun(conv.routineRunId)
+          if (!run) return null
+          const routine = getRoutine(run.routineId)
+          if (!routine) return null
+          const outcome =
+            run.report?.outcome ?? (run.status === 'notable' || run.status === 'nothing_new' ? run.status : 'done')
+          return { notify: routine.notify, outcome, active: run.status === 'running' || run.status === 'waiting' }
+        },
+        watchChanges: (listener) => {
+          const stopPlans = observePlanEvents((conversationId) => listener(conversationId))
+          const stopWorkspace = observeConversationChanges(listener)
+          attentionChangeListeners.add(listener)
+          return () => {
+            stopPlans()
+            stopWorkspace()
+            attentionChangeListeners.delete(listener)
+          }
+        },
+        watchSeen: (listener) => {
+          attentionSeenListeners.add(listener)
+          return () => attentionSeenListeners.delete(listener)
+        },
+        clearMark: clearConversationAttention,
+        emitAttention: emitConversationAttention,
+      },
       hostInfo: () => ({
         os: localPeerOs(),
         hostName: os.hostname(),

@@ -7,7 +7,7 @@ import { PeerUnreachable, reachPeer } from './dial'
 import { peerRequest, pinnedTls, urlHost } from './http'
 import { cleanPeerName } from './identity'
 import { peerHelloSchema, type PeerRecord } from './schemas'
-import type { PeerStore } from './store'
+import { isPhonePeer, type PeerStore } from './store'
 
 /** Where this computer reaches a paired one for files and the editor: its origin, credentials, and certificate. */
 export interface PeerEndpoint {
@@ -55,7 +55,7 @@ export class PeerHosts {
   }
 
   list(): PeerRecord[] {
-    return this.deps.store.list()
+    return this.deps.store.list().filter((record) => !isPhonePeer(record))
   }
 
   problem(deviceId: string): PeerProblem {

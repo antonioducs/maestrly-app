@@ -1,3 +1,9 @@
+import {
+  FLEET_DICTATION_FEATURE,
+  PEER_PHONE_ENV_ID,
+  type ComputerPairingLink,
+  type FleetDictationStatus,
+} from '@maestrly/bot-fleet-protocol'
 import Constants from 'expo-constants'
 import * as Crypto from 'expo-crypto'
 import * as Device from 'expo-device'
@@ -17,16 +23,31 @@ import { noChatsSource } from '../chats/source'
 import { createDemoChatsSource } from '../demo/demo-chats'
 import { createDemoSource, DEMO_SERVER } from '../demo/demo-source'
 import { createFleetController, lanesSeenKey, type FleetController } from '../fleet/controller'
-import { createHttpSource, gatewayClientFor, nativeFetch } from '../fleet/http-source'
+import { createHttpSource, gatewayClientFor, nativeFetch, nativeStreamingFetch } from '../fleet/http-source'
 import { FleetProvider } from '../fleet/react'
-import { FLEET_DICTATION_FEATURE, type FleetDictationStatus } from '@maestrly/bot-fleet-protocol'
 import { dictationChoiceKey, isDictationChoice, type DictationChoice } from '../dictation/preference'
 import { GatewayError, type GatewayClient } from '../gateway/client'
+import type { StreamingFetch } from '../gateway/event-stream'
 import { useI18n } from '../i18n'
+import { createComputerChatsSource } from '../peer/chats-source'
+import { createComputerFleetSource } from '../peer/fleet-source'
+import { getPinnedTransport } from '../peer/native'
+import { pairWithComputer } from '../peer/pairing'
+import {
+  ComputerEndpointResolver,
+  createComputerClient,
+  createComputerStreamingFetch,
+} from '../peer/transport'
 import { asyncKeyValue, secureSecrets } from './adapters'
 import { createMetaFeatureRefresher, sameFeatures } from './meta-refresh'
 import { pairWithServer } from './pairing'
-import { memoryStores, ServerRegistry, type KeyValueStore, type PairedServer } from './registry'
+import {
+  isComputerServer,
+  memoryStores,
+  ServerRegistry,
+  type KeyValueStore,
+  type PairedServer,
+} from './registry'
 
 /** What the home screen shows: a bot, a chat, or a new chat about to start (in a workspace, or in none). */
 export type Current =
@@ -51,14 +72,17 @@ type Servers = {
   deviceName: string
   activate(id: string): Promise<void>
   pair(input: { address: string; code: string }): Promise<PairedServer>
+  pairComputer(input: { link?: ComputerPairingLink | null; address?: string; code: string }): Promise<PairedServer>
   exploreDemo(): Promise<void>
-  /** Removes a server from this phone; `remote` first unpairs it on the server, and throws if that fails. */
+  /** Removes a server or computer from this phone; `remote` first unpairs it there, and throws if that fails. */
   forget(id: string, options: { remote: boolean }): Promise<void>
   /** What the home screen shows. */
   current: Current | null
   setCurrent(current: Current | null): void
-  /** A gateway client for a paired server, such as to register for notifications; null for the demo server. */
+  /** A gateway-compatible client for a paired server or computer (push, attention, unpair); null for the demo server. */
   clientFor(server: PairedServer): Promise<GatewayClient | null>
+  /** Streaming fetch for a paired server or computer's `/v1/events` SSE stream (TLS-pinned for computers). */
+  streamFetchFor(server: PairedServer): StreamingFetch
   /** Non-secret key-value storage (AsyncStorage on native, in-memory on web). */
   kv: KeyValueStore
   /**
@@ -114,6 +138,20 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const active = servers.find((server) => server.id === activeId) ?? null
   const serversRef = useRef(servers)
   serversRef.current = servers
+  const resolversRef = useRef(new Map<string, { key: string; resolver: ComputerEndpointResolver }>())
+
+  const resolverFor = useCallback((server: PairedServer): ComputerEndpointResolver | null => {
+    if (!isComputerServer(server) || !server.peer) return null
+    const key = JSON.stringify(server.peer)
+    const cached = resolversRef.current.get(server.id)
+    if (cached && cached.key === key) return cached.resolver
+    const resolver = new ComputerEndpointResolver(server.peer, {
+      native: getPinnedTransport(),
+      fetch: nativeFetch,
+    })
+    resolversRef.current.set(server.id, { key, resolver })
+    return resolver
+  }, [])
 
   const updateServerFeatures = useCallback(
     async (id: string, features: string[]) => {
@@ -153,11 +191,31 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         }
       }
       if (cancelled) return
-      const fleet = createFleetController(demo ? createDemoSource() : createHttpSource(active, token), kv, {
-        uuid: Crypto.randomUUID,
-        onFeatures: (features) => void updateServerFeatures(active.id, features),
-      })
+      const computer = isComputerServer(active)
+      const fleet = createFleetController(
+        demo
+          ? createDemoSource()
+          : computer
+            ? createComputerFleetSource(active)
+            : createHttpSource(active, token),
+        kv,
+        {
+          uuid: Crypto.randomUUID,
+          onFeatures: (features) => void updateServerFeatures(active.id, features),
+        }
+      )
       created = fleet
+      if (computer) {
+        await fleet.start()
+        if (cancelled) {
+          fleet.stop()
+          return
+        }
+        chosen.current = PEER_PHONE_ENV_ID
+        setEnvironmentId(PEER_PHONE_ENV_ID)
+        setSession({ fleet, token })
+        return
+      }
       const [saved] = await Promise.all([kv.get(environmentChoiceKey(active.id)).catch(() => null), fleet.start()])
       if (cancelled) {
         fleet.stop()
@@ -194,33 +252,42 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     let created: ChatsController | null = null
     let unsubscribe: (() => void) | null = null
     void (async () => {
+      const computer = isComputerServer(active)
+      const resolver = computer ? resolverFor(active) : null
+      const info = {
+        appVersion: Constants.expoConfig?.version ?? '0.0.0',
+        deviceName,
+        os: (Platform.OS === 'android' ? 'android' : 'ios') as 'ios' | 'android',
+        locale,
+      }
       const source = !environmentId
         ? noChatsSource(active.id)
         : active.id === DEMO_SERVER.id
           ? createDemoChatsSource({ readFile, environmentId })
-          : createBridgeChatsSource(
-              active,
-              gatewayClientFor(active, token),
-              () => fleet.store.getState().features,
-              environmentId,
-              {
-                appVersion: Constants.expoConfig?.version ?? '0.0.0',
-                deviceName,
-                os: Platform.OS === 'android' ? 'android' : 'ios',
-                locale,
-              },
-              readFile
-            )
+          : computer && resolver
+            ? createComputerChatsSource(active, token, resolver, info, readFile, { native: getPinnedTransport() })
+            : createBridgeChatsSource(
+                active,
+                gatewayClientFor(active, token),
+                () => fleet.store.getState().features,
+                environmentId,
+                info,
+                readFile
+              )
       if (environmentId) await prepareEnvironmentOutbox(kv, active.id, environmentId).catch(() => {})
       if (cancelled) return
       const next = createChatsController(source, kv, { uuid: Crypto.randomUUID })
       created = next
       await next.start()
       if (cancelled) return
-      // The bridge runs while the server lists a workspaces environment.
-      const sync = () => next.setHosted(!!environmentId && hostsChats(fleet))
-      unsubscribe = fleet.store.subscribe(sync)
-      sync()
+      if (computer) {
+        next.setHosted(true)
+      } else {
+        // The bridge runs while the server lists a workspaces environment.
+        const sync = () => next.setHosted(!!environmentId && hostsChats(fleet))
+        unsubscribe = fleet.store.subscribe(sync)
+        sync()
+      }
       setChats(next)
     })()
     return () => {
@@ -249,9 +316,37 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     async (server: PairedServer) => {
       if (server.id === DEMO_SERVER.id) return null
       const token = await registry.token(server.id)
-      return token ? gatewayClientFor(server, token) : null
+      if (!token) return null
+      if (isComputerServer(server)) {
+        const resolver = resolverFor(server)
+        if (!resolver) return null
+        return createComputerClient({
+          fallbackOrigin: server.origin,
+          token,
+          resolver,
+          native: getPinnedTransport(),
+          fetch: nativeFetch,
+        })
+      }
+      return gatewayClientFor(server, token)
     },
-    [registry]
+    [registry, resolverFor]
+  )
+
+  const streamFetchFor = useCallback(
+    (server: PairedServer): StreamingFetch => {
+      if (isComputerServer(server)) {
+        const resolver = resolverFor(server)
+        if (resolver)
+          return createComputerStreamingFetch({
+            resolver,
+            native: getPinnedTransport(),
+            fetchStream: nativeStreamingFetch,
+          })
+      }
+      return nativeStreamingFetch
+    },
+    [resolverFor]
   )
 
   const metaRefresher = useMemo(
@@ -310,6 +405,20 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     [deviceName, registry, reload]
   )
 
+  const pairComputer = useCallback(
+    async (input: { link?: ComputerPairingLink | null; address?: string; code: string }) => {
+      const platform = Platform.OS === 'android' ? 'android' : 'ios'
+      const { server, token } = await pairWithComputer(
+        { ...input, deviceName, platform, locale },
+        { native: getPinnedTransport(), fetch: nativeFetch }
+      )
+      await registry.add(server, token)
+      await reload()
+      return server
+    },
+    [deviceName, locale, registry, reload]
+  )
+
   const exploreDemo = useCallback(async () => {
     await registry.add({ ...DEMO_SERVER, deviceName }, 'demo')
     await reload()
@@ -320,14 +429,15 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       const server = servers.find((item) => item.id === id)
       if (!server) return
       if (options.remote && server.id !== DEMO_SERVER.id) {
-        const token = await registry.token(id)
+        const client = await clientFor(server)
         try {
-          if (token) await gatewayClientFor(server, token).call('devicesSelfDelete')
+          if (client) await client.call('devicesSelfDelete')
         } catch (error) {
-          // A server that already removed this phone answers 401: there is nothing left to unpair there.
+          // A server or computer that already removed this phone answers 401: nothing is left to unpair there.
           if (!(error instanceof GatewayError && error.code === 'UNAUTHORIZED')) throw error
         }
       }
+      resolversRef.current.delete(id)
       await registry.remove(id)
       await kv.delete(`outbox.${id}`).catch(() => {})
       await kv.delete(lanesSeenKey(id)).catch(() => {})
@@ -335,12 +445,16 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       await forgetServerChats(kv, id)
       await reload()
     },
-    [kv, registry, reload, servers]
+    [clientFor, kv, registry, reload, servers]
   )
 
   const [dictationChoice, setDictationChoiceState] = useState<DictationChoice | null>(null)
   const [dictationStatus, setDictationStatus] = useState<FleetDictationStatus | null>(null)
-  const dictationCapable = !!active && active.id !== DEMO_SERVER.id && active.features.includes(FLEET_DICTATION_FEATURE)
+  const dictationCapable =
+    !!active &&
+    active.id !== DEMO_SERVER.id &&
+    !isComputerServer(active) &&
+    active.features.includes(FLEET_DICTATION_FEATURE)
   useEffect(() => {
     setDictationChoiceState(null)
     if (!active) return
@@ -390,11 +504,13 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       deviceName,
       activate,
       pair,
+      pairComputer,
       exploreDemo,
       forget,
       current,
       setCurrent,
       clientFor,
+      streamFetchFor,
       kv,
       dictation,
       setDictationChoice,
@@ -411,10 +527,12 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       deviceName,
       activate,
       pair,
+      pairComputer,
       exploreDemo,
       forget,
       current,
       clientFor,
+      streamFetchFor,
       kv,
       dictation,
       setDictationChoice,

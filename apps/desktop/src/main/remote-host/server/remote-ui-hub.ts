@@ -68,9 +68,11 @@ class Session {
   constructor(
     private readonly deps: RemoteUiHubDeps,
     private readonly socket: BridgeSocket,
-    /** The paired computer this session is for, on a desktop shared with the owner's computers; null otherwise. */
+    /** The paired computer or phone this session is for, on a desktop shared with the owner's devices; null otherwise. */
     readonly tag: string | null,
-    private readonly onEnded: (session: Session) => void
+    private readonly onEnded: (session: Session) => void,
+    /** True for tokens issued to phones: refuses desktop IPC handshakes so a phone only reaches `MobileApi`. */
+    private readonly mobileOnly = false
   ) {
     socket.on('message', (data) => this.receive(text(data)))
     socket.on('close', () => this.end())
@@ -192,6 +194,10 @@ class Session {
       })
       return
     }
+    if (this.mobileOnly) {
+      this.write({ t: 'refused', reason: 'protocol', hostVersion: appVersion })
+      return this.close(REMOTE_BRIDGE_CLOSE.refused, 'mobile-only')
+    }
     // The renderer on the other computer calls this host's handlers directly, so both must be the same build.
     const reason =
       frame.protocol !== REMOTE_BRIDGE_PROTOCOL ? 'protocol' : frame.appVersion !== appVersion ? 'version' : null
@@ -306,18 +312,30 @@ export class RemoteUiHub {
 
   constructor(private readonly deps: RemoteUiHubDeps) {}
 
-  attach(socket: BridgeSocket, tag: string | null = null): void {
+  attach(socket: BridgeSocket, tag: string | null = null, options: { mobileOnly?: boolean } = {}): void {
     this.sessions.add(
-      new Session(this.deps, socket, tag, (session) => {
-        if (this.sessions.delete(session)) this.deps.onSessionsChanged?.()
-      })
+      new Session(
+        this.deps,
+        socket,
+        tag,
+        (session) => {
+          if (this.sessions.delete(session)) this.deps.onSessionsChanged?.()
+        },
+        options.mobileOnly === true
+      )
     )
     this.deps.onSessionsChanged?.()
   }
 
   /** Completes the WebSocket handshake of an authenticated upgrade request and attaches the socket. */
-  handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, tag: string | null = null): void {
-    this.server.handleUpgrade(request, socket, head, (ws) => this.attach(ws, tag))
+  handleUpgrade(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    tag: string | null = null,
+    options: { mobileOnly?: boolean } = {}
+  ): void {
+    this.server.handleUpgrade(request, socket, head, (ws) => this.attach(ws, tag, options))
   }
 
   sessionCount(): number {

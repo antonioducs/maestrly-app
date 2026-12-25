@@ -1,6 +1,16 @@
 import { z } from 'zod'
 
-/** A bot server this phone paired with. `id` is the device id the server gave this phone. */
+/** Direct connection metadata for a paired desktop computer. */
+export type ComputerPeerInfo = {
+  hostDeviceId: string
+  os: 'mac' | 'win' | 'linux'
+  fingerprint: string | null
+  port: number
+  addresses: string[]
+  trustedOrigin: string | null
+}
+
+/** A bot server or desktop computer this phone paired with. `id` is the device id that host gave this phone. */
 export type PairedServer = {
   id: string
   origin: string
@@ -8,7 +18,14 @@ export type PairedServer = {
   deviceName: string
   features: string[]
   pairedAt: string
+  /** Absent on records saved before direct computer connections; defaults to `'server'`. */
+  kind?: 'server' | 'computer'
+  /** Present when `kind === 'computer'`. */
+  peer?: ComputerPeerInfo
 }
+
+export const isComputerServer = (server: Pick<PairedServer, 'kind'> | null | undefined): boolean =>
+  server?.kind === 'computer'
 
 export interface SecretStore {
   get(key: string): Promise<string | null>
@@ -17,6 +34,15 @@ export interface SecretStore {
 }
 export type KeyValueStore = SecretStore
 
+const computerPeerInfoSchema = z.object({
+  hostDeviceId: z.string().min(1),
+  os: z.enum(['mac', 'win', 'linux']),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  port: z.number().int().min(1).max(65535),
+  addresses: z.array(z.string().min(1)),
+  trustedOrigin: z.string().min(1).nullable(),
+})
+
 const pairedServerSchema = z.object({
   id: z.string().min(1),
   origin: z.string().min(1),
@@ -24,6 +50,8 @@ const pairedServerSchema = z.object({
   deviceName: z.string(),
   features: z.array(z.string()),
   pairedAt: z.string(),
+  kind: z.enum(['server', 'computer']).optional(),
+  peer: computerPeerInfoSchema.optional(),
 })
 const LIST = 'servers'
 const ACTIVE = 'servers.active'

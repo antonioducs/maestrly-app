@@ -1,0 +1,8 @@
+{
+  "name": "maestrly-pinned-transport",
+  "version": "0.1.0",
+  "description": "TLS-pinned HTTPS, SSE, and WebSocket transport for connecting Maestrly mobile directly to paired computers.",
+  "main": "index.ts",
+  "license": "MIT",
+  "private": true
+}

@@ -6,6 +6,7 @@ import { View } from 'react-native'
 import { useChats } from '../chats/react'
 import type { ChatsState } from '../chats/state'
 import { useI18n, type LocalePreference } from '../i18n'
+import { isComputerServer } from '../servers/registry'
 import { useServers } from '../servers/ServersProvider'
 import { useTheme, type ThemePreference } from '../theme/ThemeProvider'
 import { confirm } from '../ui/confirm'
@@ -25,8 +26,19 @@ export default function Settings() {
   const { t, preference, setPreference } = useI18n()
   const { active, forget, deviceName } = useServers()
   const [busy, setBusy] = useState(false)
-  const hosted = useChats(selectHosted)
+  const computer = isComputerServer(active)
+  const hosted = useChats(selectHosted) || computer
   const server = active?.name ?? ''
+  const hostSubtitle =
+    computer && active?.peer
+      ? active.peer.trustedOrigin
+        ? active.peer.trustedOrigin.replace(/^https?:\/\//, '')
+        : active.peer.addresses[0]
+          ? active.peer.port === 7690
+            ? active.peer.addresses[0]
+            : `${active.peer.addresses[0]}:${active.peer.port}`
+          : active.origin.replace(/^https?:\/\//, '')
+      : (active?.origin.replace(/^https?:\/\//, '') ?? '')
 
   async function unpair() {
     if (!active) return
@@ -64,15 +76,15 @@ export default function Settings() {
   return (
     <SheetScreen title={t('settings.title')} onDone={() => router.back()}>
       {active ? (
-        <Group label={t('settings.server')}>
+        <Group label={t(computer ? 'settings.computer' : 'settings.server')}>
           <Cell
-            icon="server"
+            icon={computer ? 'laptop' : 'server'}
             label={active.name}
-            sub={active.origin.replace(/^https?:\/\//, '')}
+            sub={hostSubtitle}
             chevron
             onPress={() => router.push('/servers')}
           />
-          {active.features.includes(FLEET_DEVICES_FEATURE) ? (
+          {!computer && active.features.includes(FLEET_DEVICES_FEATURE) ? (
             <Cell icon="smartphone" label={t('devices.title')} chevron onPress={() => router.push('/devices')} />
           ) : null}
         </Group>
