@@ -5,6 +5,26 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-26
+
+### Added
+
+- **Direct computer-to-phone pairing and push notifications**: lets the
+  [Maestrly mobile app](docs/mobile.md) pair directly with a desktop computer
+  from **Settings → Computers → Pair a phone…** (no bot server required) using
+  one-use 8-character codes or QR links (`maestrly://pair-computer?...`, 10 min
+  TTL). Uses TLS certificate-fingerprint pinning via the local
+  `maestrly-pinned-transport` Expo native module (`Network.framework` on iOS,
+  `OkHttp` on Android) with automatic failover across Tailscale, LAN, and
+  optional trusted `https://` addresses. Isolates phone tokens to the versioned
+  mobile API, push, and attention routes (`GET /v1/attention`,
+  `POST /v1/attention/seen`, `GET /v1/events?attention=2`), stores Expo push
+  tokens strictly in the OS keyring, and sends fixed localized push phrases (EN
+  / pt-BR) without message content while keeping existing bot servers and
+  computer-to-computer peers compatible. See
+  [Connect computers](docs/connect-computers.md#pair-a-phone) and
+  [Mobile app](docs/mobile.md).
+
 ## [0.52.0] - 2026-12-24
 
 ### Added
