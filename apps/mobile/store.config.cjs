@@ -15,6 +15,16 @@ const FIRST_VERSION = '0.1.0'
  * "Bug fixes and improved stability" in every language, so the listing refuses to load instead.
  */
 const RELEASE_NOTES = {
+  '0.2.0': {
+    'en-US': `• Pair directly with your Maestrly computer over your local network or Tailscale — no bot server required.
+• Receive push notifications and sync attention state directly from paired computers while keeping message content off push services.
+• Expanded schedule formatting for local and bot routines.
+• Keep composer buttons above the keyboard on long drafts, with a button to dismiss the keyboard while typing.`,
+    'pt-BR': `• Pareie diretamente com seu computador Maestrly pela rede local ou Tailscale — sem precisar de servidor de bots.
+• Receba notificações push e sincronize o estado de atenção diretamente dos computadores pareados, sem enviar conteúdo das mensagens para serviços de push.
+• Formatação ampliada de agendamentos para rotinas locais e de bots.
+• Mantenha os botões do compositor acima do teclado em rascunhos longos, com um botão para ocultar o teclado ao digitar.`,
+  },
   '0.1.1': {
     'en-US': `• A notifications center and an app badge show what waits on you.
 • Help a bot through its screen: see what it sees and take control from the phone.
