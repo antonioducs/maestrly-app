@@ -8,11 +8,15 @@ import {
   PEER_DEFAULT_PORT,
   type PeerGrant,
   type PeerPairingRequest,
+  type PeerPhonePairingCode,
   type PeerPortError,
 } from '../../shared/peer'
 import { REMOTE_BRIDGE_CLOSE, type RemoteOs } from '../../shared/remote-bridge'
+import { PeerAttentionHub, type PeerAttentionSource } from './attention'
 import type { PeerIdentity, PeerStorage } from './identity'
 import { HostPairings, type PairingPrompt, PeerPairingError } from './pairing-host'
+import { PhonePairings } from './phone-pairing'
+import { ExpoPeerPushSender, PeerPushNotifier, type PeerPushSender } from './push'
 import { createPeerServer } from './server'
 import { issueToken, newPeerRecord, type PeerStore } from './store'
 
@@ -40,6 +44,10 @@ export interface PeerHostingDeps {
   onChange(): void
   /** Where the peer server listens without a port the owner chose; port 0 lets the system choose. */
   bind?: { host: string; port: number }
+  /** Watches local chats for paired phones' inbox and push notifications. */
+  attention?: PeerAttentionSource | null
+  /** Push notification transport; defaults to Expo's push service. */
+  pushSender?: PeerPushSender
   now?(): number
 }
 
@@ -76,13 +84,16 @@ type Bound = { server: https.Server; port: number } | { error: unknown }
 export class PeerHosting {
   readonly hub: RemoteUiHub
   readonly pairings: HostPairings
+  readonly phonePairings: PhonePairings
+  readonly phonePush: PeerPushNotifier
+  readonly phoneAttention: PeerAttentionHub | null
   private server: https.Server | null = null
   private port: number | null = null
   private releaseAwake: (() => void) | null = null
   private sweepTimer: ReturnType<typeof setInterval> | null = null
   private stopStore: (() => void) | null = null
   private known = new Set<string>()
-  /** Since when each paired computer uses this one. */
+  /** Since when each paired computer or phone uses this one. */
   private readonly since = new Map<string, number>()
   private failure: string | null = null
   private readonly now: () => number
@@ -102,6 +113,37 @@ export class PeerHosting {
       onPrompt: deps.onPrompt,
       onPaired: (client, grant, remote) => this.paired(client, grant, remote),
     })
+    this.phonePairings = new PhonePairings({
+      identity: () => deps.identity(),
+      name: () => deps.identity()?.name ?? 'Computer',
+      os: deps.os,
+      port: () => this.port,
+      localAddresses: () => deps.localAddresses(),
+      store: deps.store,
+      now: this.now,
+    })
+    this.phonePush = new PeerPushNotifier({
+      store: deps.store,
+      sender: deps.pushSender ?? new ExpoPeerPushSender(),
+      computerName: () => deps.identity()?.name ?? 'Computer',
+      attentionCount: () => this.phoneAttention?.count() ?? 0,
+      now: this.now,
+      log: (message) => deps.hub.log('warn', message),
+    })
+    this.phoneAttention = deps.attention
+      ? new PeerAttentionHub({
+          source: deps.attention,
+          onNotify: ({ conversationId, name, kind, routine }) => {
+            void this.phonePush.chat(conversationId, name, kind, { routine })
+          },
+          now: this.now,
+        })
+      : null
+  }
+
+  /** Creates a one-use code and metadata so a phone can pair directly with this computer. */
+  createPhonePairing(): PeerPhonePairingCode {
+    return this.phonePairings.create()
   }
 
   enabled(): boolean {
@@ -164,6 +206,7 @@ export class PeerHosting {
   disconnect(deviceId: string): void {
     if (!this.since.has(deviceId)) return
     this.hub.closeTagged(deviceId, 'disconnected')
+    this.phoneAttention?.closeDevice(deviceId)
     this.deps.editor.closeAll()
   }
 
@@ -217,6 +260,9 @@ export class PeerHosting {
       os: this.deps.os,
       store: this.deps.store,
       pairings: this.pairings,
+      phonePairings: this.phonePairings,
+      phonePush: this.phonePush,
+      phoneAttention: this.phoneAttention,
       bridge: this.hub,
       hostFiles: this.deps.hostFiles,
       editor: this.deps.editor,
@@ -240,6 +286,7 @@ export class PeerHosting {
     this.port = bound.port
     this.known = new Set(this.deps.store.list().map((record) => record.deviceId))
     this.stopStore = this.deps.store.onChange(() => this.dropRemoved())
+    this.phoneAttention?.start()
     void this.deps.hostFiles.sweep().catch(() => undefined)
     // Folder archives are whole copies of folders: the ones nobody reads go within the day.
     this.sweepTimer = setInterval(() => void this.deps.hostFiles.sweep().catch(() => undefined), HOST_FILES_SWEEP_MS)
@@ -261,6 +308,8 @@ export class PeerHosting {
 
   private async close(): Promise<void> {
     this.failure = null
+    this.phonePairings.clear()
+    this.phoneAttention?.stop()
     const server = this.server
     if (!server) return
     this.server = null
@@ -275,13 +324,16 @@ export class PeerHosting {
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 
-  /** A computer the owner removed loses its bridges at once, and the editor connections it may hold. */
+  /** A computer or phone the owner removed loses its bridges, attention streams, and editor connections at once. */
   private dropRemoved(): void {
     const current = new Set(this.deps.store.list().map((record) => record.deviceId))
     const removed = [...this.known].filter((deviceId) => !current.has(deviceId))
     this.known = current
     if (!removed.length) return
-    for (const deviceId of removed) this.hub.closeTagged(deviceId)
+    for (const deviceId of removed) {
+      this.hub.closeTagged(deviceId)
+      this.phoneAttention?.closeDevice(deviceId)
+    }
     this.deps.editor.closeAll()
   }
 

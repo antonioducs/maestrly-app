@@ -1,13 +1,23 @@
 import { ipcRenderer } from 'electron'
-import type { PeerConnectFinish, PeerConnectStart, PeerOverview, PeerSetPortResult } from '../shared/peer'
+import type {
+  PeerConnectFinish,
+  PeerConnectStart,
+  PeerCreatePhonePairingResult,
+  PeerOverview,
+  PeerSetPortResult,
+} from '../shared/peer'
 
 export type {
   PeerComputerView,
   PeerConnectError,
   PeerConnectFinish,
   PeerConnectStart,
+  PeerCreatePhonePairingResult,
+  PeerDeviceKind,
   PeerOverview,
   PeerPairingPromptView,
+  PeerPhonePairingCode,
+  PeerPhonePlatform,
   PeerPortError,
   PeerSetPortResult,
 } from '../shared/peer'
@@ -36,4 +46,6 @@ export const peerApi = {
   peerPromptCancel: (pairingId: string): Promise<void> => ipcRenderer.invoke('peer:prompt-cancel', pairingId),
   /** Closes the dialog that says how a pairing another computer asked for ended. */
   peerPromptDismiss: (pairingId: string): Promise<void> => ipcRenderer.invoke('peer:prompt-dismiss', pairingId),
+  /** Creates a one-use QR/code pairing so a phone can connect directly to this computer. */
+  peerCreatePhonePairing: (): Promise<PeerCreatePhonePairingResult> => ipcRenderer.invoke('peer:create-phone-pairing'),
 }

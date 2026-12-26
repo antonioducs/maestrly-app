@@ -296,6 +296,7 @@ describe('preload API — exposure', () => {
     await api.peerConnectCancel('pairing')
     await api.peerPromptCancel('pairing')
     await api.peerPromptDismiss('pairing')
+    await api.peerCreatePhonePairing()
     expect(invokeSpy.mock.calls).toEqual([
       ['peer:overview'],
       ['peer:set-hosting', true],
@@ -309,6 +310,7 @@ describe('preload API — exposure', () => {
       ['peer:connect-cancel', 'pairing'],
       ['peer:prompt-cancel', 'pairing'],
       ['peer:prompt-dismiss', 'pairing'],
+      ['peer:create-phone-pairing'],
     ])
     const callback = vi.fn()
     const off = api.onPeerChanged(callback) as () => void
@@ -480,7 +482,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(749)
+    expect(keys).toHaveLength(750)
     expect(keys.sort()).toMatchSnapshot()
   })
 

@@ -11,6 +11,7 @@ import { useFleet } from '../../fleet/react'
 import { botsByEnvironment, waitingItems } from '../../fleet/selectors'
 import type { FleetState } from '../../fleet/state'
 import { useI18n } from '../../i18n'
+import { isComputerServer } from '../../servers/registry'
 import { useServers, type Current } from '../../servers/ServersProvider'
 import { useTheme } from '../../theme/ThemeProvider'
 import { fonts, mix } from '../../theme/tokens'
@@ -34,7 +35,8 @@ const selectOnline = (state: FleetState) => state.connection === 'open'
 const selectChats = (state: ChatsState) => state
 
 /** The tab that holds a conversation, so the open menu shows where you are. */
-function tabOf(current: Current | null, hosted: boolean): TabId {
+function tabOf(current: Current | null, hosted: boolean, computer: boolean): TabId {
+  if (computer) return current?.kind === 'new' && current.workspaceId ? 'workspaces' : 'chats'
   if (!hosted || current?.kind === 'bot') return 'bots'
   if (current?.kind === 'new') return current.workspaceId ? 'workspaces' : 'chats'
   return 'chats'
@@ -75,13 +77,15 @@ export function DrawerPanel({
   const { t, plural } = useI18n()
   const insets = useSafeAreaInsets()
   const { active } = useServers()
+  const computer = isComputerServer(active)
   const chats = useChatsController()
   const [query, setQuery] = useState('')
   const fleet = useFleet(selectState)
-  const online = useFleet(selectOnline)
+  const fleetOnline = useFleet(selectOnline)
   const chatState = useChats(selectChats)
-  const hosted = chatState.hosted
-  const [tab, setTab] = useState<TabId>(() => tabOf(current, hosted))
+  const online = computer ? chatState.bridge === 'open' : fleetOnline
+  const hosted = computer || chatState.hosted
+  const [tab, setTab] = useState<TabId>(() => tabOf(current, hosted, computer))
   const [now, setNow] = useState(Date.now())
   const scroll = useRef<ScrollViewInstance>(null)
   const groupY = useRef(new Map<string, number>())
@@ -98,11 +102,12 @@ export function DrawerPanel({
     if (current?.kind === 'chat') {
       const chat = chatState.lists?.chats.find((item) => item.id === current.id)
       setTab(chat ? 'chats' : hosted ? 'workspaces' : 'bots')
-    } else setTab(tabOf(current, hosted))
+    } else setTab(tabOf(current, hosted, computer))
   }, [open])
   useEffect(() => {
-    if (!hosted && tab !== 'bots') setTab('bots')
-  }, [hosted, tab])
+    if (computer && tab === 'bots') setTab('chats')
+    else if (!hosted && tab !== 'bots') setTab('bots')
+  }, [computer, hosted, tab])
   // Chats are learned of after the bots: with nothing open yet, the menu then starts on them.
   useEffect(() => {
     if (hosted && !current) setTab('chats')
@@ -160,7 +165,7 @@ export function DrawerPanel({
     workspaces: t('drawer.workspaces'),
     bots: t('drawer.bots'),
   }
-  const tabs: TabId[] = hosted ? ['chats', 'workspaces', 'bots'] : ['bots']
+  const tabs: TabId[] = computer ? ['chats', 'workspaces'] : hosted ? ['chats', 'workspaces', 'bots'] : ['bots']
 
   const openChat = useCallback((id: string) => onOpen({ kind: 'chat', id }), [onOpen])
   const newChat = useCallback((workspaceId: string | null) => onOpen({ kind: 'new', workspaceId }), [onOpen])
@@ -306,9 +311,11 @@ export function DrawerPanel({
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder={hosted ? t('drawer.searchAll') : t('drawer.search')}
+            placeholder={computer ? t('drawer.searchComputer') : hosted ? t('drawer.searchAll') : t('drawer.search')}
             placeholderTextColor={palette.faint}
-            accessibilityLabel={hosted ? t('drawer.searchAll') : t('drawer.search')}
+            accessibilityLabel={
+              computer ? t('drawer.searchComputer') : hosted ? t('drawer.searchAll') : t('drawer.search')
+            }
             autoCorrect={false}
             autoCapitalize="none"
             returnKeyType="search"
@@ -317,8 +324,15 @@ export function DrawerPanel({
           />
         </View>
       </View>
-      {active ? <ServerRow name={active.name} online={online} onPress={() => router.push('/servers')} /> : null}
-      <EnvironmentSwitcher onChosen={() => choose('chats')} />
+      {active ? (
+        <ServerRow
+          name={active.name}
+          online={online}
+          kind={computer ? 'computer' : 'server'}
+          onPress={() => router.push('/servers')}
+        />
+      ) : null}
+      {computer ? null : <EnvironmentSwitcher onChosen={() => choose('chats')} />}
       {q ? null : <WaitingStrip items={waiting} />}
       <TabBar
         tabs={tabs.map((id) => ({

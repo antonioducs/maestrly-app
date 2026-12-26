@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Laptop, Link2, Lock, Plus, RadioTower, Wifi } from 'lucide-react'
+import { AlertTriangle, Laptop, Link2, Lock, Plus, RadioTower, Smartphone, Wifi } from 'lucide-react'
 import type { HostId } from '../../../../shared/host-key'
 import type { HostView } from '../../../../shared/hosts'
 import { formatPeerAddress, type PeerComputerView, peerHostId } from '../../../../shared/peer'
@@ -14,10 +14,12 @@ import { acceptPeerOverview, usePeerOverview } from '@/lib/peer/use-peer-overvie
 import type { SettingsRequest } from '@/lib/use-settings'
 import { cn } from '@/lib/utils'
 import { ConnectComputerDialog } from './ConnectComputerDialog'
+import { PairComputerPhoneDialog } from './PairComputerPhoneDialog'
 import { PeerPortSetting } from './PeerPortSetting'
 
 /** What each system is called, in any language. */
 const OS_LABEL = { mac: 'macOS', win: 'Windows', linux: 'Linux' } as const
+const PHONE_PLATFORM_LABEL = { ios: 'iOS', android: 'Android' } as const
 
 /** The dialog Settings shows: blank, or to pair again with a computer paired before. */
 type Connecting = { address: string; seq: number } | null
@@ -39,6 +41,7 @@ export function ComputersSection({
   const overview = usePeerOverview()
   const hosts = useHosts()
   const [connecting, setConnecting] = useState<Connecting>(null)
+  const [pairingPhone, setPairingPhone] = useState(false)
   const [removing, setRemoving] = useState<PeerComputerView | null>(null)
   const [busy, setBusy] = useState(false)
   const [name, setName] = useState('')
@@ -198,16 +201,30 @@ export function ComputersSection({
             </h2>
             <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.computers.pairedDesc')}</p>
           </div>
-          <button
-            type="button"
-            data-peer-connect
-            disabled={!overview.available}
-            onClick={() => setConnecting({ address: '', seq: Date.now() })}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-indigo-500 px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-indigo-400 disabled:opacity-50"
-          >
-            <Plus className="size-3.5" />
-            {t('settings.computers.connect')}
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-peer-pair-phone
+              disabled={!overview.available}
+              onClick={() => setPairingPhone(true)}
+              className="h-7 gap-1.5 px-2.5 text-[12px]"
+            >
+              <Smartphone className="size-3.5" />
+              {t('settings.computers.pairPhone')}
+            </Button>
+            <button
+              type="button"
+              data-peer-connect
+              disabled={!overview.available}
+              onClick={() => setConnecting({ address: '', seq: Date.now() })}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-indigo-500 px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-indigo-400 disabled:opacity-50"
+            >
+              <Plus className="size-3.5" />
+              {t('settings.computers.connect')}
+            </button>
+          </div>
         </div>
 
         {overview.computers.length === 0 ? (
@@ -217,9 +234,14 @@ export function ComputersSection({
         ) : (
           <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-white/[0.02] px-3">
             {overview.computers.map((computer) => {
-              const host = hostOf(computer.deviceId)
+              const isPhone = computer.kind === 'phone'
+              const host = isPhone ? null : hostOf(computer.deviceId)
               const status = host ? hostSectionStatus(host) : null
-              const parts: string[] = [OS_LABEL[computer.os]]
+              const parts: string[] = [
+                isPhone
+                  ? PHONE_PLATFORM_LABEL[computer.platform ?? 'ios']
+                  : OS_LABEL[computer.os],
+              ]
               if (status) parts.push(t(hostStatusLabelKey(status)))
               if (computer.connectedSince !== null)
                 parts.push(t('settings.computers.usingSince', { time: time.format(new Date(computer.connectedSince)) }))
@@ -235,19 +257,28 @@ export function ComputersSection({
                   data-peer-computer={computer.deviceId}
                   className="flex items-center gap-3 py-2.5"
                 >
-                  <HostTile
-                    host={
-                      host ?? {
-                        id: peerHostId(computer.deviceId),
-                        remote: true,
-                        tint: null,
-                        state: 'offline',
-                        environment: null,
-                        peer: { deviceId: computer.deviceId, problem: null },
+                  {isPhone ? (
+                    <span className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-white/[0.04] text-muted-foreground">
+                      <Smartphone className="size-4" />
+                      {computer.connectedSince !== null && (
+                        <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-background bg-status-ready" />
+                      )}
+                    </span>
+                  ) : (
+                    <HostTile
+                      host={
+                        host ?? {
+                          id: peerHostId(computer.deviceId),
+                          remote: true,
+                          tint: null,
+                          state: 'offline',
+                          environment: null,
+                          peer: { deviceId: computer.deviceId, problem: null },
+                        }
                       }
-                    }
-                    status={computer.connectedSince !== null ? 'online' : status}
-                  />
+                      status={computer.connectedSince !== null ? 'online' : status}
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium">{computer.name}</p>
                     <p className="truncate text-xs text-muted-foreground">{parts.join(' · ')}</p>
@@ -257,7 +288,7 @@ export function ComputersSection({
                       {t('settings.computers.open')}
                     </Button>
                   )}
-                  {(status === 'removed' || status === 'identity-changed') && (
+                  {!isPhone && (status === 'removed' || status === 'identity-changed') && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -287,6 +318,7 @@ export function ComputersSection({
         )}
       </section>
 
+      {pairingPhone && <PairComputerPhoneDialog overview={overview} onClose={() => setPairingPhone(false)} />}
       {connecting && (
         <ConnectComputerDialog
           key={connecting.seq}

@@ -86,18 +86,37 @@ export interface PeerHostView {
   problem: PeerProblem
 }
 
-/** A computer this one paired with, as Settings → Computers shows it. */
+export type PeerDeviceKind = 'computer' | 'phone'
+export type PeerPhonePlatform = 'ios' | 'android'
+
+/** A computer or phone this one paired with, as Settings → Computers shows it. */
 export interface PeerComputerView {
   deviceId: string
   name: string
+  kind?: PeerDeviceKind
   os: RemoteOs
+  platform?: PeerPhonePlatform | null
   pairedAt: number
   lastSeenAt: number | null
   /** Since when it uses this computer, while it does. */
   connectedSince: number | null
-  /** Where it was last reached, as the owner would type it; null when it never gave an address. */
+  /** Where it was last reached, as the owner would type it; null for phones or computers without an address. */
   address: string | null
 }
+
+/** A one-use code shown by this computer so a phone can pair directly with it. */
+export interface PeerPhonePairingCode {
+  code: string
+  expiresAt: number
+  fingerprint: string
+  port: number
+  addresses: string[]
+  name: string
+}
+
+export type PeerCreatePhonePairingResult =
+  | { ok: true; pairing: PeerPhonePairingCode }
+  | { ok: false; error: 'unavailable' | 'not-hosting' }
 
 /** Another computer asking to pair with this one, and how that ended: the owner reads the code here. */
 export interface PeerPairingPromptView {

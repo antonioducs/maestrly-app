@@ -6,6 +6,7 @@ import {
   type PeerConnectError,
   type PeerConnectFinish,
   type PeerConnectStart,
+  type PeerCreatePhonePairingResult,
   type PeerOverview,
   type PeerPairingPromptView,
   type PeerSetPortResult,
@@ -23,7 +24,7 @@ import {
 } from './pairing-client'
 import { type PairingPrompt, PeerPairingError } from './pairing-host'
 import type { PeerRecord } from './schemas'
-import { issueToken, type PeerStore } from './store'
+import { isPhonePeer, issueToken, type PeerStore } from './store'
 
 const CODE = /^\d{6}$/
 const FORGET_TIMEOUT_MS = 5_000
@@ -39,7 +40,10 @@ export type PeerHostingControls = Pick<
   | 'connected'
   | 'connectedSince'
   | 'disconnect'
-> & { pairings: Pick<PeerHosting['pairings'], 'pausedUntil' | 'cancel'> }
+> & {
+  createPhonePairing?: PeerHosting['createPhonePairing']
+  pairings: Pick<PeerHosting['pairings'], 'pausedUntil' | 'cancel'>
+}
 
 export interface PeerControllerDeps {
   /** Whether the keyring can hold this computer's key and its peers' tokens. */
@@ -116,11 +120,14 @@ export class PeerController {
       computers: this.deps.store.list().map((record) => ({
         deviceId: record.deviceId,
         name: record.name,
+        kind: record.kind ?? 'computer',
         os: record.os,
+        platform: record.platform ?? null,
         pairedAt: record.pairedAt,
         lastSeenAt: record.lastSeenAt,
         connectedSince: hosting?.connectedSince(record.deviceId) ?? null,
-        address: record.addresses[0] ? formatPeerAddress(record.addresses[0], record.port) : null,
+        address:
+          !isPhonePeer(record) && record.addresses[0] ? formatPeerAddress(record.addresses[0], record.port) : null,
       })),
       prompt: this.prompt,
     }
@@ -155,9 +162,22 @@ export class PeerController {
   remove(deviceId: string): PeerOverview {
     const record = this.deps.store.get(deviceId)
     const token = this.deps.store.tokenFor(deviceId)
-    if (record && this.deps.store.remove(deviceId) && token)
+    if (record && this.deps.store.remove(deviceId) && token && !isPhonePeer(record))
       void (this.deps.forget ?? forgetOnPeer)(record, token).catch(() => undefined)
     return this.overview()
+  }
+
+  /** Creates a one-use QR/code pairing for a phone; requires keyring and active hosting. */
+  createPhonePairing(): PeerCreatePhonePairingResult {
+    if (!this.deps.available()) return { ok: false, error: 'unavailable' }
+    const hosting = this.deps.hosting()
+    if (!hosting?.createPhonePairing || !hosting.enabled() || hosting.listeningPort() === null)
+      return { ok: false, error: 'not-hosting' }
+    try {
+      return { ok: true, pairing: hosting.createPhonePairing() }
+    } catch {
+      return { ok: false, error: 'not-hosting' }
+    }
   }
 
   /** Asks the computer at `address` to pair: it shows a code, which the owner types here next. */

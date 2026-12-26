@@ -42,6 +42,27 @@ While another computer uses this one, **In use by** shows at the bottom of this 
 connected computer and since when, with **Disconnect**. While a computer is connected, this one does not go to sleep on
 its own.
 
+## Pair a phone
+
+You can also connect the [Maestrly mobile app](mobile.md) directly to your computer — no bot server required.
+
+1. On your computer, open **Settings → Computers** and choose **Pair a phone…** (if sharing is off, Maestrly turns it
+   on for you).
+2. In the mobile app, tap **Scan pairing code** and scan the QR code, or tap **Enter code manually** and enter one of
+   the shown addresses and the 8-character code. Codes work once and expire after 10 minutes.
+3. The phone connects directly to your computer over TLS using the certificate fingerprint pinned at pairing, trying
+   your computer's Tailscale and local network addresses automatically. Away from home, keep
+   [Tailscale](https://tailscale.com) active on both your computer and your phone.
+
+A paired phone sees your chats and workspaces on this computer (with full model, effort, Fast, skills, MCP, plan review
+and subscription usage support), receives push notifications through Expo's push service while Maestrly is running on
+this computer, and syncs attention state with the phone's notifications center. A phone token can only reach the
+versioned mobile API, push and attention routes — it cannot access the host's file transfer or remote editor routes or
+desktop IPC channels.
+
+Paired phones appear under **Settings → Computers** and in **In use by** while connected, where you can **Disconnect**
+or **Remove** them at any time.
+
 ## Disconnect and remove
 
 - **Disconnect**, in the **In use by** menu or in **Settings → Computers**, ends what the other computer has open on

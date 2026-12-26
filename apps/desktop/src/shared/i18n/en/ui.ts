@@ -1407,11 +1407,13 @@ export default {
         inUse: 'Another program uses port {{port}}. Nothing changed.',
         failed: 'This computer could not listen on port {{port}}. Nothing changed.',
       },
-      pairedTitle: 'Paired computers',
-      pairedDesc: 'One pairing works both ways: each computer uses the other while that one lets it.',
+      pairedTitle: 'Paired computers and phones',
+      pairedDesc:
+        'Paired computers work both ways while each lets the other connect. Paired phones can use your chats and workspaces here and get notifications.',
+      pairPhone: 'Pair a phone…',
       connect: 'Connect a computer…',
       empty:
-        'No paired computers. To use another computer from this one, turn on “Let my other computers use this computer” on it, then choose Connect a computer here.',
+        'No paired computers or phones. Turn on “Let my other computers use this computer” to pair another computer or scan a code from the Maestrly mobile app.',
       usingSince: 'Using this computer since {{time}}',
       lastSeen: 'Last seen {{date}}',
       pairedAt: 'Paired {{date}}',
@@ -1422,6 +1424,24 @@ export default {
       removeTitle: 'Remove {{name}}?',
       removeConfirm:
         '{{name}} stops using this computer at once, and this computer stops showing {{name}}. To use each other again, pair them again with a code.',
+      phoneDialog: {
+        title: 'Pair a phone with this computer',
+        description:
+          'Open Maestrly on your phone and scan this code. Your phone will see your workspaces and chats on this computer and receive notifications while it is running.',
+        qrLabel: 'QR code to pair a phone with this computer',
+        codeLabel: 'Pairing code',
+        expiresIn: 'Expires in {{time}}',
+        expired: 'This code expired. Ask for a new one.',
+        newCode: 'New code',
+        close: 'Done',
+        notHosting: 'Turn on sharing on this computer before pairing a phone.',
+        noAddress: 'No network address is available yet. Enter an HTTPS address below or check your connection.',
+        networkHint: 'Works on the same Wi-Fi network, and from anywhere when Tailscale is active on both devices.',
+        advancedToggle: 'Use a custom HTTPS address (Tailscale Serve / reverse proxy)',
+        originLabel: 'HTTPS address (optional)',
+        originHelp: 'Include this only if you expose this computer over a trusted https:// address.',
+        originInvalid: 'Enter a valid https:// address with no path or query.',
+      },
       connectDialog: {
         title: 'Connect a computer',
         description:

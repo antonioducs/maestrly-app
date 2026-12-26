@@ -104,4 +104,8 @@ export function registerPeerIpc(reg: IpcRegistrar): void {
     local(event)
     controller.dismissPrompt(text(pairingId))
   })
+  reg.mhandle('peer:create-phone-pairing', (event) => {
+    local(event)
+    return controller.createPhonePairing()
+  })
 }

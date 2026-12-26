@@ -6,6 +6,7 @@ import { useFleet } from '../../fleet/react'
 import type { FleetState } from '../../fleet/state'
 import { useI18n } from '../../i18n'
 import { shownError } from '../conversation/CueCard'
+import { isComputerServer } from '../../servers/registry'
 import { useServers } from '../../servers/ServersProvider'
 import { useTheme } from '../../theme/ThemeProvider'
 import { mix } from '../../theme/tokens'
@@ -71,7 +72,8 @@ export function ChatHostBanner({ quiet = false }: { quiet?: boolean }) {
     return () => clearInterval(timer)
   }, [bridge])
 
-  if (!fleetOpen || bridge === 'open' || bridge === 'closed' || bridge === 'unauthorized') return null
+  if (isComputerServer(active) || !fleetOpen || bridge === 'open' || bridge === 'closed' || bridge === 'unauthorized')
+    return null
   const seconds = Math.max(0, Math.ceil(((retryAt ?? now) - now) / 1000))
   let title: string
   let detail: string | null = null

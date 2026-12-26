@@ -7,6 +7,7 @@ import { holdAwake } from '../power-manager'
 import type { IpcHandlerTable } from '../remote-host/ipc-handler-table'
 import type { PeerPairingPromptView } from '../../shared/peer'
 import type { RemoteHostInfo, RemoteOs } from '../../shared/remote-bridge'
+import type { PeerAttentionSource } from './attention'
 import { PeerController } from './controller'
 import { PeerHosting } from './hosting'
 import { loadOrCreateIdentity, type PeerIdentity, renameIdentity, storedPeerName } from './identity'
@@ -88,25 +89,52 @@ export function onPeerPairingRequested(listener: (prompt: PeerPairingPromptView)
 export const localPeerOs = (): RemoteOs =>
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux'
 
-/** Where the owner's other computers may reach this one: its name, then the addresses of its network interfaces. */
+const VIRTUAL_INTERFACE = /^(?:docker|br-|veth|virbr|podman|cni|flannel|kube|lo)/i
+
+function isTailscaleIpv4(address: string): boolean {
+  const parts = address.split('.').map(Number)
+  return parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127
+}
+
+function isTailscaleIpv6(address: string): boolean {
+  return address.toLowerCase().startsWith('fd7a:115c:a1e0:')
+}
+
+/**
+ * Where the owner's other computers and phones may reach this one: Tailscale addresses first (reachable from anywhere),
+ * then private LAN IPv4 addresses, then this computer's host name, then remaining non-virtual addresses.
+ */
 export function localPeerAddresses(): string[] {
-  const addresses = [os.hostname()]
-  for (const list of Object.values(os.networkInterfaces())) {
+  const tailscale: string[] = []
+  const lanIpv4: string[] = []
+  const other: string[] = []
+  const virtual: string[] = []
+  for (const [iface, list] of Object.entries(os.networkInterfaces())) {
+    const isVirtual = VIRTUAL_INTERFACE.test(iface)
     for (const item of list ?? []) {
       if (item.internal) continue
       if (item.family === 'IPv6' && item.address.toLowerCase().startsWith('fe80')) continue
-      addresses.push(item.address)
+      if (item.family === 'IPv4' && isTailscaleIpv4(item.address)) tailscale.push(item.address)
+      else if (item.family === 'IPv6' && isTailscaleIpv6(item.address)) tailscale.push(item.address)
+      else if (isVirtual) virtual.push(item.address)
+      else if (item.family === 'IPv4') lanIpv4.push(item.address)
+      else other.push(item.address)
     }
   }
-  return [...new Set(addresses.filter(Boolean))].slice(0, MAX_ADDRESSES)
+  const hostname = os.hostname()
+  return [...new Set([...tailscale, ...lanIpv4, hostname, ...other, ...virtual].filter(Boolean))].slice(
+    0,
+    MAX_ADDRESSES
+  )
 }
 
-/** Shares this desktop with the owner's other computers while the owner keeps hosting on. */
+/** Shares this desktop with the owner's other computers and phones while the owner keeps hosting on. */
 export function startPeerHosting(deps: {
   table: IpcHandlerTable
   hostFiles: HostFilesRoutes & { sweep(): Promise<unknown> }
   editor: EditorRoutes & { closeAll(): void }
   hostInfo(): RemoteHostInfo
+  attention?: PeerAttentionSource | null
 }): PeerHosting {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     console.error(JSON.stringify({ component: 'peer-host', level, message }))
@@ -119,6 +147,7 @@ export function startPeerHosting(deps: {
     hub: { table: deps.table, appVersion: app.getVersion(), hostInfo: deps.hostInfo, log },
     hostFiles: deps.hostFiles,
     editor: deps.editor,
+    attention: deps.attention,
     holdAwake,
     localAddresses: localPeerAddresses,
     // The code shows in this computer's window only: it is never logged.
@@ -127,7 +156,7 @@ export function startPeerHosting(deps: {
       peerController().receivePrompt(prompt)
     },
     onChange: () => {
-      log('info', `Hosting ${started.enabled() ? 'on' : 'off'}, ${started.connected().length} computer(s) connected`)
+      log('info', `Hosting ${started.enabled() ? 'on' : 'off'}, ${started.connected().length} device(s) connected`)
       overviewChanged()
     },
     // An end-to-end test's instances reach each other on loopback only, never on the machine's network.

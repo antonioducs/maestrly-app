@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronsUpDown, Settings, Unplug } from 'lucide-react'
+import { ChevronsUpDown, Settings, Smartphone, Unplug } from 'lucide-react'
 import { peerHostId } from '../../../shared/peer'
 import { HostTile } from '@/components/sidebar/HostSection'
 import {
@@ -48,17 +48,23 @@ export function PeerInUseChip({ onOpenSettings }: { onOpenSettings: () => void }
           {using.map((computer) => (
             <div key={computer.deviceId} data-peer-using={computer.deviceId}>
               <div className="flex items-center gap-2.5 px-2 py-1.5">
-                <HostTile
-                  host={{
-                    id: peerHostId(computer.deviceId),
-                    remote: true,
-                    tint: null,
-                    state: 'online',
-                    environment: null,
-                    peer: { deviceId: computer.deviceId, problem: null },
-                  }}
-                  status="online"
-                />
+                {computer.kind === 'phone' ? (
+                  <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-white/[0.04] text-muted-foreground">
+                    <Smartphone className="size-3.5" />
+                  </span>
+                ) : (
+                  <HostTile
+                    host={{
+                      id: peerHostId(computer.deviceId),
+                      remote: true,
+                      tint: null,
+                      state: 'online',
+                      environment: null,
+                      peer: { deviceId: computer.deviceId, problem: null },
+                    }}
+                    status="online"
+                  />
+                )}
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-[13px]">{computer.name}</span>
                   <span className="truncate text-[11px] text-muted-foreground">

@@ -307,6 +307,8 @@ export class MobileBridgeClient {
     // A host from before phones rejects the phone's hello as a bad frame.
     if (!welcomed && code === MOBILE_BRIDGE_CLOSE.badFrame) return this.finish('unsupported')
     if (code === MOBILE_BRIDGE_CLOSE.refused) return this.finish('refused')
+    if (code === MOBILE_BRIDGE_CLOSE.removed || code === MOBILE_BRIDGE_CLOSE.unauthorized)
+      return this.finish('unauthorized')
     this.scheduleRetry('retrying')
   }
 

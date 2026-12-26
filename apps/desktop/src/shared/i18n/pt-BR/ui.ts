@@ -1411,11 +1411,13 @@ export default {
         inUse: 'Outro programa usa a porta {{port}}. Nada mudou.',
         failed: 'Este computador não conseguiu escutar na porta {{port}}. Nada mudou.',
       },
-      pairedTitle: 'Computadores pareados',
-      pairedDesc: 'Um pareamento vale para os dois sentidos: cada computador usa o outro enquanto esse outro deixa.',
+      pairedTitle: 'Computadores e celulares pareados',
+      pairedDesc:
+        'Computadores pareados funcionam nos dois sentidos enquanto cada um permitir. Celulares pareados acessam seus chats e workspaces aqui e recebem notificações.',
+      pairPhone: 'Parear celular…',
       connect: 'Conectar a um computador…',
       empty:
-        'Nenhum computador pareado. Para usar outro computador a partir deste, ligue nele “Deixar meus outros computadores usarem este” e escolha aqui Conectar a um computador.',
+        'Nenhum computador ou celular pareado. Ligue “Deixar meus outros computadores usarem este” para parear outro computador ou escanear o código pelo app Maestrly no celular.',
       usingSince: 'Usando este computador desde {{time}}',
       lastSeen: 'Visto pela última vez em {{date}}',
       pairedAt: 'Pareado em {{date}}',
@@ -1426,6 +1428,24 @@ export default {
       removeTitle: 'Remover {{name}}?',
       removeConfirm:
         '{{name}} deixa de usar este computador na hora, e este deixa de mostrar {{name}}. Para voltarem a se usar, os dois precisam parear de novo com um código.',
+      phoneDialog: {
+        title: 'Parear um celular com este computador',
+        description:
+          'Abra o Maestrly no celular e escaneie este código. Seu celular vai acessar os workspaces e chats deste computador e receber notificações enquanto ele estiver ligado.',
+        qrLabel: 'QR code para parear um celular com este computador',
+        codeLabel: 'Código de pareamento',
+        expiresIn: 'Expira em {{time}}',
+        expired: 'Este código expirou. Peça um novo.',
+        newCode: 'Novo código',
+        close: 'Concluir',
+        notHosting: 'Ative o compartilhamento neste computador antes de parear um celular.',
+        noAddress: 'Nenhum endereço de rede disponível ainda. Informe um endereço HTTPS abaixo ou verifique a conexão.',
+        networkHint: 'Funciona no mesmo Wi-Fi e de qualquer lugar quando o Tailscale estiver ativo nos dois aparelhos.',
+        advancedToggle: 'Usar endereço HTTPS personalizado (Tailscale Serve / proxy reverso)',
+        originLabel: 'Endereço HTTPS (opcional)',
+        originHelp: 'Preencha apenas se este computador estiver exposto em um endereço https:// confiável.',
+        originInvalid: 'Digite um endereço https:// válido, sem caminho ou query.',
+      },
       connectDialog: {
         title: 'Conectar a um computador',
         description:

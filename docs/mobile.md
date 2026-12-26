@@ -1,7 +1,8 @@
 # Mobile app
 
-Maestrly for iOS and Android (`apps/mobile`) follows and directs the bots, chats
-and workspaces on your [bot server](bot-fleet.md) from your phone.
+Maestrly for iOS and Android (`apps/mobile`) follows and directs the chats and
+workspaces on your [paired computers](connect-computers.md#pair-a-phone) and the
+bots, chats and workspaces on your [bot server](bot-fleet.md) from your phone.
 
 ## What it does
 
@@ -165,6 +166,20 @@ workspaces, chats and messages waiting to be sent.
 
 ## Pair
 
+### Pair with your computer (no bot server required)
+
+1. On your computer, open Maestrly, go to **Settings → Computers**, and choose
+   **Pair a phone…**.
+2. In the mobile app, choose **Scan pairing code** and scan the QR code. The app
+   shows your computer's name and asks you to confirm before pairing.
+3. The phone stores your computer's Tailscale and LAN addresses together with
+   its pinned certificate fingerprint, so it connects directly on your local
+   Wi-Fi and from anywhere when [Tailscale](https://tailscale.com) is active on
+   both devices. You can also supply a trusted `https://` address (such as
+   Tailscale Serve) under the advanced option in the pairing dialog.
+
+### Pair with a bot server
+
 1. On a computer already paired with the server, open **Settings → Bot servers**
    and choose **Pair a phone**.
 2. Check the **Address your phone uses** field: it must be the server's
@@ -184,28 +199,30 @@ from **Settings** like any server.
 ## Notifications
 
 After pairing, the app offers to turn notifications on. **Settings →
-Notifications** chooses what you hear about, for every paired server:
+Notifications** chooses what you hear about, for every paired computer and
+server:
 
 | Category | When |
 | --- | --- |
 | **Waiting on you** | A bot or chat asks for approval, asks a question, has a plan for you, or needs help. |
 | **Replies** | A bot or chat finishes a turn you started. |
-| **Routine reports** | A bot's routine finishes. With [routine runs in conversations of their own](bot-fleet.md#routine-runs), the bot's **Tell me about finished runs** setting chooses which runs notify. |
+| **Routine reports** | A bot's or computer's routine finishes. With [routine runs in conversations of their own](bot-fleet.md#routine-runs), the bot's **Tell me about finished runs** setting chooses which runs notify. |
 | **Problems** | A turn fails, or a bot stops unexpectedly. |
 
-**Send a test notification** asks the server for one. A notification for the
-conversation already on screen does not show a banner. Tapping a notification
-opens its bot or chat, on the server that sent it and, for a chat, on its
-workspaces environment.
+**Send a test notification** asks the active computer or server for one. A
+notification for the conversation already on screen does not show a banner.
+Tapping a notification opens its bot or chat, on the computer or server that
+sent it and, for a server chat, on its workspaces environment.
 
-The server sends notifications through
+Paired computers and bot servers send notifications through
 [Expo's push service](https://docs.expo.dev/push-notifications/overview/), which
 hands them to Apple or Google. A notification carries the bot's name or the
 chat's title, a fixed phrase such as "Needs your approval" in the phone's
 language, and the ids the app needs to open it. It never carries what a bot,
-chat or person wrote. Each server keeps the phone's push token and preferences
-until the phone unpairs or is revoked; a token Expo reports as no longer
-registered is removed.
+chat or person wrote. Each computer (in its OS keyring) or server keeps the
+phone's push token and preferences until the phone unpairs or is revoked; a
+token Expo reports as no longer registered is removed. A paired computer sends
+notifications while it is awake with Maestrly running and sharing enabled.
 
 On a server you manage, set in its `.env`:
 

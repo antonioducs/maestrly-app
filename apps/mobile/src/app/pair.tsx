@@ -1,4 +1,9 @@
-import { isAllowedFleetUrl, normalizePairingCode } from '@maestrly/bot-fleet-protocol'
+import {
+  isAllowedFleetUrl,
+  normalizePairingCode,
+  parseComputerPairingLink,
+  type ComputerPairingLink,
+} from '@maestrly/bot-fleet-protocol'
 import { router, useLocalSearchParams } from 'expo-router'
 import { useState } from 'react'
 import { TextInput, View } from 'react-native'
@@ -11,7 +16,10 @@ import { Icon } from '../ui/icons'
 import { OnboardingScreen } from '../ui/Onboarding'
 import { PairingMark } from '../ui/PairingMark'
 import { Button } from '../ui/primitives/Button'
+import { Segmented } from '../ui/primitives/Segmented'
 import { AppText } from '../ui/primitives/Text'
+
+type PairTarget = 'computer' | 'server'
 
 const rawCode = (value: string) =>
   value
@@ -27,38 +35,72 @@ const hostOf = (address: string) => {
   }
 }
 
-/** A link from a QR code or a `maestrly://pair` link: shown for confirmation, never paired without a tap. */
-function linkFromParams(params: { server?: string; code?: string }) {
+/** A bot-server link from a QR code or `maestrly://pair`: shown for confirmation, never paired without a tap. */
+function serverLinkFromParams(params: { server?: string; code?: string }) {
   if (!params.server || !params.code) return null
   const allowed = isAllowedFleetUrl(params.server)
   const code = normalizePairingCode(params.code)
   return allowed.ok && code ? { origin: allowed.origin, code } : null
 }
 
+function computerLinkFromParams(params: { computerLink?: string }): ComputerPairingLink | null {
+  if (typeof params.computerLink !== 'string') return null
+  return parseComputerPairingLink(params.computerLink)
+}
+
+function computerDisplayTarget(link: ComputerPairingLink): string {
+  if (link.name) return link.name
+  if (link.origin) return hostOf(link.origin)
+  return link.addresses[0] ?? ''
+}
+
 export default function Pair() {
   const { palette } = useTheme()
   const { t } = useI18n()
-  const { pair } = useServers()
-  const params = useLocalSearchParams<{ server?: string; code?: string }>()
-  const [link] = useState(() => linkFromParams(params))
-  const [address, setAddress] = useState(link?.origin ?? params.server ?? '')
-  const [code, setCode] = useState(formatCode(rawCode(link?.code ?? params.code ?? '')))
-  const [phase, setPhase] = useState<'form' | 'confirm' | 'pairing'>(link ? 'confirm' : 'form')
+  const { pair, pairComputer } = useServers()
+  const params = useLocalSearchParams<{ server?: string; code?: string; computerLink?: string; mode?: string }>()
+  const [computerLink] = useState(() => computerLinkFromParams(params))
+  const [serverLink] = useState(() => (computerLink ? null : serverLinkFromParams(params)))
+  const [target, setTarget] = useState<PairTarget>(() =>
+    computerLink ? 'computer' : serverLink || params.mode === 'server' ? 'server' : 'computer'
+  )
+  const [address, setAddress] = useState(
+    computerLink
+      ? (computerLink.origin ?? computerLink.addresses[0] ?? '')
+      : (serverLink?.origin ?? params.server ?? '')
+  )
+  const [code, setCode] = useState(
+    formatCode(rawCode(computerLink?.code ?? serverLink?.code ?? params.code ?? ''))
+  )
+  const [phase, setPhase] = useState<'form' | 'confirm' | 'pairing'>(computerLink || serverLink ? 'confirm' : 'form')
   const [error, setError] = useState<{ text: string; field: 'address' | 'code' | null } | null>(null)
   const [focused, setFocused] = useState<'address' | 'code' | null>(null)
-  const host = hostOf(address)
+
+  const host = computerLink ? computerDisplayTarget(computerLink) : hostOf(address)
 
   async function submit() {
     const back = phase
     setPhase('pairing')
     setError(null)
     try {
-      await pair({ address: address.trim(), code })
+      if (target === 'computer') {
+        await pairComputer({
+          link: back === 'confirm' ? computerLink : null,
+          address: address.trim(),
+          code,
+        })
+      } else {
+        await pair({ address: address.trim(), code })
+      }
       router.replace('/paired')
     } catch (cause) {
       const reason = cause instanceof PairingError ? cause.reason : 'failed'
+      const errorKey =
+        target === 'computer' && (reason === 'address' || reason === 'unreachable' || reason === 'incompatible')
+          ? `pair.computerError.${reason}`
+          : `pair.error.${reason}`
       setError({
-        text: t(`pair.error.${reason}`, { host }),
+        text: t(errorKey as Parameters<typeof t>[0], { host }),
         field:
           reason === 'address' || reason === 'unreachable'
             ? 'address'
@@ -131,7 +173,7 @@ export default function Pair() {
           {t('pair.confirmTitle', { host })}
         </AppText>
         <AppText tone="muted" style={{ textAlign: 'center', marginTop: 12, maxWidth: 320 }}>
-          {t('pair.confirmBody')}
+          {t(target === 'computer' ? 'pair.confirmComputerBody' : 'pair.confirmBody')}
         </AppText>
       </OnboardingScreen>
     )
@@ -166,15 +208,29 @@ export default function Pair() {
     >
       <View style={{ paddingTop: 8 }}>
         {errorBox}
+        <View style={{ marginBottom: 18 }}>
+          <Segmented<PairTarget>
+            label={t('pair.target')}
+            value={target}
+            onChange={(next) => {
+              setTarget(next)
+              setError(null)
+            }}
+            options={[
+              { value: 'computer', label: t('pair.targetComputer') },
+              { value: 'server', label: t('pair.targetServer') },
+            ]}
+          />
+        </View>
         <AppText variant="label" style={{ fontSize: 14, marginBottom: 6 }} nativeID="pair-address-label">
-          {t('pair.address')}
+          {t(target === 'computer' ? 'pair.computerAddress' : 'pair.address')}
         </AppText>
         <TextInput
           {...input('address')}
           value={address}
           onChangeText={setAddress}
-          placeholder={t('pair.addressPlaceholder')}
-          accessibilityLabel={t('pair.address')}
+          placeholder={t(target === 'computer' ? 'pair.computerAddressPlaceholder' : 'pair.addressPlaceholder')}
+          accessibilityLabel={t(target === 'computer' ? 'pair.computerAddress' : 'pair.address')}
           inputMode="url"
           keyboardType="url"
           autoCapitalize="none"
@@ -191,7 +247,7 @@ export default function Pair() {
           onChangeText={(value) => setCode(formatCode(rawCode(value)))}
           placeholder="7KQ2-M9XD"
           accessibilityLabel={t('pair.code')}
-          accessibilityHint={t('pair.codeHelp')}
+          accessibilityHint={t(target === 'computer' ? 'pair.computerCodeHelp' : 'pair.codeHelp')}
           autoCapitalize="characters"
           autoComplete="one-time-code"
           textContentType="oneTimeCode"
@@ -200,7 +256,7 @@ export default function Pair() {
           onSubmitEditing={() => ready && void submit()}
         />
         <AppText variant="sub" tone="muted" style={{ marginTop: 8, fontSize: 13.5, lineHeight: 20 }}>
-          {t('pair.codeHelp')}
+          {t(target === 'computer' ? 'pair.computerCodeHelp' : 'pair.codeHelp')}
         </AppText>
       </View>
     </OnboardingScreen>

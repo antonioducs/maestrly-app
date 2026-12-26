@@ -66,7 +66,7 @@ test('connect computers: pair by code, see who uses this computer, disconnect an
 
     // B asks A to pair at its address; A shows a code, which the owner types on B.
     await computers(onB.page, 'Laptop')
-    await expect(onB.page.getByText('No paired computers.')).toBeVisible()
+    await expect(onB.page.getByText('No paired computers or phones.')).toBeVisible()
     await onB.page.locator('[data-peer-connect]').click()
     const connect = onB.page.locator('[data-peer-connect-dialog]')
     await connect.getByLabel('Address of the other computer').fill('127.0.0.1:1')
@@ -147,7 +147,7 @@ test('connect computers: pair by code, see who uses this computer, disconnect an
     await expect(onA.page.getByRole('dialog')).toContainText('Laptop stops using this computer at once')
     await onA.page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click()
     await expect(onA.page.locator('[data-peer-computer]')).toHaveCount(0)
-    await expect(onA.page.getByText('No paired computers.')).toBeVisible()
+    await expect(onA.page.getByText('No paired computers or phones.')).toBeVisible()
     await expect(notice).toHaveAttribute('data-host-notice', 'removed')
     await expect(notice).toContainText('Studio removed this computer.')
     await expect(notice.getByRole('button', { name: 'Pair again', exact: true })).toBeVisible()
