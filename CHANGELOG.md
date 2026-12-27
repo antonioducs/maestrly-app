@@ -5,6 +5,20 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.53.1] - 2026-12-27
+
+### Fixed
+
+- **Tool image disk caching (24h) and Codex tool-ownership flush**: caches tool
+  output images (browser/desktop screenshots, `read_media`, and MCP tool images)
+  on disk under `chat-tool-images` instead of holding bytes in RAM, with
+  atomic symlink-safe storage (`0o700`/`0o600`), 24-hour TTL without access, a
+  256 MiB / 512-file cap, persistence across app restarts, and cleanup on
+  startup, hourly, on owning message/conversation deletion, and on local data
+  reset. In the Codex subscription runner, flushes terminal `tool-state` updates
+  before emitting so fast tool calls persist their SQLite ownership row before
+  the preview requests the image. See [Local data](docs/local-data.md).
+
 ## [0.53.0] - 2026-12-26
 
 ### Added
