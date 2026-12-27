@@ -1117,7 +1117,7 @@ export default {
     result: 'Result',
     imageOutput: 'Image output',
     imageLoading: 'Loading image…',
-    imageUnavailable: 'This image is no longer available in memory.',
+    imageUnavailable: 'This image is no longer available.',
   },
   activity: {
     show: 'Show what the agent did',

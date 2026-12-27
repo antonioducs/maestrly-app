@@ -1,11 +1,12 @@
-import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { jsonSchema } from 'ai'
 import { toolOutputImages, toolOutputText, type ToolOutput } from '../../src/shared/chat'
-import { TOOL_IMAGE_CACHE_HARD_TRIM_BYTES, TOOL_IMAGE_CACHE_TTL_MS } from '../../src/shared/memory-policy'
+import { TOOL_IMAGE_CACHE_BUDGET_BYTES, TOOL_IMAGE_CACHE_TTL_MS } from '../../src/shared/memory-policy'
 
+const testPaths = vi.hoisted(() => ({ userData: '' }))
 const reclaimH = vi.hoisted(() => {
   const registered: Array<Record<string, unknown>> = []
   return {
@@ -17,15 +18,21 @@ const reclaimH = vi.hoisted(() => {
   }
 })
 
+vi.mock('electron', () => ({
+  app: { getPath: () => testPaths.userData },
+}))
+
 vi.mock('../../src/main/performance/memory-reclaimer', () => ({
   registerReclaimable: reclaimH.registerReclaimable,
   unregisterReclaimable: reclaimH.unregisterReclaimable,
 }))
 import {
   chatToolOutputToAiSdkOutput,
+  cleanupToolImages,
   clearEphemeralToolImages,
   codexContentItemsToChatToolOutput,
   copilotResultToChatToolOutput,
+  disposeEphemeralToolImages,
   getEphemeralToolImage,
   getEphemeralToolImageCacheSnapshot,
   hasEphemeralToolImage,
@@ -34,6 +41,7 @@ import {
   mcpResultToChatToolOutput,
   mergeToolOutputImageDescriptions,
   modelOutputToChatToolOutput,
+  releaseUnreferencedEphemeralToolImages,
   resolveEphemeralToolImage,
   sanitizeToolOutputForPersistence,
   stripToolOutputMetadata,
@@ -44,13 +52,21 @@ import {
   toolOutputToMcpCallResult,
   viewedImageToolOutput,
 } from '../../src/main/chat/tool-output'
+import { toolImageFilePath, toolImageStoreDir } from '../../src/main/chat/tool-image-store'
 import { adaptToolSetForModel, supportsChatToolImages } from '../../src/main/chat/tool-capabilities'
 
 const IMAGE_DATA = 'aGVsbG8='
 const IMAGE_URL = `data:image/png;base64,${IMAGE_DATA}`
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82])
 
-afterEach(() => clearEphemeralToolImages())
+beforeEach(() => {
+  testPaths.userData = mkdtempSync(path.join(os.tmpdir(), 'tool-image-cache-'))
+})
+afterEach(() => {
+  clearEphemeralToolImages()
+  if (testPaths.userData) rmSync(testPaths.userData, { recursive: true, force: true })
+  testPaths.userData = ''
+})
 
 describe('image files a runtime showed its model (Codex view_image)', () => {
   let dir = ''
@@ -553,9 +569,10 @@ describe('raw tool-image cache reads and reclamation', () => {
     expect(projected?.data).toBe(IMAGE_DATA)
   })
 
-  it('registers reclaimable cache resources only while entries exist', () => {
+  it('registers reclaimable cache resources only while entries exist and reports zero RAM bytes', () => {
     expect(reclaimH.registered).toHaveLength(0)
-    mcpResultToChatToolOutput({ content: [{ type: 'image', data: IMAGE_DATA, mimeType: 'image/png' }] })
+    const output = mcpResultToChatToolOutput({ content: [{ type: 'image', data: IMAGE_DATA, mimeType: 'image/png' }] })
+    const image = toolOutputImages(output)[0]!
     expect(reclaimH.registered).toHaveLength(1)
     const resource = reclaimH.registered[0]!
     expect(resource).toMatchObject({
@@ -564,27 +581,41 @@ describe('raw tool-image cache reads and reclamation', () => {
       coldTtlMs: TOOL_IMAGE_CACHE_TTL_MS,
       priority: 10,
     })
-    expect((resource.estimatedBytes as () => number)()).toBe(5)
+    expect((resource.estimatedBytes as () => number)()).toBe(0)
     expect((resource.protection as () => { protected: boolean; reasons: string[] })()).toEqual({
       protected: false,
       reasons: [],
     })
+    const filePath = toolImageFilePath(image.id)!
+    expect(existsSync(filePath)).toBe(true)
 
     clearEphemeralToolImages()
+    expect(existsSync(filePath)).toBe(false)
     expect(reclaimH.unregisterReclaimable).toHaveBeenCalledWith('tool-image-cache')
   })
 
-  it('evicts expired cache entries without reads', () => {
-    mcpResultToChatToolOutput({ content: [{ type: 'image', data: IMAGE_DATA, mimeType: 'image/png' }] })
+  it('retains cached images on disk for 24 hours and evicts expired entries without reads', () => {
+    expect(TOOL_IMAGE_CACHE_TTL_MS).toBe(24 * 60 * 60_000)
+    expect(TOOL_IMAGE_CACHE_BUDGET_BYTES).toBe(256 * 1024 * 1024)
+    const output = mcpResultToChatToolOutput({ content: [{ type: 'image', data: IMAGE_DATA, mimeType: 'image/png' }] })
+    const image = toolOutputImages(output)[0]!
+    const filePath = toolImageFilePath(image.id)!
     const resource = reclaimH.registered[0]!
     expect(getEphemeralToolImageCacheSnapshot()).toEqual({ entries: 1, bytes: 5 })
+    expect(existsSync(filePath)).toBe(true)
 
-    vi.advanceTimersByTime(TOOL_IMAGE_CACHE_TTL_MS + 1)
+    vi.advanceTimersByTime(TOOL_IMAGE_CACHE_TTL_MS - 1_000)
+    ;(resource.evict as (mode?: string) => void)()
+    expect(getEphemeralToolImageCacheSnapshot()).toEqual({ entries: 1, bytes: 5 })
+    expect(existsSync(filePath)).toBe(true)
+
+    vi.advanceTimersByTime(1_001)
     ;(resource.evict as (mode?: string) => void)()
     expect(getEphemeralToolImageCacheSnapshot()).toEqual({ entries: 0, bytes: 0 })
+    expect(existsSync(filePath)).toBe(false)
   })
 
-  it('hard eviction respects the hard trim byte budget', () => {
+  it('keeps unexpired disk-backed images across hard RAM pressure', () => {
     const chunk = Buffer.alloc(512 * 1024)
     for (let i = 0; i < 40; i++) {
       chunk.fill(i & 0xff)
@@ -593,11 +624,81 @@ describe('raw tool-image cache reads and reclamation', () => {
       })
     }
     const before = getEphemeralToolImageCacheSnapshot()
-    expect(before.bytes).toBeGreaterThan(TOOL_IMAGE_CACHE_HARD_TRIM_BYTES)
+    expect(before.entries).toBe(40)
 
     ;(reclaimH.registered[0]!.evict as (mode?: string) => void)('hard')
-    const after = getEphemeralToolImageCacheSnapshot()
-    expect(after.bytes).toBeLessThanOrEqual(TOOL_IMAGE_CACHE_HARD_TRIM_BYTES)
-    expect(after.entries).toBeLessThan(before.entries)
+    expect(getEphemeralToolImageCacheSnapshot()).toEqual(before)
+  })
+
+  it('survives app restart within 24 hours and expires on cold lookup after 24 hours', () => {
+    const output = mcpResultToChatToolOutput({ content: [{ type: 'image', data: IMAGE_DATA, mimeType: 'image/png' }] })
+    const image = toolOutputImages(output)[0]!
+    const filePath = toolImageFilePath(image.id)!
+    expect(existsSync(filePath)).toBe(true)
+
+    // Simulate process restart: drop in-memory index while preserving disk files.
+    disposeEphemeralToolImages()
+    expect(getEphemeralToolImageCacheSnapshot()).toEqual({ entries: 0, bytes: 0 })
+
+    expect(hasEphemeralToolImage(image)).toBe(true)
+    const recovered = getEphemeralToolImage(image)
+    expect(recovered).not.toBeNull()
+    expect(recovered!.bytes).toEqual(new Uint8Array(Buffer.from(IMAGE_DATA, 'base64')))
+    expect(recovered!.mediaType).toBe('image/png')
+
+    // After 24h without access, a cold lookup after restart expires and deletes the disk file.
+    disposeEphemeralToolImages()
+    vi.advanceTimersByTime(TOOL_IMAGE_CACHE_TTL_MS + 5_000)
+    expect(hasEphemeralToolImage(image)).toBe(false)
+    expect(getEphemeralToolImage(image)).toBeNull()
+    expect(existsSync(filePath)).toBe(false)
+  })
+
+  it('deletes unreferenced disk files even after restart and refuses symlinks', () => {
+    const output = mcpResultToChatToolOutput({ content: [{ type: 'image', data: IMAGE_DATA, mimeType: 'image/png' }] })
+    const image = toolOutputImages(output)[0]!
+    const filePath = toolImageFilePath(image.id)!
+    disposeEphemeralToolImages()
+
+    releaseUnreferencedEphemeralToolImages([image.id], new Set())
+    expect(existsSync(filePath)).toBe(false)
+    expect(getEphemeralToolImage(image)).toBeNull()
+
+    const outside = path.join(testPaths.userData, 'secret.txt')
+    writeFileSync(outside, 'secret')
+    symlinkSync(outside, filePath)
+    expect(hasEphemeralToolImage(image)).toBe(false)
+    expect(getEphemeralToolImage(image)).toBeNull()
+    expect(existsSync(outside)).toBe(true)
+  })
+
+  it('cleanupToolImages prunes expired files and stale temps while leaving recent and foreign files untouched', async () => {
+    vi.useRealTimers()
+    const freshOut = mcpResultToChatToolOutput({ content: [{ type: 'image', data: 'ZnJlc2g=', mimeType: 'image/png' }] })
+    const staleOut = mcpResultToChatToolOutput({ content: [{ type: 'image', data: 'c3RhbGU=', mimeType: 'image/png' }] })
+    const freshImage = toolOutputImages(freshOut)[0]!
+    const staleImage = toolOutputImages(staleOut)[0]!
+    const freshPath = toolImageFilePath(freshImage.id)!
+    const stalePath = toolImageFilePath(staleImage.id)!
+    const dir = toolImageStoreDir()
+
+    const now = Date.now()
+    const expiredSec = (now - TOOL_IMAGE_CACHE_TTL_MS - 10_000) / 1000
+    const staleTemp = path.join(dir, '.img_orphan.0123456789abcdef.tmp')
+    const foreignFile = path.join(dir, 'keep.txt')
+    writeFileSync(staleTemp, 'partial')
+    writeFileSync(foreignFile, 'foreign')
+    utimesSync(stalePath, expiredSec, expiredSec)
+    utimesSync(staleTemp, (now - 2 * 60 * 60 * 1000) / 1000, (now - 2 * 60 * 60 * 1000) / 1000)
+
+    // Simulate restart before startup cleanup runs.
+    disposeEphemeralToolImages()
+    await cleanupToolImages(now)
+
+    expect(existsSync(freshPath)).toBe(true)
+    expect(existsSync(stalePath)).toBe(false)
+    expect(existsSync(staleTemp)).toBe(false)
+    expect(existsSync(foreignFile)).toBe(true)
+    expect(readdirSync(dir).sort()).toEqual([path.basename(freshPath), 'keep.txt'].sort())
   })
 })

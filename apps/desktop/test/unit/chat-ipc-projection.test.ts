@@ -66,7 +66,7 @@ import {
   upsertChatMessage,
   type StoredChatMessage,
 } from '../../src/main/chat/chat-store'
-import { mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
+import { clearEphemeralToolImages, mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
 import { putToolExecution } from '../../src/main/chat/openai/inference-store'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
@@ -101,6 +101,7 @@ beforeEach(() => {
   freshDb()
 })
 afterEach(async () => {
+  clearEphemeralToolImages()
   await disposeChat()
   closeDb()
 })

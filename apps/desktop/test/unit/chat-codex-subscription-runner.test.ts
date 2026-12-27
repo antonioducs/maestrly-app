@@ -14,7 +14,7 @@ import {
   type ChatMessage,
   type ChatStreamEvent,
 } from '../../src/shared/chat'
-import { listChatMessages, upsertChatMessage } from '../../src/main/chat/chat-store'
+import { hasChatToolImageOwner, listChatMessages, upsertChatMessage } from '../../src/main/chat/chat-store'
 import type { CodexAppServerClient } from '../../src/main/chat/codex-subscription/client'
 import { CodexAppServerRpcError } from '../../src/main/chat/codex-subscription/client'
 import {
@@ -64,7 +64,12 @@ import {
 import { chatDiag } from '../../src/main/chat/diag-log'
 import { BYOK_DEFAULT_RULESET, PermissionBroker } from '../../src/main/chat/permission'
 import { QuestionBroker } from '../../src/main/chat/question-broker'
-import { chatToolOutputToAiSdkOutput, mcpResultToChatToolOutput } from '../../src/main/chat/tool-output'
+import {
+  chatToolOutputToAiSdkOutput,
+  clearEphemeralToolImages,
+  getEphemeralToolImage,
+  mcpResultToChatToolOutput,
+} from '../../src/main/chat/tool-output'
 import { activeAccountProviderId, toolOutputImages, toolOutputText } from '../../src/shared/chat'
 import { resolveSubagentExecutionProfile } from '../../src/main/chat/subagent-execution-profile'
 import { setSubagentRouter } from '../../src/main/chat/subagent-route'
@@ -914,6 +919,69 @@ describe('Codex subscription runner', () => {
     expect(toolOutputImages(part.state.output)).toHaveLength(1)
     expect(JSON.stringify(part)).not.toContain(imageData)
   })
+
+  it('persists routed tool image ownership before emitting completed tool-state', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'maestrly-codex-tool-image-'))
+    onTestFinished(() => {
+      clearEphemeralToolImages()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    )
+    writeFileSync(path.join(dir, 'sample.png'), pngBytes)
+    const workspace = makeWorkspace({ path: dir })
+    const conversation = makeConversation(workspace.id, { cwd: dir })
+    persistUser(conversation.id, 'user_routed_tool_image', 'Inspect sample.png', 1)
+    const client = new FakeCodexClient()
+    client.queueTurn({ turnId: 'turn_routed_tool_image', notifications: [] })
+    const observed: Array<{ imageId: string; ownerPersistedOnEmit: boolean; bytesInMemory: boolean }> = []
+    const args = runArgs(conversation.id, workspace.id, dir, client, (event) => {
+      if (event.kind !== 'tool-state' || event.toolCallId !== 'read_media_call' || event.state.status !== 'completed') {
+        return
+      }
+      for (const image of toolOutputImages(event.state.output)) {
+        observed.push({
+          imageId: image.id,
+          ownerPersistedOnEmit: hasChatToolImageOwner(conversation.id, event.messageId, event.toolCallId, image.id),
+          bytesInMemory: getEphemeralToolImage(image) !== null,
+        })
+      }
+    })
+    const running = runCodexSubscriptionChat(args)
+    try {
+      await vi.waitFor(() => expect(client.startTurnCalls).toHaveLength(1), { timeout: 20_000 })
+      const started = client.startThreadCalls[0] as { config: Record<string, unknown> }
+      const server = started.config['mcp_servers.maestrly'] as { url: string }
+      const token = codexHostMcpProcessEnv()[CODEX_HOST_MCP_TOKEN_ENV]
+      const response = await fetch(server.url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'read_media',
+            arguments: { path: 'sample.png' },
+            _meta: { threadId: 'thread_1', callId: 'read_media_call' },
+          },
+        }),
+      })
+      const payload = (await response.json()) as { result: { isError?: boolean } }
+      expect(payload.result.isError).not.toBe(true)
+      expect(observed).toHaveLength(1)
+      expect(observed[0]).toMatchObject({
+        ownerPersistedOnEmit: true,
+        bytesInMemory: true,
+      })
+    } finally {
+      client.emit(completedNotification('thread_1', 'turn_routed_tool_image'))
+      await running
+      await closeCodexHostMcpServer()
+    }
+  }, 30_000)
 
   it('closes a command left running in the background when the turn ends, keeping finished ones as they are', async () => {
     const workspace = makeWorkspace()

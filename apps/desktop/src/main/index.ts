@@ -292,6 +292,7 @@ import {
   startRuntimeAssetUpdates,
 } from './runtime-assets/app-service'
 import { cleanupToolOutputs } from './chat/tool-output-store'
+import { cleanupToolImages } from './chat/tool-output'
 import { attachmentPreviewRoot, clearAttachmentPreviews } from './chat/attachment-artifacts'
 import { registerRuntimeAssetIpc } from './runtime-assets/ipc'
 import { releaseAntigravityRuntimes } from './chat/antigravity-subscription/manager'
@@ -1428,9 +1429,11 @@ app.whenReady().then(async () => {
   // PDF copies opened by a previous session's viewer are no longer needed.
   await clearAttachmentPreviews()
   await cleanupToolOutputs().catch((error) => console.warn('[tool-output] Cleanup failed', error))
+  await cleanupToolImages().catch((error) => console.warn('[tool-images] Cleanup failed', error))
   const toolOutputCleanupTimer = setInterval(
     () => {
       void cleanupToolOutputs().catch((error) => console.warn('[tool-output] Cleanup failed', error))
+      void cleanupToolImages().catch((error) => console.warn('[tool-images] Cleanup failed', error))
     },
     60 * 60 * 1000
   )
