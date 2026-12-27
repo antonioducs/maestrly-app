@@ -346,8 +346,8 @@ import {
 } from './attachment-artifacts'
 import { AttachmentAdmissionError, admitChatAttachments } from './attachment-admission'
 import {
-  clearEphemeralToolImages,
   clearEphemeralToolMedia,
+  disposeEphemeralToolImages,
   getEphemeralToolImage,
   getEphemeralToolImageCacheSnapshot,
   getEphemeralToolMediaCacheSnapshot,
@@ -10016,7 +10016,9 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
     id: 'tool-images',
     kind: 'binary-image-lru',
     oldestAgeMs: null,
-    ...getEphemeralToolImageCacheSnapshot(),
+    entries: getEphemeralToolImageCacheSnapshot().entries,
+    // Payloads live on disk under `chat-tool-images`, not in RAM.
+    bytes: 0,
   }))
   registerPerformanceCache('tool-media', () => ({
     id: 'tool-media',
@@ -11885,7 +11887,7 @@ export function disposeChat(): Promise<void> {
       disposeGrokSubscriptionManager(),
       disposeMcpRuntime(),
     ])
-    clearEphemeralToolImages()
+    disposeEphemeralToolImages()
     clearEphemeralToolMedia()
     for (const providerId of grokProviderIds) invalidateProvider(providerId)
   })()

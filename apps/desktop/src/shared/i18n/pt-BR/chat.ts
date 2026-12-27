@@ -1125,7 +1125,7 @@ export default {
     result: 'Resultado',
     imageOutput: 'Imagem retornada',
     imageLoading: 'Carregando imagem…',
-    imageUnavailable: 'Esta imagem não está mais disponível em memória.',
+    imageUnavailable: 'Esta imagem não está mais disponível.',
   },
   activity: {
     show: 'Ver o que o agente fez',

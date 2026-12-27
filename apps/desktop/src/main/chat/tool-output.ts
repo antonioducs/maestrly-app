@@ -9,10 +9,18 @@ import { registerReclaimable, unregisterReclaimable } from '../performance/memor
 import { sniffImageFormat } from './image-magic'
 import { CODEX_AUDIO_MEDIA_TYPES, sniffAudioFormat, sniffVideoFormat } from './media-magic'
 import {
+  cleanupToolImageFiles,
+  inspectToolImageFile,
+  readToolImageFile,
+  touchToolImageFile,
+  unlinkToolImageFileById,
+  unlinkToolImageFilePath,
+  writeToolImageFile,
+} from './tool-image-store'
+import {
   MAX_ATTACHMENT_AUDIO_BYTES,
   MAX_ATTACHMENT_VIDEO_BYTES,
   TOOL_IMAGE_CACHE_BUDGET_BYTES,
-  TOOL_IMAGE_CACHE_HARD_TRIM_BYTES,
   TOOL_IMAGE_CACHE_TTL_MS,
   TOOL_MEDIA_CACHE_BUDGET_BYTES,
   TOOL_MEDIA_CACHE_HARD_TRIM_BYTES,
@@ -21,18 +29,19 @@ import {
 
 /**
  * Tool results cross several runtimes with incompatible content contracts. This module is the host-owned
- * boundary: raw image data is accepted only in memory, converted to opaque references for chat state, and
- * projected back into the native provider shape immediately before a model request.
+ * boundary: raw image payloads are written to an expiring disk cache (`userData/chat-tool-images`) instead of
+ * staying in RAM, referenced by opaque handles in chat state, and projected back into the native provider shape
+ * immediately before a model request.
  */
 
 export const MAESTRLY_TOOL_OUTPUT_METADATA = '__maestrlyToolOutput'
-/** Maximum decoded size accepted for one ephemeral tool image. */
+/** Maximum decoded size accepted for one cached tool image. */
 export const MAX_EPHEMERAL_IMAGE_BYTES = 16 * 1024 * 1024
-/** Aggregate decoded-byte budget for the process-local tool-image cache. */
+/** Aggregate disk-byte budget for the expiring tool-image cache. */
 export const MAX_EPHEMERAL_IMAGE_CACHE_BYTES = TOOL_IMAGE_CACHE_BUDGET_BYTES
 /** Maximum image blocks/calls retained or interpreted for one tool result. */
 export const MAX_TOOL_IMAGES_PER_RESULT = 8
-/** Entry and TTL bounds shared by process-local caches attached to tool-image handles. */
+/** Entry and TTL bounds shared by caches attached to tool-image handles. */
 export const MAX_EPHEMERAL_IMAGE_CACHE_ENTRIES = 512
 export const EPHEMERAL_IMAGE_CACHE_TTL_MS = TOOL_IMAGE_CACHE_TTL_MS
 /** Maximum decoded size accepted for one ephemeral tool audio/video payload. */
@@ -50,14 +59,16 @@ const OPAQUE_TOOL_IMAGE_ID_RE = /^tool-image:[A-Za-z0-9_-]{1,128}$/
 const OPAQUE_TOOL_MEDIA_ID_RE = /^tool-media:[A-Za-z0-9_-]{1,128}$/
 
 interface CachedToolImage {
-  bytes: Uint8Array
+  filePath: string
   mediaType: string
   byteSize: number
-  cacheKey: string
+  cacheKey: string | null
   lastAccessAt: number
+  diskMtimeMs: number
   accessOrder: number
 }
 
+const DISK_TOUCH_INTERVAL_MS = 60_000
 const ephemeralImages = new Map<string, CachedToolImage>()
 const ephemeralImageIdsByCacheKey = new Map<string, string>()
 const ephemeralImageCacheEvictionListeners = new Set<(imageId: string | null) => void>()
@@ -66,8 +77,8 @@ let ephemeralImageBytes = 0
 let ephemeralImageAccessOrder = 0
 
 /**
- * Tool-image cache is a ReclaimableResource in the shared reclaimer: normal TTL becomes a scheduled
- * deadline (prune without another cache access), while hard/manual reclaim trims to the hard target.
+ * Tool-image cache is registered in the shared reclaimer only for scheduled TTL expiry (bytes live on disk,
+ * so RAM pressure never wipes unexpired screenshots and estimated RAM bytes stay 0).
  * Register only while entries exist — an empty cache must not keep the schedule timer alive.
  */
 const TOOL_IMAGE_CACHE_RECLAIM_KEY = 'tool-image-cache'
@@ -92,13 +103,12 @@ function syncToolImageCacheReclaimable(): void {
       lastActiveAt: toolImageCacheLastAccessAt,
       coldTtlMs: EPHEMERAL_IMAGE_CACHE_TTL_MS,
       priority: 10,
-      estimatedBytes: () => ephemeralImageBytes,
+      estimatedBytes: () => 0,
       protection: () => ({ protected: false, reasons: [] }),
       prepare: async () => ({ ok: true }),
-      evict: (mode) => {
-        // Normal/soft = TTL (expired entries + budget); hard (hard pressure OR manual) = hard target.
-        if (mode === 'hard') trimEphemeralToolImageCache(true)
-        else pruneEphemeralImages()
+      evict: () => {
+        // Payloads are on disk, so both scheduled TTL sweeps and RAM pressure only prune expired/over-budget files.
+        pruneEphemeralImages()
       },
     })
   } else {
@@ -171,14 +181,35 @@ export function deleteConversationToolImageMetadata(conversationId: string): voi
   notifyEphemeralImageConversationCleanup({ kind: 'deleted', conversationId })
 }
 
-function deleteEphemeralImage(id: string): void {
+function touchCachedToolImage(entry: CachedToolImage, now: number): void {
+  entry.lastAccessAt = now
+  entry.accessOrder = ++ephemeralImageAccessOrder
+  if (now - entry.diskMtimeMs >= DISK_TOUCH_INTERVAL_MS || now < entry.diskMtimeMs) {
+    if (touchToolImageFile(entry.filePath, now)) entry.diskMtimeMs = now
+  }
+}
+
+function removeIndexedToolImage(id: string, unlinkDisk: boolean): void {
   const entry = ephemeralImages.get(id)
-  if (!entry) return
-  ephemeralImages.delete(id)
-  if (ephemeralImageIdsByCacheKey.get(entry.cacheKey) === id) ephemeralImageIdsByCacheKey.delete(entry.cacheKey)
-  ephemeralImageBytes -= entry.byteSize
-  notifyEphemeralImageCacheEviction(id)
-  if (ephemeralImages.size === 0) syncToolImageCacheReclaimable()
+  if (entry) {
+    ephemeralImages.delete(id)
+    if (entry.cacheKey && ephemeralImageIdsByCacheKey.get(entry.cacheKey) === id) {
+      ephemeralImageIdsByCacheKey.delete(entry.cacheKey)
+    }
+    ephemeralImageBytes -= entry.byteSize
+    if (unlinkDisk) unlinkToolImageFilePath(entry.filePath)
+    notifyEphemeralImageCacheEviction(id)
+    if (ephemeralImages.size === 0) syncToolImageCacheReclaimable()
+    return
+  }
+  if (unlinkDisk) {
+    unlinkToolImageFileById(id)
+    notifyEphemeralImageCacheEviction(id)
+  }
+}
+
+function deleteEphemeralImage(id: string): void {
+  removeIndexedToolImage(id, true)
 }
 
 function pruneEphemeralImages(now = Date.now()): void {
@@ -195,18 +226,36 @@ function pruneEphemeralImages(now = Date.now()): void {
   }
 }
 
+function evictForIncomingToolImage(incomingBytes: number): void {
+  while (
+    ephemeralImages.size >= MAX_EPHEMERAL_IMAGE_CACHE_ENTRIES ||
+    (ephemeralImages.size > 0 && ephemeralImageBytes + incomingBytes > MAX_EPHEMERAL_IMAGE_CACHE_BYTES)
+  ) {
+    const oldest = [...ephemeralImages.entries()].sort((a, b) => a[1].accessOrder - b[1].accessOrder)[0]
+    if (!oldest) break
+    deleteEphemeralImage(oldest[0])
+  }
+}
+
 export function getEphemeralToolImageCacheSnapshot(): { entries: number; bytes: number } {
   pruneEphemeralImages()
   return { entries: ephemeralImages.size, bytes: ephemeralImageBytes }
 }
 
-export function trimEphemeralToolImageCache(hard = false): void {
-  const target = hard ? TOOL_IMAGE_CACHE_HARD_TRIM_BYTES : TOOL_IMAGE_CACHE_BUDGET_BYTES
-  while (ephemeralImageBytes > target && ephemeralImages.size > 0) {
-    const oldest = [...ephemeralImages.entries()].sort((a, b) => a[1].accessOrder - b[1].accessOrder)[0]
-    if (!oldest) break
-    deleteEphemeralImage(oldest[0])
-  }
+/**
+ * Startup and periodic disk cleanup for `userData/chat-tool-images`: prunes expired (>24h), oversized,
+ * over-budget, and orphan temporary files left by this or earlier runs.
+ */
+export function cleanupToolImages(now?: number): Promise<void> {
+  return cleanupToolImageFiles({
+    maxAgeMs: EPHEMERAL_IMAGE_CACHE_TTL_MS,
+    maxTotalBytes: MAX_EPHEMERAL_IMAGE_CACHE_BYTES,
+    maxFiles: MAX_EPHEMERAL_IMAGE_CACHE_ENTRIES,
+    maxFileBytes: MAX_EPHEMERAL_IMAGE_BYTES,
+    now,
+    isRecentlyActive: (id, startedAt) => (ephemeralImages.get(id)?.lastAccessAt ?? 0) >= startedAt,
+    onEvicted: (id) => removeIndexedToolImage(id, false),
+  })
 }
 
 /** Exact decoded byte size of a base64 payload (null when not valid base64). Shared by the host boundary
@@ -278,32 +327,30 @@ function cacheImage(
 ): ChatToolImage | null {
   const decoded = base64FromData(value, mediaType)
   if (!decoded) return null
-  pruneEphemeralImages()
+  const now = Date.now()
+  pruneEphemeralImages(now)
   const cacheKey = cacheKeyForImage(decoded)
   const existingId = ephemeralImageIdsByCacheKey.get(cacheKey)
   if (existingId) {
     const existing = ephemeralImages.get(existingId)
-    if (existing) {
-      existing.lastAccessAt = Date.now()
-      existing.accessOrder = ++ephemeralImageAccessOrder
+    if (existing && inspectToolImageFile(existingId, MAX_EPHEMERAL_IMAGE_BYTES) !== null) {
+      touchCachedToolImage(existing, now)
       return toolImageReference(existingId, existing, metadata)
     }
-    ephemeralImageIdsByCacheKey.delete(cacheKey)
+    if (existing) removeIndexedToolImage(existingId, false)
+    else ephemeralImageIdsByCacheKey.delete(cacheKey)
   }
-  while (
-    ephemeralImages.size >= MAX_EPHEMERAL_IMAGE_CACHE_ENTRIES ||
-    (ephemeralImages.size > 0 && ephemeralImageBytes + decoded.byteSize > MAX_EPHEMERAL_IMAGE_CACHE_BYTES)
-  ) {
-    const oldest = [...ephemeralImages.entries()].sort((a, b) => a[1].accessOrder - b[1].accessOrder)[0]
-    if (!oldest) break
-    deleteEphemeralImage(oldest[0])
-  }
+  evictForIncomingToolImage(decoded.byteSize)
   const id = `tool-image:${randomUUID()}`
-  const now = Date.now()
+  const filePath = writeToolImageFile(id, decoded.mediaType, decoded.bytes, now)
+  if (!filePath) return null
   ephemeralImages.set(id, {
-    ...decoded,
+    filePath,
+    mediaType: decoded.mediaType,
+    byteSize: decoded.byteSize,
     cacheKey,
     lastAccessAt: now,
+    diskMtimeMs: now,
     accessOrder: ++ephemeralImageAccessOrder,
   })
   ephemeralImageIdsByCacheKey.set(cacheKey, id)
@@ -313,23 +360,88 @@ function cacheImage(
 }
 
 /**
- * Raw lookup (existence + bytes) WITHOUT base64 projection: availability checks and byte consumers
- * (image IPC, ledger, description cache) must not allocate a string ~33% larger than binary.
+ * Raw lookup (existence + bytes) WITHOUT base64 projection: bytes are read from disk on demand and
+ * never retained in main-process RAM. Unexpired files created in an earlier session hydrate on read.
  */
 export function getEphemeralToolImage(
   image: Pick<ChatToolImage, 'id'>
 ): { bytes: Uint8Array; mediaType: string; byteSize: number } | null {
-  pruneEphemeralImages()
+  const now = Date.now()
+  pruneEphemeralImages(now)
   const entry = ephemeralImages.get(image.id)
-  if (!entry) return null
-  entry.lastAccessAt = Date.now()
-  entry.accessOrder = ++ephemeralImageAccessOrder
-  return { bytes: entry.bytes, mediaType: entry.mediaType, byteSize: entry.byteSize }
+  if (entry) {
+    const stored = readToolImageFile(image.id, MAX_EPHEMERAL_IMAGE_BYTES)
+    if (!stored) {
+      removeIndexedToolImage(image.id, false)
+      return null
+    }
+    touchCachedToolImage(entry, now)
+    if (!entry.cacheKey) {
+      const cacheKey = cacheKeyForImage(stored)
+      entry.cacheKey = cacheKey
+      if (!ephemeralImageIdsByCacheKey.has(cacheKey)) ephemeralImageIdsByCacheKey.set(cacheKey, image.id)
+    }
+    return { bytes: stored.bytes, mediaType: stored.mediaType, byteSize: stored.byteSize }
+  }
+  const stored = readToolImageFile(image.id, MAX_EPHEMERAL_IMAGE_BYTES)
+  if (!stored) return null
+  if (now - stored.mtimeMs > EPHEMERAL_IMAGE_CACHE_TTL_MS) {
+    unlinkToolImageFilePath(stored.filePath)
+    return null
+  }
+  evictForIncomingToolImage(stored.byteSize)
+  const cacheKey = cacheKeyForImage(stored)
+  const hydrated: CachedToolImage = {
+    filePath: stored.filePath,
+    mediaType: stored.mediaType,
+    byteSize: stored.byteSize,
+    cacheKey,
+    lastAccessAt: now,
+    diskMtimeMs: stored.mtimeMs,
+    accessOrder: ++ephemeralImageAccessOrder,
+  }
+  ephemeralImages.set(image.id, hydrated)
+  if (!ephemeralImageIdsByCacheKey.has(cacheKey)) ephemeralImageIdsByCacheKey.set(cacheKey, image.id)
+  ephemeralImageBytes += stored.byteSize
+  touchCachedToolImage(hydrated, now)
+  syncToolImageCacheReclaimable()
+  return { bytes: stored.bytes, mediaType: stored.mediaType, byteSize: stored.byteSize }
 }
 
-/** Existence check without reading bytes (also refreshes entry recency). */
+/** Existence check via header/stat without reading full image bytes into RAM (also refreshes recency). */
 export function hasEphemeralToolImage(image: Pick<ChatToolImage, 'id'>): boolean {
-  return getEphemeralToolImage(image) !== null
+  const now = Date.now()
+  pruneEphemeralImages(now)
+  const entry = ephemeralImages.get(image.id)
+  if (entry) {
+    if (!inspectToolImageFile(image.id, MAX_EPHEMERAL_IMAGE_BYTES)) {
+      removeIndexedToolImage(image.id, false)
+      return false
+    }
+    touchCachedToolImage(entry, now)
+    return true
+  }
+  const inspected = inspectToolImageFile(image.id, MAX_EPHEMERAL_IMAGE_BYTES)
+  if (!inspected) return false
+  if (now - inspected.mtimeMs > EPHEMERAL_IMAGE_CACHE_TTL_MS) {
+    unlinkToolImageFilePath(inspected.filePath)
+    return false
+  }
+  evictForIncomingToolImage(inspected.byteSize)
+  const hydrated: CachedToolImage = {
+    filePath: inspected.filePath,
+    mediaType: inspected.mediaType,
+    byteSize: inspected.byteSize,
+    cacheKey: null,
+    lastAccessAt: now,
+    diskMtimeMs: inspected.mtimeMs,
+    accessOrder: ++ephemeralImageAccessOrder,
+  }
+  ephemeralImages.set(image.id, hydrated)
+  ephemeralImageBytes += inspected.byteSize
+  touchCachedToolImage(hydrated, now)
+  syncToolImageCacheReclaimable()
+  return true
 }
 
 /**
@@ -357,14 +469,20 @@ export function releaseUnreferencedEphemeralToolImages(
   }
 }
 
-/** Test/support hook; it only clears process memory and never touches persisted chat data. */
-export function clearEphemeralToolImages(): void {
+/** Releases in-memory metadata on shutdown while preserving unexpired files on disk across restarts. */
+export function disposeEphemeralToolImages(): void {
   ephemeralImages.clear()
   ephemeralImageIdsByCacheKey.clear()
   ephemeralImageBytes = 0
   ephemeralImageAccessOrder = 0
   notifyEphemeralImageCacheEviction(null)
   syncToolImageCacheReclaimable()
+}
+
+/** Clears this process's cached tool images (removing their disk files) without touching persisted chat rows. */
+export function clearEphemeralToolImages(): void {
+  for (const entry of ephemeralImages.values()) unlinkToolImageFilePath(entry.filePath)
+  disposeEphemeralToolImages()
 }
 
 /** Host-owned entry point for built-in tools (such as `read_media`) to cache validated image bytes. */

@@ -609,6 +609,13 @@ files after seven days. Cleanup runs at startup, hourly, and when saving output;
 it also applies to files accumulated by older versions. Files above 16 MiB are
 not saved, and the preview reports when full output is unavailable.
 
+Images returned by tools (such as browser or desktop screenshots and
+`read_media`) are cached on disk under `chat-tool-images` rather than held in
+RAM. They survive app restarts while unexpired, expire after 24 hours without
+access, and are capped at 256 MiB and 512 files (oldest evicted first). Cleanup
+runs at startup, hourly, on deletion of owning messages or conversations, and on
+local data reset.
+
 Conversation history and project files are retained, but paths in older tool
 messages can stop working after expiration or eviction. Save any output you need
 to keep in your project. Cleanup failures do not interrupt tools; if space cannot

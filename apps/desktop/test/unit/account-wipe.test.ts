@@ -316,9 +316,10 @@ describe('resetLocalAppData', () => {
     }
   )
 
-  it('removes attachment images, tool output, bot videos, artifacts and turn snapshots, including orphaned files', async () => {
+  it('removes attachment images, tool images, tool output, bot videos, artifacts and turn snapshots, including orphaned files', async () => {
     for (const root of [
       'chat-attachment-images',
+      'chat-tool-images',
       'chat-tool-output',
       'fleet-media-cache',
       'artifacts',
@@ -329,6 +330,7 @@ describe('resetLocalAppData', () => {
     }
     await resetLocalAppData({ stopConversation: vi.fn(), stopWorkspace: vi.fn() })
     expect(existsSync(path.join(h.userData, 'chat-attachment-images'))).toBe(false)
+    expect(existsSync(path.join(h.userData, 'chat-tool-images'))).toBe(false)
     expect(existsSync(path.join(h.userData, 'chat-tool-output'))).toBe(false)
     expect(existsSync(path.join(h.userData, 'fleet-media-cache'))).toBe(false)
     expect(existsSync(path.join(h.userData, 'artifacts'))).toBe(false)
@@ -362,7 +364,7 @@ describe('resetLocalAppData', () => {
     expect(existsSync(path.join(sidecar, 'note'))).toBe(true)
   })
 
-  it.each(['chat-generated-images', 'chat-attachment-images', 'chat-tool-output'])(
+  it.each(['chat-generated-images', 'chat-attachment-images', 'chat-tool-images', 'chat-tool-output'])(
     'reports sensitive file cleanup failures for %s',
     async (root) => {
       const remove = fsp.rm.bind(fsp)

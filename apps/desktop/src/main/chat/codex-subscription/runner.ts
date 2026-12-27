@@ -1477,14 +1477,17 @@ async function runRoutedTool(args: {
       route.subagentRuns.set(visibleCallId, sub)
       route.subagentRuns.set(visibleItemId, sub)
     }
-    emit({
-      kind: 'tool-state',
-      messageId: route.messageId,
-      toolCallId: visibleCallId,
-      state: result.error
-        ? { status: 'error', error: result.error, ...(sub ? { sub } : {}) }
-        : { status: 'completed', output: result.toolOutput ?? result.output, ...(sub ? { sub } : {}) },
-    })
+    emit(
+      {
+        kind: 'tool-state',
+        messageId: route.messageId,
+        toolCallId: visibleCallId,
+        state: result.error
+          ? { status: 'error', error: result.error, ...(sub ? { sub } : {}) }
+          : { status: 'completed', output: result.toolOutput ?? result.output, ...(sub ? { sub } : {}) },
+      },
+      true
+    )
     const dropImages = route.imageProjection?.dropImages() === true
     const supportsAudio = route.imageProjection?.supportsAudio?.() === true
     const hasToolMedia = Boolean(result.toolOutput && toolOutputMedia(result.toolOutput).length > 0)
@@ -1509,12 +1512,15 @@ async function runRoutedTool(args: {
     }
   } catch (error) {
     const message = errorMessage(error)
-    emit({
-      kind: 'tool-state',
-      messageId: route.messageId,
-      toolCallId: visibleCallId,
-      state: { status: 'error', error: message, ...(latestSub ? { sub: latestSub } : {}) },
-    })
+    emit(
+      {
+        kind: 'tool-state',
+        messageId: route.messageId,
+        toolCallId: visibleCallId,
+        state: { status: 'error', error: message, ...(latestSub ? { sub: latestSub } : {}) },
+      },
+      true
+    )
     return { contentItems: [{ type: 'inputText', text: clipPersistedToolOutput(message) }], success: false }
   } finally {
     pendingRequest.finish()
@@ -1626,12 +1632,15 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
             return `- ${question.question} → ${answer}`
           })
           .join('\n')
-      emit({
-        kind: 'tool-state',
-        messageId: route.messageId,
-        toolCallId: visibleItemId,
-        state: { status: 'completed', output: clipPersistedToolOutput(persistedOutput) },
-      })
+      emit(
+        {
+          kind: 'tool-state',
+          messageId: route.messageId,
+          toolCallId: visibleItemId,
+          state: { status: 'completed', output: clipPersistedToolOutput(persistedOutput) },
+        },
+        true
+      )
       return asyncQuestion ? { answers: byId, answer: answers[0]?.join('\n') ?? '' } : { answers: byId }
     } finally {
       pendingRequest.finish()
@@ -2609,9 +2618,10 @@ export async function runCodexSubscriptionChat(
     else if (event.kind === 'compaction') contextProgress.flush()
     if (event.kind === 'text-start' || event.kind === 'reasoning-start') backgroundPrefix.open(event.partId)
     messages = applyChatEvent(messages, event)
-    coalescer.push(event)
+    // Persist BEFORE emitting so immediate IPC lookups (such as `chat:tool-image` ownership checks) observe the row.
     if (force || Date.now() - lastPersistAt > 300) persistNow()
     else dirty = true
+    coalescer.push(event)
   }
   const contextProgress = createContextProgressPublisher({
     messageId: assistantId,

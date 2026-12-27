@@ -9,7 +9,7 @@ export const VSCODE_VIEW_COLD_TTL_MS = 15 * 60_000
 export const VSCODE_SERVER_IDLE_TTL_MS = 15 * 60_000
 export const WORKER_IDLE_TTL_MS = 5 * 60_000
 export const IMAGE_OBJECT_URL_IDLE_MS = 30_000
-export const TOOL_IMAGE_CACHE_TTL_MS = 15 * 60_000
+export const TOOL_IMAGE_CACHE_TTL_MS = 24 * 60 * 60_000
 
 export const MAX_SAFE_HOT_CHAT_VIEWS = 4
 export const MAX_MOUNTED_CHAT_VIEWS = 8
@@ -33,8 +33,8 @@ export const MAX_ATTACHMENT_BINARY_BYTES_PER_MESSAGE = 32 * 1024 * 1024
 /** Anthropic per-request document page limit; larger PDFs are sent as extracted text. */
 export const MAX_PDF_NATIVE_PAGES = 100
 
-export const TOOL_IMAGE_CACHE_BUDGET_BYTES = 64 * 1024 * 1024
-export const TOOL_IMAGE_CACHE_HARD_TRIM_BYTES = 16 * 1024 * 1024
+/** Disk budget for expiring tool output images under `userData/chat-tool-images` (payloads never stay in RAM). */
+export const TOOL_IMAGE_CACHE_BUDGET_BYTES = 256 * 1024 * 1024
 export const TOOL_MEDIA_CACHE_TTL_MS = 15 * 60_000
 export const TOOL_MEDIA_CACHE_BUDGET_BYTES = 128 * 1024 * 1024
 export const TOOL_MEDIA_CACHE_HARD_TRIM_BYTES = 32 * 1024 * 1024

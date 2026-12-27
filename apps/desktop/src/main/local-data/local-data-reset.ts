@@ -175,6 +175,7 @@ export async function resetLocalAppData(deps: LocalDataResetDeps): Promise<void>
     'routines',
     'chat-generated-images',
     'chat-attachment-images',
+    'chat-tool-images',
     'chat-tool-output',
     'fleet-media-cache',
     'artifacts',
