@@ -20,7 +20,7 @@ const config: ExpoConfig = {
   name: 'Maestrly',
   slug: 'maestrly',
   scheme: 'maestrly',
-  version: '0.2.0',
+  version: '0.2.1',
   ...(owner ? { owner } : {}),
   orientation: 'portrait',
   userInterfaceStyle: 'automatic',
