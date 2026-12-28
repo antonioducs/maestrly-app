@@ -116,10 +116,23 @@ test('mobile iOS workflow uploads tagged versions of main and submits only on re
   )
   assert.match(
     source,
-    /- name: Build on EAS and upload to TestFlight\n\s+if: github\.event_name == 'push' \|\| inputs\.action != 'submit'\n/
+    /- name: Build on EAS and upload to TestFlight\n\s+if: github\.event_name == 'push' \|\| inputs\.action == 'upload' \|\| inputs\.action == 'upload-and-submit'\n/
   )
-  // A push has no inputs: App Review steps must name the manual run, or a tag would submit.
-  const manualOnly = "if: github\\.event_name == 'workflow_dispatch' && inputs\\.action != 'upload'"
+  assert.match(triggerBlock, /- upload-local\n/)
+  assert.match(triggerBlock, /default: upload\n/)
+  assert.match(source, /runs-on: \$\{\{ inputs\.action == 'upload-local' && 'macos-26' \|\| 'ubuntu-24\.04' \}\}/)
+  const guard = steps.findIndex((step) => step.includes("if: inputs.action == 'upload-local'\n"))
+  assert.ok(guard >= 0 && guard < checks)
+  assert.match(steps[guard], /run: test "\$GITHUB_REF" = refs\/heads\/main$/)
+  const local = steps.find((step) => step.startsWith('      - name: Build on the GitHub Mac'))
+  assert.ok(local)
+  assert.match(local, /if: github\.event_name == 'workflow_dispatch' && inputs\.action == 'upload-local'\n/)
+  assert.match(local, /build --platform ios --profile production --local --non-interactive --output "\$ipa"/)
+  assert.match(local, /submit --platform ios --profile production --non-interactive --path "\$ipa" --wait/)
+  assert.doesNotMatch(local, /--auto-submit|--latest|ASC_API_KEY|metadata:push/)
+  // Explicitly allow only the two review actions. Both upload modes and tag pushes must stop at TestFlight.
+  const manualOnly =
+    "if: github\\.event_name == 'workflow_dispatch' && \\(inputs\\.action == 'submit' \\|\\| inputs\\.action == 'upload-and-submit'\\)"
   for (const step of ['Push the store listing', 'Submit to App Review']) {
     assert.match(source, new RegExp(`- name: ${step}\\n\\s+${manualOnly}\\n`))
   }

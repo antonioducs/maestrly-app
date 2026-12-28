@@ -1,9 +1,8 @@
 name: Mobile iOS
 
-# Builds the phone app on EAS and uploads it to TestFlight, and pushes the store listing and submits the version to
-# App Review with the newest build of the version in TestFlight (docs/mobile.md#release). A mobile-v<version> tag on
-# main uploads its version; App Review is always a run by hand. The mobile-ios environment holds the credentials and
-# only deploys main and mobile-v* tags.
+# Builds on EAS or a GitHub Mac and uploads to TestFlight. A mobile-v<version> tag on main uploads its version.
+# Pushing the store listing and submitting to App Review always require a manual request (docs/mobile.md#release).
+# The mobile-ios environment holds the credentials and only deploys main and mobile-v* tags.
 on:
   push:
     tags:
@@ -11,10 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: upload builds and uploads to TestFlight; submit sends the version to App Review with its newest build
+        description: Upload to TestFlight on EAS (upload) or a GitHub Mac (upload-local), or submit to App Review
         type: choice
         options:
           - upload
+          - upload-local
           - submit
           - upload-and-submit
         default: upload
@@ -29,7 +29,7 @@ concurrency:
 jobs:
   ios:
     name: Build and upload iOS
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.action == 'upload-local' && 'macos-26' || 'ubuntu-24.04' }}
     timeout-minutes: 150
     environment: mobile-ios
     env:
@@ -62,19 +62,35 @@ jobs:
             echo "The tagged commit must be on main."
             exit 1
           fi
+      - name: Require main for signing on the runner
+        if: inputs.action == 'upload-local'
+        run: test "$GITHUB_REF" = refs/heads/main
       - name: Install dependencies
         run: npm ci
       - name: Check the app
         run: npm run check:mobile
       # The signing certificate, provisioning profile, push key and App Store Connect key live on EAS.
       - name: Build on EAS and upload to TestFlight
-        if: github.event_name == 'push' || inputs.action != 'submit'
+        if: github.event_name == 'push' || inputs.action == 'upload' || inputs.action == 'upload-and-submit'
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: npx --yes eas-cli@25.0.0 build --platform ios --profile production --non-interactive --wait --auto-submit
+      - name: Build on the GitHub Mac and upload to TestFlight
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'upload-local'
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ipa="$RUNNER_TEMP/Maestrly.ipa"
+          trap 'rm -f "$ipa"' EXIT
+          npx --yes eas-cli@25.0.0 build --platform ios --profile production --local --non-interactive --output "$ipa"
+          npx --yes eas-cli@25.0.0 submit --platform ios --profile production --non-interactive --path "$ipa" --wait
       - name: Push the store listing
-        if: github.event_name == 'workflow_dispatch' && inputs.action != 'upload'
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'submit' || inputs.action == 'upload-and-submit')
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -86,7 +102,7 @@ jobs:
           MAESTRLY_APP_REVIEW_PHONE: ${{ secrets.APP_REVIEW_PHONE }}
         run: npx --yes eas-cli@25.0.0 metadata:push --profile production --non-interactive
       - name: Submit to App Review
-        if: github.event_name == 'workflow_dispatch' && inputs.action != 'upload'
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'submit' || inputs.action == 'upload-and-submit')
         working-directory: apps/mobile
         env:
           ASC_API_KEY: ${{ secrets.ASC_API_KEY }}
