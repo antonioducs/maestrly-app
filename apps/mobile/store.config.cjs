@@ -15,6 +15,10 @@ const FIRST_VERSION = '0.1.0'
  * "Bug fixes and improved stability" in every language, so the listing refuses to load instead.
  */
 const RELEASE_NOTES = {
+  '0.2.1': {
+    'en-US': '• Fixed a crash on iPhone when pairing with a computer or receiving live updates from it.',
+    'pt-BR': '• Corrigimos uma falha que podia fechar o app no iPhone ao parear com um computador ou receber atualizações dele em tempo real.',
+  },
   '0.2.0': {
     'en-US': `• Pair directly with your Maestrly computer over your local network or Tailscale — no bot server required.
 • Receive push notifications and sync attention state directly from paired computers while keeping message content off push services.

@@ -305,7 +305,8 @@ notifications, install a `preview` build from EAS (see [Release](#release)).
   such as `http://127.0.0.1:7443`. On the Android emulator, run
   `adb reverse tcp:7443 tcp:7443` first.
 - **Checks:** `npm run check:mobile` type checks, runs the unit tests and bundles
-  both platforms with `expo export`.
+  both platforms with `expo export`. On macOS and on Linux with `swiftc` installed,
+  the tests also compile and run the iOS decoder for chunked HTTP responses.
 - **Web flows:** `npm run test:e2e:mobile` builds the web version and goes
   through the demo server in Chromium at a phone's size: talking to a bot,
   dictation, compaction, an approval, a published page, a new chat, its setup,
