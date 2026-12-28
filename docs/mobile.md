@@ -421,6 +421,13 @@ The phone app has versions of its own, apart from the desktop app's.
    TestFlight. A tag never submits to App Review. Running **Mobile iOS** by hand
    with `upload` (`gh workflow run mobile-ios.yml --ref main -f action=upload`)
    does the same without a tag, for another build of the same version.
+
+   If the EAS cloud build quota is exhausted, run
+   `gh workflow run mobile-ios.yml --ref main -f action=upload-local`.
+   This manual option requires `main`. The GitHub-hosted Mac builds and signs
+   the app with the production credentials managed by EAS. It sends the temporary
+   IPA to TestFlight through EAS Submit and deletes the file on exit. It uses
+   the same remote build counter and skips the store listing and App Review.
 3. Go through the [device checklist](#device-checklist) with the TestFlight build.
 4. Run **Mobile iOS** by hand with `submit`
    (`gh workflow run mobile-ios.yml --ref main -f action=submit`). It pushes the
