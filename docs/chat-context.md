@@ -294,6 +294,10 @@ agent with text in the composer, press Esc there. In a chat, stopping also
 discards the queued messages. In a Maestro conversation, **Stop swarm** in the
 activity pill stops both the orchestrator and every implementing worker turn.
 
+When two or more messages are waiting above the composer, use the up and down
+arrows to move a message one place at a time. The top message goes next.
+Attachments and mentions move with the message.
+
 With an API key, Maestrly also stops a stuck generation after three steps with
 only invalid tool calls, or when the model starts repeating the same text. The
 response then says why it stopped; send a message to continue. Valid tool calls

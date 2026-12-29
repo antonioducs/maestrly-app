@@ -716,6 +716,8 @@ export default {
     compactButton: 'Compactar',
     dismiss: 'Dispensar',
     queueCount: '{{count}} na fila',
+    queueMoveUp: 'Mover mensagem para cima',
+    queueMoveDown: 'Mover mensagem para baixo',
     queueEdit: 'Editar (volta ao campo)',
     queueRemove: 'Remover da fila',
   },

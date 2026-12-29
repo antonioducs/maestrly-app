@@ -710,6 +710,8 @@ export default {
     compactButton: 'Compact',
     dismiss: 'Dismiss',
     queueCount: '{{count}} queued',
+    queueMoveUp: 'Move message up',
+    queueMoveDown: 'Move message down',
     queueEdit: 'Edit (back to the field)',
     queueRemove: 'Remove from queue',
   },
