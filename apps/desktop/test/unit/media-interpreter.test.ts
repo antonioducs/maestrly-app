@@ -174,6 +174,11 @@ describe('multimodal media-interpreter', () => {
 
     expect(hasMediaToDescribe('conv-1', pendingParts, { describeAudio: false, describeVideo: true })).toBe(true)
     expect(hasMediaToDescribe('conv-1', pendingParts, { describeAudio: true, describeVideo: false })).toBe(false)
+    const codex = { describeAudio: false, describeVideo: true, codexVideo: true }
+    expect(hasMediaToDescribe('conv-1', pendingParts, codex)).toBe(false)
+    expect(
+      hasMediaToDescribe('conv-1', [{ ...pendingParts[0], mediaType: 'video/quicktime' } as MessagePart], codex)
+    ).toBe(true)
 
     const result = await describeConversationMedia({
       conversationId: 'conv-1',

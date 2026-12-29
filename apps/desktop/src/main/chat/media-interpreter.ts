@@ -30,7 +30,7 @@ import { getChatMessage, listActiveConversationContextMessages, updateChatMessag
 import { getCodexSubscriptionManager } from './codex-subscription/manager'
 import { codexModelSupportsAudio } from './codex-subscription/protocol'
 import { getImageInterpreter, onImageInterpreterChanged } from './image-interpreter'
-import { CODEX_AUDIO_MEDIA_TYPES } from './media-magic'
+import { CODEX_AUDIO_MEDIA_TYPES, CODEX_VIDEO_MEDIA_TYPES } from './media-magic'
 import { activeChatContext } from './message'
 import { ModelCandidateUnsuitable, runHelperWithModelFallback } from './model-fallback/run-with-fallback'
 import * as portableSummarizer from './portable-summarizer'
@@ -56,6 +56,8 @@ export interface MediaDescribeNeeds {
   readonly describeVideo: boolean
   /** When true, Codex-supported audio MIME types are handled natively; only non-Codex audio (e.g. FLAC) needs description. */
   readonly codexAudioOnly?: boolean
+  /** Eligible attachments are read on demand, with interpreter fallback at the tool boundary. */
+  readonly codexVideo?: boolean
 }
 
 export interface DescribeMediaArgs {
@@ -308,7 +310,8 @@ function partNeedsDescription(
   needs: MediaDescribeNeeds
 ): part is Extract<MessagePart, { type: 'file' }> {
   if (part.type !== 'file' || part.description?.trim()) return false
-  if (part.kind === 'video') return needs.describeVideo
+  if (part.kind === 'video')
+    return needs.describeVideo && !(needs.codexVideo && part.artifactId && CODEX_VIDEO_MEDIA_TYPES.has(part.mediaType))
   if (part.kind === 'audio') {
     if (needs.describeAudio) return true
     if (needs.codexAudioOnly && !CODEX_AUDIO_MEDIA_TYPES.has(part.mediaType)) return true

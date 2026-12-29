@@ -26,6 +26,8 @@ export interface MediaSniffHint {
 export const AUDIO_ARTIFACT_EXTS = ['wav', 'mp3', 'm4a', 'ogg', 'weba', 'flac'] as const
 export const VIDEO_ARTIFACT_EXTS = ['mp4', 'mov', 'webm', 'mkv', 'avi'] as const
 
+export const CODEX_VIDEO_MEDIA_TYPES: ReadonlySet<string> = new Set(['video/mp4', 'video/webm'])
+
 /** Audio MIME types accepted natively by Codex app-server (`codex-rs/protocol/src/local_media.rs`). */
 export const CODEX_AUDIO_MEDIA_TYPES: ReadonlySet<string> = new Set([
   'audio/wav',

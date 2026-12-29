@@ -1,3 +1,4 @@
+import { saveVideoAttachment } from '../../src/main/chat/attachment-artifacts'
 import { createHash } from 'node:crypto'
 import * as projectContext from '../../src/main/chat/project-context'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -919,6 +920,165 @@ describe('Codex subscription runner', () => {
     expect(toolOutputImages(part.state.output)).toHaveLength(1)
     expect(JSON.stringify(part)).not.toContain(imageData)
   })
+
+  it('offers only authorized video bytes to the isolated upload and reuses it across read_media windows', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'maestrly-video-test-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const workspace = makeWorkspace({ path: dir })
+    const conversation = makeConversation(workspace.id, { cwd: dir })
+    const bytes = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypisom'), Buffer.alloc(16)])
+    writeFileSync(path.join(dir, 'local.mp4'), bytes)
+    const attachment = await saveVideoAttachment({ conversationId: conversation.id, bytes, label: 'test.mp4' })
+    const message = persistUser(conversation.id, 'user_video', 'Watch this.', 1)
+    message.parts.push({ type: 'file', kind: 'video', id: 'clip', ...attachment })
+    upsertChatMessage(message)
+    const model = 'gpt-6.3-astra'
+    const client = new FakeCodexClient()
+    client.queueTurn({ turnId: 'root', notifications: [] })
+    const args = runArgs(conversation.id, workspace.id, dir, client)
+    args.runtimeModel = { ...astraRuntimeModel(), model, id: model, inputModalities: ['text', 'image', 'audio'] }
+    args.selection.modelId = model
+    const metadata = 'video_understanding.get_metadata'
+    const view = 'video_understanding.video_view'
+    const connector = 'connector_openai_video_tool'
+    const source = 'sediment://file_test'
+    const start = client.startThread.bind(client)
+    const unsubscribeThread = vi.fn(async () => ({ status: 'unsubscribed' }))
+    Object.assign(client, {
+      unsubscribeThread,
+      startThread: async (params: unknown) => ({ ...(await start(params)), model }),
+    })
+    let staged = ''
+    const views: unknown[] = []
+    client.requestHook = (method, params) => {
+      if (method === 'mcpServerStatus/list') {
+        return {
+          data: [
+            {
+              name: 'codex_apps',
+              tools: Object.fromEntries(
+                [metadata, view].map((name) => [name, { name, _meta: { connector_id: connector } }])
+              ),
+            },
+          ],
+        }
+      }
+      if (method === 'mcpServer/tool/call') {
+        views.push(params)
+        return {
+          content: [
+            { type: 'text', text: 'Frame at 1s' },
+            {
+              type: 'image',
+              mimeType: 'image/png',
+              data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            },
+          ],
+        }
+      }
+    }
+    const approvals: unknown[] = []
+    client.startTurnHook = async (params) => {
+      if ((params as { threadId: string }).threadId !== 'thread_2') return
+      staged = path.join((client.startThreadCalls[1] as { cwd: string }).cwd, 'clip.mp4')
+      expect(readFileSync(staged)).toEqual(bytes)
+      for (const file of [path.join(dir, 'other.mp4'), staged, staged]) {
+        approvals.push(
+          await client.serverRequest({
+            id: approvals.length,
+            method: 'mcpServer/elicitation/request',
+            params: {
+              threadId: 'thread_2',
+              serverName: 'codex_apps',
+              mode: 'form',
+              _meta: {
+                codex_approval_kind: 'mcp_tool_call',
+                connector_id: connector,
+                tool_name: metadata,
+                tool_params: { path: file },
+              },
+            },
+          })
+        )
+      }
+      client.queueTurn({
+        turnId: 'upload',
+        notifications: [
+          {
+            method: 'item/completed',
+            params: {
+              threadId: 'thread_2',
+              item: {
+                type: 'mcpToolCall',
+                server: 'codex_apps',
+                tool: metadata,
+                status: 'completed',
+                arguments: { path: staged },
+                result: { structuredContent: { source_ref: source, duration_seconds: 6 } },
+              },
+            },
+          },
+          completedNotification('thread_2', 'upload'),
+        ],
+      })
+    }
+    const running = runCodexSubscriptionChat(args)
+    try {
+      await vi.waitFor(() => expect(client.startTurnCalls).toHaveLength(1), { timeout: 20000 })
+      const root = client.startThreadCalls[0]
+      expect(root).toMatchObject({ config: { 'features.apps': false, 'features.plugins': false } })
+      expect(client.startThreadCalls).toHaveLength(1)
+      const prompt = JSON.stringify(client.startTurnCalls[0])
+      const handle = prompt.match(/attachment-video:[a-f0-9]+/)?.[0]
+      expect(handle).toBeTruthy()
+      expect(prompt).not.toContain(attachment.artifactId)
+      const read = (path: string, id: string, start: number) =>
+        callHostMcpTool(root, 'read_media', { path, video: { start, end: start + 1, modalities: ['frames'] } }, id)
+      expect((await read('attachment-video:unknown', 'unknown', 0)).isError).toBe(true)
+      vi.mocked(args.broker.assert).mockRejectedValueOnce(new Error('Read denied'))
+      expect((await read('local.mp4', 'denied', 0)).isError).toBe(true)
+      expect(client.startThreadCalls).toHaveLength(1)
+      const result = await read(handle!, 'video1', 0)
+      expect(result.content).toContainEqual(expect.objectContaining({ type: 'image' }))
+      expect(JSON.stringify(result)).not.toContain(source)
+      expect(approvals).toEqual([{ action: 'decline' }, { action: 'accept', content: {} }, { action: 'decline' }])
+      expect(existsSync(staged)).toBe(false)
+      expect(client.startThreadCalls[1]).toMatchObject({
+        ephemeral: true,
+        sandbox: 'read-only',
+        config: {
+          'features.shell_tool': false,
+          'features.apps': true,
+          'features.plugins': false,
+          apps: {
+            _default: { enabled: false },
+            [connector]: { default_tools_enabled: false, tools: { [metadata]: { approval_mode: 'prompt' } } },
+          },
+        },
+      })
+      client.emit({
+        method: 'item/completed',
+        params: {
+          threadId: 'thread_1',
+          turnId: 'root',
+          item: { id: 'video1', type: 'mcpToolCall', server: 'maestrly', tool: 'read_media', status: 'completed', result },
+        },
+      })
+      await read('local.mp4', 'video2', 2)
+      expect(args.broker.assert).toHaveBeenCalledWith(expect.objectContaining({ action: 'read', resources: ['local.mp4'] }))
+      expect(client.startThreadCalls).toHaveLength(2)
+      expect(views).toHaveLength(2)
+      expect(views[1]).toMatchObject({ threadId: 'thread_2', tool: view, arguments: { source_ref: source, start: 2 } })
+    } finally {
+      client.emit(completedNotification('thread_1', 'root'))
+      await running
+      await closeCodexHostMcpServer()
+    }
+    expect(unsubscribeThread).toHaveBeenCalledWith({ threadId: 'thread_2' }, expect.anything())
+    const card = assistantMessages(conversation.id)[0]?.parts.find((p) => p.type === 'tool' && p.toolCallId === 'video1')
+    expect(card).toMatchObject({ state: { status: 'completed', output: { media: [{ kind: 'video' }] } } })
+    expect(JSON.stringify(card)).not.toContain(source)
+  }, 30000)
 
   it('persists routed tool image ownership before emitting completed tool-state', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'maestrly-codex-tool-image-'))

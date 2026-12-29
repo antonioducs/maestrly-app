@@ -888,6 +888,7 @@ export function renderTranscript(
     includeSkillBodies?: boolean
     /** Replaces the default reference for an image attachment (e.g. one re-sent as a real image block). */
     imageText?: (part: Extract<MessagePart, { type: 'file' }>) => string
+    videoText?: (messageId: string, part: Extract<MessagePart, { type: 'file' }>) => string | null
   } = {}
 ): string {
   const active = activeChatContext(messages)
@@ -907,6 +908,8 @@ export function renderTranscript(
         // Interpreter description accompanies images/media in transcripts: the transcript itself is TEXT only
         // (portable compaction, native thread/session seed); a vision runtime may re-send raw media alongside it.
         if (p.kind === 'image') parts.push(imageText(p))
+        else if (p.kind === 'video' && m.role === 'user' && opts.videoText)
+          parts.push(opts.videoText(m.id, p) ?? transcriptMediaText(p))
         else if (p.kind === 'audio' || p.kind === 'video') parts.push(transcriptMediaText(p))
         else if (p.kind === 'pdf') parts.push(pdfFallbackText(p))
         else if (p.data?.trim()) {
@@ -974,12 +977,14 @@ export function renderNativeSeedTranscript(
   messages: readonly ChatMessage[],
   opts: {
     imageText?: (part: Extract<MessagePart, { type: 'file' }>) => string
+    videoText?: (messageId: string, part: Extract<MessagePart, { type: 'file' }>) => string | null
   } = {}
 ): string {
   return renderTranscript([...messages], {
     maxToolOutputChars: Number.POSITIVE_INFINITY,
     includeSkillBodies: true,
     ...(opts.imageText ? { imageText: opts.imageText } : {}),
+    ...(opts.videoText ? { videoText: opts.videoText } : {}),
   })
 }
 

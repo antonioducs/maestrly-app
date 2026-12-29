@@ -9,7 +9,8 @@
  *   `model_catalog_json` in process argv (see model-catalog-override.ts).
  * - `apps`, `plugins`, and `tool_suggest` are disabled process-wide (in addition to per-thread
  *   `CODEX_NATIVE_INTEGRATIONS_OFF`) so the `codex_apps` remote MCP (`https://chatgpt.com/backend-api/ps/mcp`)
- *   and curated plugin git sync never run for any thread or auth-change broadcast.
+ *   and curated plugin git sync stay off at startup and on auth changes. Only a dedicated video upload
+ *   thread may opt in to a single app, with a per-file approval.
  */
 export const CODEX_SUBSCRIPTION_APP_SERVER_ARGS = [
   'app-server',
@@ -26,8 +27,8 @@ export const CODEX_SUBSCRIPTION_APP_SERVER_ARGS = [
 ] as const
 
 /**
- * ChatGPT apps, native plugins and tool suggestions exist only in Codex: Maestrly never enables them, so switching
- * models never changes what a conversation can do. Sent on every thread Maestrly starts or resumes.
+ * Keep native integrations off on conversation threads, including resumptions and subagents.
+ * Video Understanding uses its own restricted, ephemeral uploader (video-upload.ts).
  */
 export const CODEX_NATIVE_INTEGRATIONS_OFF = {
   'features.apps': false,
