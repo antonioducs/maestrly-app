@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   fake: false,
+  writeOutput: undefined as ((stdout: PassThrough, stderr: PassThrough) => void) | undefined,
   spawns: [] as { file: string; args: string[]; options: any; stdin: string }[],
 }))
 
@@ -24,7 +25,8 @@ vi.mock('node:child_process', async (importOriginal) => {
     child.stdin = new PassThrough()
     child.stdin.on('data', (chunk: Buffer) => (record.stdin += chunk.toString('utf8')))
     child.stdin.on('finish', () => {
-      child.stdout.end('done')
+      h.writeOutput?.(child.stdout, child.stderr)
+      child.stdout.end(h.writeOutput ? undefined : 'done')
       child.stderr.end()
       setImmediate(() => child.emit('close', 0))
     })
@@ -70,6 +72,7 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', realPlatform)
   vi.unstubAllEnvs()
   h.fake = false
+  h.writeOutput = undefined
   h.spawns = []
   rmSync(dir, { recursive: true, force: true })
 })
@@ -172,6 +175,27 @@ describe('bash tool command assembly', () => {
       ['"$env:COMPUTERNAME ok"', 'Set-Content qa-check.txt', 'Get-Content qa-check.txt', 'Get-Location'],
       expect.any(Array),
       command
+    )
+  })
+
+  it.each([false, true])('captures fragmented UTF-8 up to 1 MiB per stream (overflow: %s)', async (overflow) => {
+    h.fake = true
+    const block = Buffer.alloc(1024, 'a')
+    const utf8 = Buffer.from('界')
+    h.writeOutput = (stdout, stderr) => {
+      for (let i = 0; i < 1023; i++) stdout.write(block)
+      stdout.write(block.subarray(3))
+      stdout.write(utf8.subarray(0, 1))
+      stdout.write(utf8.subarray(1))
+      stderr.write(Buffer.alloc(1_048_575, 'b'))
+      stderr.write(overflow ? utf8 : '!')
+      if (overflow) stdout.write('discard')
+    }
+
+    const result = await bashTool.execute({ command: 'echo test' }, context(dir))
+    expect(result.truncated).toBe(overflow)
+    expect(result.output).toBe(
+      'a'.repeat(1_048_573) + '界\n\nstderr:\n' + 'b'.repeat(1_048_575) + (overflow ? '\uFFFD' : '!')
     )
   })
 

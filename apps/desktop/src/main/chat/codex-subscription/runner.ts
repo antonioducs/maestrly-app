@@ -149,6 +149,7 @@ import { WEB_SEARCH_TOOL_NAME } from '../../../shared/web-search'
 import type { GeneratedImageEmission, GeneratedImageUsage, ToolContext } from '../tools/util'
 import { reviewPlanTool } from '../tools/review-plan'
 import { createDeltaCoalescer } from '../delta-coalescer'
+import { createCommandOutputBatcher } from './command-output'
 import {
   activatePreparedCompaction,
   createBackgroundCompactionPrefixNotifier,
@@ -2643,7 +2644,7 @@ export async function runCodexSubscriptionChat(
     message: () => messages[0],
   })
   const coalescer = createDeltaCoalescer(args.emit)
-  const apply = (event: ChatStreamEvent, force = false): void => {
+  const applyNow = (event: ChatStreamEvent, force = false): void => {
     if (event.kind === 'finish' || event.kind === 'error' || event.kind === 'aborted') contextProgress.dispose()
     else if (event.kind === 'compaction') contextProgress.flush()
     if (event.kind === 'text-start' || event.kind === 'reasoning-start') backgroundPrefix.open(event.partId)
@@ -2652,6 +2653,20 @@ export async function runCodexSubscriptionChat(
     if (force || Date.now() - lastPersistAt > 300) persistNow()
     else dirty = true
     coalescer.push(event)
+  }
+  // Batch before folding as well as IPC. All other events, including routed tools, are boundaries.
+  const commands = createCommandOutputBatcher((toolCallId, output) => {
+    try {
+      applyNow({ kind: 'tool-state', messageId: assistantId, toolCallId, state: { status: 'running', output } })
+    } catch {
+      // Timed updates run outside the client's notification error handler. Retry persistence at the next boundary.
+      dirty = true
+      chatDiag({ kind: 'codex-command-progress-failed', conv: args.conversationId })
+    }
+  })
+  const apply = (event: ChatStreamEvent, force = false): void => {
+    commands.flush()
+    applyNow(event, force)
   }
   const contextProgress = createContextProgressPublisher({
     messageId: assistantId,
@@ -3428,10 +3443,6 @@ export async function runCodexSubscriptionChat(
       throw new Error('Codex thread was discarded because the conversation is being closed')
     }
 
-    const progress = new Map<string, string>()
-    // Root commands started and not completed. exec_command answers the model after its yield time and Codex keeps
-    // the process (a GUI app, a server); `item/completed` only comes when it exits, possibly never.
-    const openCommands = new Set<string>()
     const startedText = new Set<string>()
     const startedReasoning = new Set<string>()
     let latestUsage: TokenUsageNotification | null = null
@@ -5091,6 +5102,7 @@ export async function runCodexSubscriptionChat(
         return
       }
       if (rootEvent && method === 'turn/completed') {
+        commands.flush()
         route.activeRootTurn = ''
         args.onTurnControl?.(null)
       }
@@ -5155,7 +5167,6 @@ export async function runCodexSubscriptionChat(
           apply({ kind: 'text-start', messageId: assistantId, partId: itemId })
         }
         if (typeof params.delta === 'string') {
-          progress.set(itemId, (progress.get(itemId) ?? '') + params.delta)
           apply({ kind: 'text-delta', messageId: assistantId, partId: itemId, delta: params.delta })
         }
         return
@@ -5167,7 +5178,6 @@ export async function runCodexSubscriptionChat(
           apply({ kind: 'text-start', messageId: assistantId, partId: itemId })
         }
         if (typeof params.delta === 'string') {
-          progress.set(itemId, (progress.get(itemId) ?? '') + params.delta)
           apply({ kind: 'text-delta', messageId: assistantId, partId: itemId, delta: params.delta })
         }
         return
@@ -5181,7 +5191,6 @@ export async function runCodexSubscriptionChat(
           apply({ kind: 'reasoning-start', messageId: assistantId, partId: itemId })
         }
         if (typeof params.delta === 'string') {
-          progress.set(itemId, (progress.get(itemId) ?? '') + params.delta)
           apply({ kind: 'reasoning-delta', messageId: assistantId, partId: itemId, delta: params.delta })
           emitChatHost(args.conversationId, 'chat:public-summary', {
             messageId: assistantId,
@@ -5192,19 +5201,11 @@ export async function runCodexSubscriptionChat(
         return
       }
       if (method === 'item/commandExecution/outputDelta') {
-        const itemId = typeof params.itemId === 'string' ? params.itemId : 'command'
-        // Clipping each delta bounds the accumulated buffer (memory AND coalescer persistence): server-side exec
-        // may emit MBs of stdout/stderr without any app-server cap.
-        const output = clipPersistedToolOutput(
-          (progress.get(itemId) ?? '') + (typeof params.delta === 'string' ? params.delta : '')
-        )
-        progress.set(itemId, output)
-        apply({
-          kind: 'tool-state',
-          messageId: assistantId,
-          toolCallId: itemId,
-          state: { status: 'running', output },
-        })
+        // Late pipe output must not restart progress while the turn is draining children or stopping.
+        if (!rootAttemptActive || rootTurnTerminal || rootCompletionDecisionStarted || args.signal.aborted) return
+        if (typeof params.itemId === 'string' && typeof params.delta === 'string') {
+          commands.push(params.itemId, params.delta)
+        }
         return
       }
       if (method === 'item/started') {
@@ -5223,7 +5224,7 @@ export async function runCodexSubscriptionChat(
           input: tool.input,
         })
         apply({ kind: 'tool-state', messageId: assistantId, toolCallId: item.id, state: { status: 'running' } })
-        if (item.type === 'commandExecution') openCommands.add(item.id)
+        if (item.type === 'commandExecution') commands.start(item.id)
         return
       }
       if (method === 'item/completed') {
@@ -5231,7 +5232,7 @@ export async function runCodexSubscriptionChat(
         if (!item || typeof item.id !== 'string') return
         if (!rootEvent && (item.type === 'agentMessage' || item.type === 'plan' || item.type === 'reasoning')) return
         inspectItem(item)
-        openCommands.delete(item.id)
+        const progress = commands.finish(item.id)
         if (item.type === 'agentMessage' || item.type === 'plan') {
           if (typeof item.text === 'string' && !startedText.has(item.id)) {
             startedText.add(item.id)
@@ -5289,7 +5290,7 @@ export async function runCodexSubscriptionChat(
           )
         )
           return
-        const output = itemOutput(item, progress.get(item.id) ?? '')
+        const output = itemOutput(item, progress)
         // This is the FINAL state persisted in parts_json. An uncapped exec here (1 MB of pytest output)
         // previously made future transcript reseeding impossible due to the API character limit.
         const finalOutput: ToolOutput =
@@ -5382,6 +5383,7 @@ export async function runCodexSubscriptionChat(
     offNotification = subscribeRootNotifications()
 
     onAbort = (): void => {
+      commands.flush()
       failAutomaticNativeCompaction(args.signal.reason ?? new Error('Codex turn interrupted'), true)
       contextProgress.boundary()
       armRootAbortTimeout()
@@ -5823,6 +5825,7 @@ export async function runCodexSubscriptionChat(
         carryCurrentAttemptUsage(interruptedUsage)
         latestUsage = null
         // compactHistory reads the durable conversation; publish all partial output from the interrupted provider first.
+        commands.flush()
         persistNow()
         if (runtimeProfile.nativeCompactionFirst) {
           const beforeNative = interruptedUsage ? usageTotals(interruptedUsage.tokenUsage.total) : baseline
@@ -6055,8 +6058,8 @@ export async function runCodexSubscriptionChat(
       // Nothing reports these commands once the turn is over: the model already had their output and moved on, so
       // close them with what they printed. A stop instead ends them as aborted (the `aborted` event).
       if (!args.signal.aborted)
-        for (const id of openCommands) {
-          const output = clipPersistedToolOutput(progress.get(id) || '(no output yet)')
+        for (const id of commands.openIds()) {
+          const output = commands.finish(id) || '(no output yet)'
           apply(
             {
               kind: 'tool-state',
@@ -6070,7 +6073,7 @@ export async function runCodexSubscriptionChat(
             true
           )
         }
-      openCommands.clear()
+      commands.dispose()
       const finalUsage = latestUsage as TokenUsageNotification | null
       const usage = withSubagentUsage(
         mainUsage(finalUsage),
@@ -6223,6 +6226,7 @@ export async function runCodexSubscriptionChat(
     // writes. The runner is the lifecycle boundary (delete/truncate/wipe assume no writes outlive it), and
     // final `apply` calls must happen BEFORE coalescer persist/dispose.
     offNotification()
+    commands.dispose()
     await waitForGeneratedImages()
     if (
       threadId &&
