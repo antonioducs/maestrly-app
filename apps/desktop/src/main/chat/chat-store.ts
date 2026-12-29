@@ -35,13 +35,17 @@ import { parseChatReviewReport } from '../../shared/review'
 import { deleteConversationGeneratedImages, deleteGeneratedImages } from './generated-images'
 import { deleteAttachmentImages, deleteConversationAttachmentImages } from './attachment-artifacts'
 import { clipPersistedToolOutput, isPortableCompactionMarker, parseParts } from './message'
+import { CheckpointToolText } from './checkpoint-tool-text'
 import { parseCompactionProgress, parseContextSnapshot } from './context-metadata'
 import {
   clearConversationToolImageMetadata,
+  onEphemeralImageConversationCleanup,
   releaseConversationToolImageMetadata,
   releaseUnreferencedEphemeralToolImages,
   releaseUnreferencedEphemeralToolMedia,
   sanitizeToolOutputForPersistence,
+  sanitizeToolOutputMetadata,
+  sanitizeToolTextForPersistence,
 } from './tool-output'
 import { invalidateBackgroundCompaction } from './background-compaction/invalidation'
 import { forgetConversationPlans, forgetPlansOfMessages } from './plans/store'
@@ -555,12 +559,17 @@ function nextSeq(conversationId: string): number {
   return r.n
 }
 
+const checkpointText = new CheckpointToolText()
+let checkpointDb: ReturnType<typeof getDb> | undefined
+// Includes conversation and workspace cascades as well as ordinary message deletion.
+onEphemeralImageConversationCleanup(() => checkpointText.clear())
+
 /**
- * Tool images are process-local. Keep this last line of defence at the SQL boundary so a future adapter cannot
+ * Tool image bytes live outside SQLite. Keep this last line of defence so a future adapter cannot
  * accidentally put a data URL/base64 field into `parts_json`, even if it arrives through an untyped runtime.
  */
-function persistedParts(parts: MessagePart[]): MessagePart[] {
-  return parts.map((part) => {
+function persistedPartsJson(parts: MessagePart[], cache?: CheckpointToolText): string {
+  const projected = parts.map((part) => {
     if (part.type !== 'tool') return part
     const state = part.state
     if (state.status === 'error') {
@@ -587,18 +596,17 @@ function persistedParts(parts: MessagePart[]): MessagePart[] {
     if (state.status !== 'completed' && state.status !== 'running') return part
     const output = state.output
     if (output === undefined) return part
-    const safeOutput = sanitizeToolOutputForPersistence(output)
+    const value = typeof output === 'string' ? output : output.text
+    const text =
+      cache && state.status === 'completed'
+        ? cache.project(value)
+        : clipPersistedToolOutput(sanitizeToolTextForPersistence(value))
     return {
       ...part,
-      state: {
-        ...state,
-        output:
-          typeof safeOutput === 'string'
-            ? clipPersistedToolOutput(safeOutput)
-            : { ...safeOutput, text: clipPersistedToolOutput(safeOutput.text) },
-      },
+      state: { ...state, output: typeof output === 'string' ? text : { text, ...sanitizeToolOutputMetadata(output) } },
     }
   })
+  return JSON.stringify(projected)
 }
 
 function toolImageRefsFromParts(parts: MessagePart[]): Set<string> {
@@ -797,7 +805,12 @@ export function hasChatToolImageOwner(
  * checkpoint without reordering history.
  */
 export function upsertChatMessage(m: StoredChatMessage): void {
-  const existing = getDb().prepare('SELECT seq, conversation_id FROM chat_messages WHERE id = ?').get(m.id) as
+  const db = getDb()
+  if (checkpointDb !== db) {
+    checkpointText.clear()
+    checkpointDb = db
+  }
+  const existing = db.prepare('SELECT seq, conversation_id FROM chat_messages WHERE id = ?').get(m.id) as
     | { seq: number; conversation_id: string }
     | undefined
   const seq = existing ? existing.seq : nextSeq(m.conversationId)
@@ -807,26 +820,24 @@ export function upsertChatMessage(m: StoredChatMessage): void {
   // A message back under the id of a billed, deleted one: the ledger row has a message again, in whichever
   // conversation it bills.
   if (!existing && historyStatsOrphans.size) {
-    const billed = getDb().prepare('SELECT conversation_id FROM chat_usage_ledger WHERE message_id = ?').get(m.id) as
+    const billed = db.prepare('SELECT conversation_id FROM chat_usage_ledger WHERE message_id = ?').get(m.id) as
       | { conversation_id: string | null }
       | undefined
     if (billed?.conversation_id) noteHistoryStatsLedger(billed.conversation_id)
   }
-  getDb()
-    .prepare(
-      `INSERT INTO chat_messages (id, conversation_id, role, parts_json, meta_json, seq, created_at)
-       VALUES (@id, @conversationId, @role, @parts, @meta, @seq, @createdAt)
-       ON CONFLICT(id) DO UPDATE SET parts_json = excluded.parts_json, meta_json = excluded.meta_json`
-    )
-    .run({
-      id: m.id,
-      conversationId: m.conversationId,
-      role: m.role,
-      parts: JSON.stringify(persistedParts(m.parts)),
-      meta: metaOf(m),
-      seq,
-      createdAt: m.createdAt,
-    })
+  db.prepare(
+    `INSERT INTO chat_messages (id, conversation_id, role, parts_json, meta_json, seq, created_at)
+     VALUES (@id, @conversationId, @role, @parts, @meta, @seq, @createdAt)
+     ON CONFLICT(id) DO UPDATE SET parts_json = excluded.parts_json, meta_json = excluded.meta_json`
+  ).run({
+    id: m.id,
+    conversationId: m.conversationId,
+    role: m.role,
+    parts: persistedPartsJson(m.parts, checkpointText),
+    meta: metaOf(m),
+    seq,
+    createdAt: m.createdAt,
+  })
   noteContextWrite(owner, m.parts)
 }
 
@@ -846,7 +857,7 @@ export function getChatMessage(conversationId: string, messageId: string): Store
 export function updateChatMessageParts(conversationId: string, messageId: string, parts: MessagePart[]): boolean {
   const result = getDb()
     .prepare('UPDATE chat_messages SET parts_json = ? WHERE id = ? AND conversation_id = ?')
-    .run(JSON.stringify(persistedParts(parts)), messageId, conversationId)
+    .run(persistedPartsJson(parts), messageId, conversationId)
   if (result.changes <= 0) return false
   noteContextWrite(conversationId, parts)
   noteHistoryStatsWrite(conversationId, getMessageSeq(messageId))
@@ -1609,8 +1620,9 @@ function chatStoreCachesCurrent(): boolean {
   }
   return !inTransaction()
 }
-/** Drops every read shortcut: for a database changed behind the store's back (a reset, tests). */
+/** Drops all store caches: for a database changed behind the store's back (a reset, tests). */
 export function forgetChatStoreCaches(): void {
+  checkpointText.clear()
   historyStatsPrefixes.clear()
   historyStatsOrphans.clear()
   contextStarts.clear()
