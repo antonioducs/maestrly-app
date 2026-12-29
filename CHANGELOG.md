@@ -5,6 +5,53 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-29
+
+### Added
+
+- **Codex Video Understanding for MP4 and WebM clips**: with a ChatGPT
+  subscription and GPT-6.3 Astra, `read_media` can now inspect MP4 and WebM
+  chat attachments and local files up to 20 MiB with synchronized frames and
+  audio (up to 30 seconds and 12 frames per call), reusing upload references
+  across time-range calls within the turn. Uploads run through an isolated
+  ephemeral thread using a private temporary copy removed after upload (keeping
+  native apps, plugins, and tool suggestions disabled on conversation and
+  subagent threads), enforce normal local read permissions and active-context
+  attachment scoping, and fall back to the configured media interpreter or an
+  omission notice if the connector is unavailable. See
+  [Security model](docs/security-model.md).
+- **Shared chat message queues and bot queue management**: moves chat queue
+  ownership into the desktop main process (`ChatMessageQueue`) so desktop
+  windows and paired phones stay in sync in real time (`queueAdd`, `queueEdit`,
+  `queueMove`, `queueRemove` over the mobile bridge, with automatic fallback for
+  older hosts/phones). Adds up/down reordering for queued desktop chat messages
+  while keeping attachments and structured `@mentions` attached (and showing
+  attachment names when there is no text). Adds `QueueStrip` above the mobile
+  composer for chats, bots, routine runs, and peer threads, plus `queue-manage`
+  support (`PATCH` routes, `editQueued`, and lane-isolated `moveQueued`) to
+  edit, reorder, and remove queued bot messages on desktop and mobile. See
+  [Chat context](docs/chat-context.md) and [Mobile app](docs/mobile.md).
+
+### Changed
+
+- **Dependency maintenance and mobile CI**: bumps `node-forge` from `1.4.5` to
+  `1.5.0` and adds an opt-in `upload-local` option to `.github/workflows/mobile-ios.yml`
+  for building and signing TestFlight uploads on a GitHub-hosted Mac when EAS
+  cloud build capacity is unavailable.
+
+### Fixed
+
+- **iOS computer-pairing crash fix (`mobile-v0.2.1`)**: fixes a Swift bounds
+  trap in `ChunkedDecoder` during direct computer pairing and live updates,
+  rejecting overflowing chunk sizes before CRLF accounting.
+- **Mobile queue stopping and double-flush fixes**: clears waiting local outbox
+  entries when stopping a turn on mobile chats and prevents premature
+  second-message flushes before `runtime.streaming: true` arrives.
+- **Linux runner orphan cleanup with a PID 2 subreaper**: checks `PF_KTHREAD` in
+  `/proc/<pid>/stat` instead of skipping all children of PID 2 so runner jobs
+  still clean up orphaned processes in containers where a subreaper such as
+  `tini` runs as PID 2.
+
 ## [0.53.1] - 2026-12-27
 
 ### Fixed

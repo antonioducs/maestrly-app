@@ -15,6 +15,14 @@ const FIRST_VERSION = '0.1.0'
  * "Bug fixes and improved stability" in every language, so the listing refuses to load instead.
  */
 const RELEASE_NOTES = {
+  '0.3.0': {
+    'en-US': `• See, edit, reorder, and remove queued messages above the message field for chats, bots, routine runs, and peer threads.
+• Chat queues stay synchronized live with your paired computer (older hosts fall back to your phone's local queue).
+• Stopping a chat turn clears waiting local queued messages and prevents duplicate sends while a turn starts.`,
+    'pt-BR': `• Veja, edite, reordene e remova mensagens na fila acima do campo de texto em chats, bots, execuções de rotinas e conversas com outros bots.
+• As filas de chat ficam sincronizadas em tempo real com o computador pareado (hosts antigos usam a fila local do celular).
+• Parar um turno de chat limpa as mensagens pendentes na fila local e evita envios duplicados enquanto o turno inicia.`,
+  },
   '0.2.1': {
     'en-US': '• Fixed a crash on iPhone when pairing with a computer or receiving live updates from it.',
     'pt-BR': '• Corrigimos uma falha que podia fechar o app no iPhone ao parear com um computador ou receber atualizações dele em tempo real.',
