@@ -9,6 +9,17 @@ User-visible changes by version. Downloads are on
 
 ### Added
 
+- **Codex Video Understanding for MP4 and WebM clips**: with a ChatGPT
+  subscription and GPT-6.3 Astra, `read_media` can now inspect MP4 and WebM
+  chat attachments and local files up to 20 MiB with synchronized frames and
+  audio (up to 30 seconds and 12 frames per call), reusing upload references
+  across time-range calls within the turn. Uploads run through an isolated
+  ephemeral thread using a private temporary copy removed after upload (keeping
+  native apps, plugins, and tool suggestions disabled on conversation and
+  subagent threads), enforce normal local read permissions and active-context
+  attachment scoping, and fall back to the configured media interpreter or an
+  omission notice if the connector is unavailable. See
+  [Security model](docs/security-model.md).
 - **Shared chat message queues and bot queue management**: moves chat queue
   ownership into the desktop main process (`ChatMessageQueue`) so desktop
   windows and paired phones stay in sync in real time (`queueAdd`, `queueEdit`,
