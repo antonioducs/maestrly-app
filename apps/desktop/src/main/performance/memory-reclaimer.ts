@@ -11,6 +11,7 @@ import type {
 } from '../../shared/performance'
 import {
   classifyMemoryPressure,
+  MAX_AUTO_HARD_EVICTIONS,
   MEMORY_AUTO_RECLAIM_KEY,
   MEMORY_RECLAIM_RETRY_MS,
   PRESSURE_SAMPLE_INTERVAL_MS,
@@ -59,9 +60,12 @@ let lastWorkingSet = 0
 let lastPressure: PressureLevel = 'normal'
 let lastLimits = memoryPressureLimits(os.totalmem())
 let sweeping = false
+// Continue a bounded pass only on a fresh hard sample. A persistent cache that
+// trims nothing must not take the first slot on every tick and starve later views.
+let pendingHardKeys: Set<string> | null = null
 let pressureSampleSource: PressureSampleSource | null = null
 let samplerTimer: ReturnType<typeof setInterval> | null = null
-let samplerBusy = false
+let samplingFor: ReturnType<typeof setInterval> | null = null
 
 function now(): number {
   return Date.now()
@@ -128,6 +132,7 @@ function emitAutoReclaimChanged(enabled: boolean): void {
 }
 
 function normalizePressureSignal(): void {
+  pendingHardKeys = null
   if (lastPressure === 'normal') return
   lastPressure = 'normal'
   emitPressure({
@@ -166,15 +171,17 @@ function syncPressureSampler(): void {
 }
 
 async function runPressureSample(): Promise<void> {
-  if (samplerBusy || !pressureSampleSource) return
-  samplerBusy = true
+  const timer = samplerTimer
+  if (!timer || samplingFor || !pressureSampleSource) return
+  samplingFor = timer
   try {
     const sample = await pressureSampleSource()
-    if (sample) noteMemorySample(sample)
+    // Disabling reclaim or replacing the source invalidates an outstanding reading.
+    if (sample && timer === samplerTimer) noteMemorySample(sample)
   } catch {
     /* sampling must never terminate the reclaimer */
   } finally {
-    samplerBusy = false
+    if (samplingFor === timer) samplingFor = null
   }
 }
 
@@ -219,6 +226,7 @@ export function registerReclaimable(resource: ReclaimableResource): void {
 
 export function unregisterReclaimable(key: string): void {
   resources.delete(key)
+  pendingHardKeys?.delete(key)
   scheduleMemoryReclaim()
 }
 
@@ -236,9 +244,10 @@ function currentLimits(physicalRamBytes?: number): { soft: number; hard: number 
 }
 
 export function noteMemorySample(sample: MemoryPressureSample): PressureLevel {
-  lastWorkingSet = Math.max(0, sample.workingSetBytes)
+  lastWorkingSet = Number.isFinite(sample.workingSetBytes) ? Math.max(0, sample.workingSetBytes) : 0
   const limits = currentLimits(sample.physicalRamBytes)
   const next = isMemoryAutoReclaimEnabled() ? classifyMemoryPressure(lastWorkingSet, limits) : 'normal'
+  if (next !== 'hard') pendingHardKeys = null
   if (next !== lastPressure) {
     lastPressure = next
     emitPressure({
@@ -247,21 +256,25 @@ export function noteMemorySample(sample: MemoryPressureSample): PressureLevel {
       softLimitBytes: limits.soft,
       hardLimitBytes: limits.hard,
     })
-  } else {
-    lastPressure = next
   }
-  if (next !== 'normal' && isMemoryAutoReclaimEnabled()) void runMemoryReclaim(next)
+  if (next !== 'normal') void runMemoryReclaim(next)
   else scheduleMemoryReclaim()
   return next
 }
 
 async function evictOne(
   resource: ReclaimableResource,
-  generation: ReclaimableResource,
-  mode: PressureLevel
+  mode: PressureLevel,
+  hardPass: Set<string> | null
 ): Promise<{ evicted: boolean; reasons: string[] }> {
-  const first = await resolveProtection(resource)
-  if (first.protected) return { evicted: false, reasons: first.reasons.length ? first.reasons : ['protected'] }
+  function blockers(protection?: ReclaimProtection): string[] | null {
+    if (resources.get(resource.key) !== resource) return ['stale-owner']
+    if (hardPass && hardPass !== pendingHardKeys) return ['pressure-cleared']
+    if (protection?.protected) return protection.reasons.length ? protection.reasons : ['protected']
+    return null
+  }
+  const first = blockers(await resolveProtection(resource))
+  if (first) return { evicted: false, reasons: first }
   let prepared: { ok: boolean; reason?: string }
   try {
     prepared = await resource.prepare()
@@ -269,9 +282,10 @@ async function evictOne(
     return { evicted: false, reasons: ['prepare-failed'] }
   }
   if (!prepared?.ok) return { evicted: false, reasons: [prepared?.reason || 'prepare-denied'] }
-  if (resources.get(resource.key) !== generation) return { evicted: false, reasons: ['stale-owner'] }
-  const second = await resolveProtection(resource)
-  if (second.protected) return { evicted: false, reasons: second.reasons.length ? second.reasons : ['protected'] }
+  const invalidated = blockers()
+  if (invalidated) return { evicted: false, reasons: invalidated }
+  const second = blockers(await resolveProtection(resource))
+  if (second) return { evicted: false, reasons: second }
   try {
     await resource.evict(mode)
   } catch {
@@ -280,28 +294,28 @@ async function evictOne(
   return { evicted: true, reasons: [] }
 }
 
-function candidatesFor(mode: PressureLevel, at = now()): ReclaimableResource[] {
-  const list = [...resources.values()]
-  if (mode === 'normal' || mode === 'soft') {
-    return list
-      .filter((resource) => isExpired(resource, at))
-      .sort((a, b) => {
-        if (a.priority !== b.priority) return a.priority - b.priority
-        return a.lastActiveAt() - b.lastActiveAt()
-      })
-  }
+function candidatesFor(mode: PressureLevel, hardPass: Set<string> | null, at = now()): ReclaimableResource[] {
+  const list = [...resources.values()].filter((resource) =>
+    hardPass ? hardPass.has(resource.key) : mode === 'hard' || isExpired(resource, at)
+  )
   return list.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority
     return a.lastActiveAt() - b.lastActiveAt()
   })
 }
 
-export async function runMemoryReclaim(mode: PressureLevel | 'manual' = 'normal'): Promise<MemoryReclaimResult> {
-  const autoEnabled = isMemoryAutoReclaimEnabled()
-  if (!autoEnabled && mode !== 'manual' && mode !== 'hard') {
-    return { ok: true, evicted: [], skipped: [], pressure: lastPressure }
+function estimateBytes(resource: ReclaimableResource): number | undefined {
+  try {
+    const bytes = resource.estimatedBytes?.()
+    if (bytes != null && Number.isFinite(bytes) && bytes >= 0) return bytes
+  } catch {
+    // A missing estimate cannot establish how much was freed.
   }
-  if (sweeping) {
+  return undefined
+}
+
+export async function runMemoryReclaim(mode: PressureLevel | 'manual' = 'normal'): Promise<MemoryReclaimResult> {
+  if (sweeping || (mode !== 'manual' && !isMemoryAutoReclaimEnabled())) {
     return { ok: true, evicted: [], skipped: [], pressure: lastPressure }
   }
   sweeping = true
@@ -309,30 +323,33 @@ export async function runMemoryReclaim(mode: PressureLevel | 'manual' = 'normal'
   const evicted: string[] = []
   const skipped: Array<{ key: string; reasons: string[] }> = []
   const effective: PressureLevel = mode === 'manual' ? 'hard' : mode
+  if (mode === 'manual') pendingHardKeys = null
+  if (mode === 'hard' && !pendingHardKeys?.size) pendingHardKeys = new Set(resources.keys())
+  const hardPass = mode === 'hard' ? pendingHardKeys : null
+  const softLimit = lastLimits.soft
   let estimatedWorkingSet = lastWorkingSet
   try {
     const at = now()
-    for (const resource of candidatesFor(effective, at)) {
+    for (const resource of candidatesFor(effective, hardPass, at)) {
+      if (hardPass && hardPass !== pendingHardKeys) break
+      hardPass?.delete(resource.key)
       if (effective !== 'hard' && !isExpired(resource, at)) continue
-      const generation = resources.get(resource.key)
-      if (!generation) continue
-      const beforeBytes = Math.max(0, resource.estimatedBytes?.() ?? 0)
-      const result = await evictOne(resource, generation, effective)
-      if (result.evicted) {
-        evicted.push(resource.key)
-        // Credit actual before/after bytes evicted, not the resource's total estimate: partial cache
-        // trimming may leave resident bytes. Resources without estimates retain zero byte credit.
-        const afterBytes = Math.max(0, resource.estimatedBytes?.() ?? 0)
-        estimatedWorkingSet = Math.max(0, estimatedWorkingSet - Math.max(0, beforeBytes - afterBytes))
-      } else skipped.push({ key: resource.key, reasons: result.reasons })
-      if (
-        effective === 'hard' &&
-        estimatedWorkingSet > 0 &&
-        estimatedWorkingSet < lastLimits.soft &&
-        mode !== 'manual'
-      ) {
-        break
+      if (resources.get(resource.key) !== resource) continue
+      const beforeBytes = hardPass ? estimateBytes(resource) : undefined
+      const result = await evictOne(resource, effective, hardPass)
+      if (!result.evicted) {
+        skipped.push({ key: resource.key, reasons: result.reasons })
+        continue
       }
+      evicted.push(resource.key)
+      if (!hardPass) continue
+      // Partial trims only earn the measured delta. Unknown releases still cost a slot.
+      const afterBytes = estimateBytes(resource)
+      if (beforeBytes != null && afterBytes != null && beforeBytes > afterBytes) {
+        estimatedWorkingSet -= beforeBytes - afterBytes
+        if (estimatedWorkingSet < softLimit) break
+      }
+      if (evicted.length >= MAX_AUTO_HARD_EVICTIONS) break
     }
   } finally {
     sweeping = false
@@ -382,7 +399,7 @@ export function getMemoryReclaimerSnapshot(): MemoryReclaimerSnapshot {
     const lastActiveAt = resource.lastActiveAt()
     const deadlineAt = lastActiveAt + resource.coldTtlMs
     nextDeadlineAt = nextDeadlineAt === null ? deadlineAt : Math.min(nextDeadlineAt, deadlineAt)
-    const estimatedBytes = resource.estimatedBytes?.()
+    const estimatedBytes = estimateBytes(resource)
     snapshots.push({
       key: resource.key,
       kind: resource.kind,
@@ -420,7 +437,7 @@ export async function describeReclaimableResources(): Promise<MemoryReclaimerRes
   for (const resource of resources.values()) {
     const protection = await resolveProtection(resource)
     const lastActiveAt = resource.lastActiveAt()
-    const estimatedBytes = resource.estimatedBytes?.()
+    const estimatedBytes = estimateBytes(resource)
     const state = stateOf(resource, protection, at)
     out.push({
       key: resource.key,
@@ -443,7 +460,8 @@ export function disposeMemoryReclaimer(): void {
     samplerTimer = null
   }
   pressureSampleSource = null
-  samplerBusy = false
+  pendingHardKeys = null
+  samplingFor = null
   resources.clear()
   listeners.clear()
   lastSweepAt = null

@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import os from 'node:os'
+import type { ReclaimableResource } from '../../src/main/performance/memory-reclaimer'
+import {
+  acquireAgentActivity,
+  AGENT_LEASE_GRACE_MS,
+  disposeResourceGovernor,
+  resourceNeedsFullSpeed,
+} from '../../src/main/performance/resource-governor'
 
 /**
  * Shared reclaimer sweep semantics (review loop round 7).
@@ -29,11 +36,12 @@ vi.mock('../../src/main/window-ipc', () => ({
 const {
   disposeMemoryReclaimer,
   noteMemorySample,
+  registerPressureSampleSource,
   registerReclaimable,
   runMemoryReclaim,
   setMemoryAutoReclaimEnabledForTests,
 } = await import('../../src/main/performance/memory-reclaimer')
-const { memoryPressureLimits } = await import('../../src/main/performance/policy')
+const { memoryPressureLimits, PRESSURE_SAMPLE_INTERVAL_MS } = await import('../../src/main/performance/policy')
 const { WORKER_IDLE_TTL_MS } = await import('../../src/shared/memory-policy')
 
 const limits = memoryPressureLimits(os.totalmem())
@@ -46,8 +54,166 @@ beforeEach(() => {
 })
 afterEach(() => {
   disposeMemoryReclaimer()
+  disposeResourceGovernor()
   setMemoryAutoReclaimEnabledForTests(null)
   vi.useRealTimers()
+})
+
+function registerWarmResource(key: string, overrides: Partial<ReclaimableResource> = {}): void {
+  const lastActiveAt = Date.now()
+  registerReclaimable({
+    key,
+    kind: 'browser',
+    lastActiveAt: () => lastActiveAt,
+    coldTtlMs: 10 * 60_000,
+    priority: 20,
+    protection: () => ({ protected: false, reasons: [] }),
+    prepare: async () => ({ ok: true }),
+    evict: () => {},
+    ...overrides,
+  })
+}
+
+describe('automatic hard pressure', () => {
+  it('ignores invalid working sets and gives no credit for incomplete estimates', async () => {
+    const evict = vi.fn()
+    registerWarmResource('cache', {
+      kind: 'cache',
+      estimatedBytes: vi.fn().mockReturnValueOnce(limits.hard).mockReturnValue(Number.NaN),
+      evict,
+    })
+    registerWarmResource('unknown', {
+      estimatedBytes: () => {
+        throw new Error('unavailable')
+      },
+      evict,
+    })
+    registerWarmResource('tail', { evict })
+    for (const workingSetBytes of [Infinity, Number.NaN, -1]) {
+      expect(noteMemorySample({ workingSetBytes })).toBe('normal')
+    }
+    noteMemorySample({ workingSetBytes: limits.hard })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(evict).toHaveBeenCalledTimes(2)
+  })
+
+  it('fails closed on protection errors and retries denied resources on a later pass', async () => {
+    const evict = vi.fn()
+    registerWarmResource('unknown', {
+      protection: async () => {
+        throw new Error('unavailable')
+      },
+      evict,
+    })
+    let busy = true
+    registerWarmResource('busy', { prepare: async () => ({ ok: !busy }), evict })
+    registerWarmResource('first')
+    registerWarmResource('second')
+    const initial = await runMemoryReclaim('hard')
+    expect(initial.skipped).toEqual([
+      { key: 'unknown', reasons: ['protection-failed'] },
+      { key: 'busy', reasons: ['prepare-denied'] },
+    ])
+    expect(initial.evicted).toEqual(['first', 'second'])
+    busy = false
+    expect((await runMemoryReclaim('hard')).evicted).toEqual(['busy', 'first'])
+    expect(evict).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for fresh hard samples and advances past persistent zero-credit caches', async () => {
+    const evicted: string[] = []
+    for (const key of ['c', 'd', 'e', 'a', 'b']) {
+      registerWarmResource(key, {
+        evict: () => {
+          evicted.push(key)
+        },
+        ...(key === 'a' || key === 'b' ? { kind: 'cache', priority: 10, estimatedBytes: () => 0 } : {}),
+      })
+    }
+    const physicalRamBytes = 48 * 1024 ** 3
+    const { hard, soft } = memoryPressureLimits(physicalRamBytes)
+    let workingSetBytes = hard
+    const sample = vi.fn(() => ({ physicalRamBytes, workingSetBytes }))
+    registerPressureSampleSource(sample)
+    await vi.advanceTimersByTimeAsync(PRESSURE_SAMPLE_INTERVAL_MS - 1)
+    expect(sample).toHaveBeenCalledTimes(1)
+    expect(evicted).toEqual(['a', 'b'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(evicted).toEqual(['a', 'b', 'c', 'd'])
+    await vi.advanceTimersByTimeAsync(PRESSURE_SAMPLE_INTERVAL_MS)
+    expect(evicted).toEqual(['a', 'b', 'c', 'd', 'e'])
+
+    workingSetBytes = soft
+    await vi.advanceTimersByTimeAsync(PRESSURE_SAMPLE_INTERVAL_MS * 2)
+    expect(evicted).toHaveLength(5)
+    workingSetBytes = hard
+    await vi.advanceTimersByTimeAsync(PRESSURE_SAMPLE_INTERVAL_MS)
+    expect(evicted.slice(5)).toEqual(['a', 'b'])
+  })
+
+  it('protects a full-speed tab during work and grace, including uncapped manual reclaim', async () => {
+    const release = acquireAgentActivity('browser', 'qa', 'game')
+    const prepare = vi.fn(async () => ({ ok: true }))
+    registerWarmResource('game', {
+      protection: () => ({ protected: resourceNeedsFullSpeed('browser', 'qa', 'game'), reasons: ['full-speed'] }),
+      prepare,
+    })
+    for (const key of ['a', 'b', 'c', 'd']) registerWarmResource(key)
+    await vi.advanceTimersByTimeAsync(AGENT_LEASE_GRACE_MS * 2)
+    const auto = await runMemoryReclaim('hard')
+    expect(auto.skipped).toEqual([{ key: 'game', reasons: ['full-speed'] }])
+    expect(auto.evicted).toEqual(['a', 'b'])
+    release()
+    setMemoryAutoReclaimEnabledForTests(false)
+    expect((await runMemoryReclaim('hard')).evicted).toEqual([])
+    await vi.advanceTimersByTimeAsync(AGENT_LEASE_GRACE_MS - 1)
+    const manual = await runMemoryReclaim('manual')
+    expect(manual.skipped).toEqual(auto.skipped)
+    expect(manual.evicted).toEqual(['a', 'b', 'c', 'd'])
+    expect(prepare).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await runMemoryReclaim('manual')).evicted).toContain('game')
+  })
+
+  it('abandons a hard sweep when pressure falls during preparation', async () => {
+    const evict = vi.fn()
+    registerWarmResource('a', {
+      prepare: async () => {
+        noteMemorySample({ workingSetBytes: 0 })
+        return { ok: true }
+      },
+      evict,
+    })
+    registerWarmResource('b', { evict })
+    noteMemorySample({ workingSetBytes: limits.hard })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(evict).not.toHaveBeenCalled()
+  })
+
+  it('does not evict a replacement or a newly protected tab after preparation', async () => {
+    const evict = vi.fn()
+    registerWarmResource('replaced', {
+      evict,
+      protection: vi
+        .fn()
+        .mockReturnValueOnce({ protected: false })
+        .mockImplementationOnce(() => {
+          registerWarmResource('replaced', { evict })
+          return { protected: false }
+        }),
+    })
+    registerWarmResource('game', {
+      evict,
+      prepare: async () => {
+        acquireAgentActivity('browser', 'qa', 'game')
+        return { ok: true }
+      },
+      protection: () => ({ protected: resourceNeedsFullSpeed('browser', 'qa', 'game'), reasons: ['full-speed'] }),
+    })
+    registerWarmResource('eligible')
+    expect((await runMemoryReclaim('hard')).evicted).toEqual(['eligible'])
+    expect(evict).not.toHaveBeenCalled()
+  })
 })
 
 describe('partial eviction accounting', () => {

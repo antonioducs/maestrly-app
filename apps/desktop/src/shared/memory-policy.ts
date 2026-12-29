@@ -39,10 +39,12 @@ export const TOOL_MEDIA_CACHE_TTL_MS = 15 * 60_000
 export const TOOL_MEDIA_CACHE_BUDGET_BYTES = 128 * 1024 * 1024
 export const TOOL_MEDIA_CACHE_HARD_TRIM_BYTES = 32 * 1024 * 1024
 
-export const MEMORY_SOFT_MIN_BYTES = 1024 * 1024 * 1024
-export const MEMORY_SOFT_MAX_BYTES = 2 * 1024 * 1024 * 1024
-export const MEMORY_HARD_MIN_BYTES = 1536 * 1024 * 1024
-export const MEMORY_HARD_MAX_BYTES = 3 * 1024 * 1024 * 1024
+// Preserve the small-device floors and scale through 64 GiB desktops. Cap the
+// aggregate working set even when the host reports much more physical RAM.
+export const MEMORY_SOFT_MIN_BYTES = 1024 ** 3
+export const MEMORY_SOFT_MAX_BYTES = 8 * 1024 ** 3
+export const MEMORY_HARD_MIN_BYTES = 1.5 * 1024 ** 3
+export const MEMORY_HARD_MAX_BYTES = 12 * 1024 ** 3
 export const MEMORY_SOFT_RATIO = 0.12
 export const MEMORY_HARD_RATIO = 0.18
 
@@ -59,7 +61,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 export function memoryPressureLimits(physicalRamBytes: number): { soft: number; hard: number } {
-  const ram = Number.isFinite(physicalRamBytes) && physicalRamBytes > 0 ? physicalRamBytes : MEMORY_SOFT_MAX_BYTES
+  const ram = Number.isFinite(physicalRamBytes) && physicalRamBytes > 0 ? physicalRamBytes : 0
   return {
     soft: Math.round(clamp(ram * MEMORY_SOFT_RATIO, MEMORY_SOFT_MIN_BYTES, MEMORY_SOFT_MAX_BYTES)),
     hard: Math.round(clamp(ram * MEMORY_HARD_RATIO, MEMORY_HARD_MIN_BYTES, MEMORY_HARD_MAX_BYTES)),
