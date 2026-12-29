@@ -1,5 +1,5 @@
 import { nativeImage, type NativeImage, type WebContents } from 'electron'
-import { decode } from 'fast-png'
+import { PNG } from 'pngjs'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as bc from '../../src/main/browser-control'
 import { MAX_EPHEMERAL_IMAGE_BYTES, decodedBase64ByteSize } from '../../src/main/chat/tool-output'
@@ -35,7 +35,7 @@ function makeWebContents(image = frame()) {
 
 function png(data: string) {
   expect(decodedBase64ByteSize(data)).toBeLessThanOrEqual(MAX_EPHEMERAL_IMAGE_BYTES)
-  return decode(Buffer.from(data, 'base64'), { checkCrc: true })
+  return PNG.sync.read(Buffer.from(data, 'base64'), { checkCRC: true })
 }
 
 describe('browser-control screenshot', () => {
@@ -100,6 +100,7 @@ describe('browser-control screenshot', () => {
     const result = png(await bc.screenshot(wc))
 
     expect([result.width, result.height]).toEqual([3, 1])
+    expect(result.colorType).toBe(6)
     expect([...result.data]).toEqual([255, 18, 7, 255, 255, 128, 64, 128, 0, 0, 0, 0])
     expect(slab[0]).toBe(42)
     expect(slab.at(-1)).toBe(99)
@@ -174,7 +175,7 @@ describe('browser-control screenshot', () => {
 
   it('retries from the same bitmap when the first byte estimate is still too large', async () => {
     const image = frame(64, 64)
-    // A solid 64px square encodes to 190 bytes. The initial 36px estimate still takes 113.
+    // The PNG headers dominate at this size, so the first area estimate still exceeds the limit.
     const data = await bc.screenshot(makeWebContents(image).wc, { maxBytes: 85 })
     const result = png(data)
     expect(result.width).toBeLessThan(36)

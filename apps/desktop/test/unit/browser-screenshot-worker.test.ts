@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads'
 import { nativeImage, type NativeImage, type WebContents } from 'electron'
-import { decode } from 'fast-png'
+import { PNG } from 'pngjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screenshot, type ScreenshotOptions } from '../../src/main/browser-control'
 import { encodeScreenshot } from '../../src/main/browser-screenshot'
@@ -19,7 +19,7 @@ function shot(red: number, options?: ScreenshotOptions) {
 }
 
 function pixel(data: string) {
-  return [...decode(Buffer.from(data, 'base64'), { checkCrc: true }).data]
+  return [...PNG.sync.read(Buffer.from(data, 'base64'), { checkCRC: true }).data]
 }
 
 function observeWorkers() {
@@ -40,6 +40,34 @@ describe('browser screenshot worker pool', () => {
     vi.useRealTimers()
     await Promise.all([...new Set(workers())].map((worker) => worker.terminate()))
     vi.restoreAllMocks()
+  })
+
+  it('compresses a noisy gradient near the native PNG size without changing any pixels', async () => {
+    const width = 1000
+    const height = 800
+    const rgba = new Uint8ClampedArray(width * height * 4)
+    let seed = 6723
+    let offset = 0
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        const noise = (seed >>> 24) & 31
+        rgba[offset++] = (200 * x) / width + noise
+        rgba[offset++] = (200 * y) / height + noise
+        rgba[offset++] = 100 + noise
+        rgba[offset++] = 255
+      }
+    }
+    const gradient = image(0)
+    vi.spyOn(gradient, 'getSize').mockReturnValue({ width, height })
+    vi.spyOn(gradient, 'toBitmap').mockReturnValue(Buffer.from(rgba))
+    const encoded = await shot(0, { captureFrame: async () => gradient })
+    const bytes = Buffer.from(encoded, 'base64')
+    // Electron produced ~1.06 MB on Linux. Allow zlib variation, but catch unfiltered output (~1.81 MB).
+    expect(bytes.length).toBeLessThan(1_200_000)
+    const decoded = PNG.sync.read(bytes)
+    expect([decoded.width, decoded.height, decoded.colorType]).toEqual([width, height, 2])
+    expect(decoded.data.equals(Buffer.from(rgba.buffer))).toBe(true)
   })
 
   it('reuses two workers for concurrent captures without crossing replies or errors', async () => {
