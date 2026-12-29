@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { NativeImage, WebContents } from 'electron'
 import { encodeScreenshot } from './browser-screenshot'
 import { MAX_EPHEMERAL_IMAGE_BYTES } from './chat/tool-output'
+import { recordOperationDuration } from './performance/latency'
 import { incrementPerformanceCounter } from './performance/metrics'
 
 /**
@@ -1701,6 +1702,7 @@ export async function screenshot(wc: BrowserPage, opts: ScreenshotOptions = {}):
   return settleBrowserOperation(
     async (signal) => {
       const maxBytes = opts.maxBytes ?? MAX_EPHEMERAL_IMAGE_BYTES
+      const captureStarted = performance.now()
       let image: NativeImage
       try {
         stage = 'browser frame capture'
@@ -1710,12 +1712,17 @@ export async function screenshot(wc: BrowserPage, opts: ScreenshotOptions = {}):
       } catch (error) {
         if (error instanceof BrowserControlInterruptedError && error.reason === 'aborted') throw error
         throw new Error(`${stage} failed: ${String((error as Error)?.message ?? error)}`)
+      } finally {
+        recordOperationDuration('screenshotCapture', performance.now() - captureStarted)
       }
       stage = 'serializing browser screenshot as PNG'
+      const encodeStarted = performance.now()
       try {
         return await encodeScreenshot(image, Math.min(maxBytes, MAX_EPHEMERAL_IMAGE_BYTES), signal)
       } catch (error) {
         throw new Error(`${stage} failed: ${String((error as Error)?.message ?? error)}`)
+      } finally {
+        recordOperationDuration('screenshotEncode', performance.now() - encodeStarted)
       }
     },
     opts,
