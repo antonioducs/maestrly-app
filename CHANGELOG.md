@@ -36,6 +36,10 @@ User-visible changes by version. Downloads are on
 - **Mobile queue stopping and double-flush fixes**: clears waiting local outbox
   entries when stopping a turn on mobile chats and prevents premature
   second-message flushes before `runtime.streaming: true` arrives.
+- **Linux runner orphan cleanup with a PID 2 subreaper**: checks `PF_KTHREAD` in
+  `/proc/<pid>/stat` instead of skipping all children of PID 2 so runner jobs
+  still clean up orphaned processes in containers where a subreaper such as
+  `tini` runs as PID 2.
 
 ## [0.53.1] - 2026-12-27
 
