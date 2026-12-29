@@ -17,7 +17,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { X, Pencil, ArrowDown, Lock } from 'lucide-react'
+import { X, Pencil, ArrowDown, ArrowUp, Lock } from 'lucide-react'
 import {
   COMPOSER_DRAFT_EVENT,
   clearComposerPrefill,
@@ -399,6 +399,16 @@ export function ChatView({
     queueRef.current = resolved
     setQueue(resolved)
   }, [])
+  const moveQueuedMessage = (id: string, offset: -1 | 1) => {
+    setQueueState((current) => {
+      const index = current.findIndex((item) => item.id === id)
+      const target = index + offset
+      if (index < 0 || target < 0 || target >= current.length) return current
+      const next = [...current]
+      ;[next[index], next[target]] = [next[target], next[index]]
+      return next
+    })
+  }
   useEffect(
     () => () => {
       revokeAttachmentPreviews(attachmentsRef.current)
@@ -2302,12 +2312,38 @@ export function ChatView({
                     {t('view.queueCount', { count: queue.length })}
                   </div>
                   <div className="flex flex-col gap-1">
-                    {queue.map((q) => (
+                    {queue.map((q, index) => (
                       <div
                         key={q.id}
                         className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-[13px]"
                       >
-                        <span className="min-w-0 flex-1 truncate text-foreground">{q.text}</span>
+                        <span className="min-w-0 flex-1 truncate text-foreground">
+                          {q.text.trim() ? q.text : q.attachments.map((attachment) => attachment.name).join(', ')}
+                        </span>
+                        {queue.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              title={t('view.queueMoveUp')}
+                              aria-label={t('view.queueMoveUp')}
+                              disabled={index === 0}
+                              onClick={() => moveQueuedMessage(q.id, -1)}
+                              className="rounded p-1 text-muted-foreground enabled:hover:text-foreground disabled:opacity-30"
+                            >
+                              <ArrowUp className="size-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title={t('view.queueMoveDown')}
+                              aria-label={t('view.queueMoveDown')}
+                              disabled={index === queue.length - 1}
+                              onClick={() => moveQueuedMessage(q.id, 1)}
+                              className="rounded p-1 text-muted-foreground enabled:hover:text-foreground disabled:opacity-30"
+                            >
+                              <ArrowDown className="size-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           title={t('view.queueEdit')}

@@ -267,6 +267,38 @@ test('detached standalone stream survives navigation, background source and nati
   await expect.poll(async () => (await api(page, 'chatRuntime', id)).streaming).toBe(false)
 })
 
+test('reordering queued messages in a detached chat changes delivery order after reattaching', async ({ session }) => {
+  const { page, requests } = session
+  await session.newChat('Queue order')
+  await send(page, 'hold-detached-turn')
+  await expect(page.getByText('Detached streaming proof:', { exact: false })).toBeVisible()
+  const child = await detach(session)
+  const up = child.getByRole('button', { name: 'Move message up' })
+  const down = child.getByRole('button', { name: 'Move message down' })
+  await send(child, 'queue A')
+  await expect(child.getByText('1 queued', { exact: true })).toBeVisible()
+  await expect(up).toHaveCount(0)
+  await expect(down).toHaveCount(0)
+  await editor(child).fill('queue B')
+  await pasteImage(child)
+  await editor(child).press('Enter')
+  await send(child, 'queue C')
+  await expect(up).toHaveCount(3)
+  await expect(up.first()).toBeDisabled()
+  await expect(down.last()).toBeDisabled()
+  await up.nth(1).click()
+  await expect(child.getByText(/^queue [ABC]$/)).toHaveText(['queue B', 'queue A', 'queue C'])
+  await down.nth(1).click()
+  await returnToApp(child)
+  await expect(page.getByText(/^queue [ABC]$/)).toHaveText(['queue B', 'queue C', 'queue A'])
+
+  finish(session.held())
+  await expect(page.getByText('Detached reply 4.', { exact: true })).toBeVisible()
+  const delivered = requests.slice(1).map((request) => JSON.stringify(request.messages.at(-1)))
+  expect(delivered).toEqual(['queue B', 'queue C', 'queue A'].map((text) => expect.stringContaining(text)))
+  expect(delivered[0]).toContain('data:image/png;base64,')
+})
+
 test('two detached chats keep independent titles, scoped search, keyboard model selection and explicit return', async ({
   session,
 }) => {
