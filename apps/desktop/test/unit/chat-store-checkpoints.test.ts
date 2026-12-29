@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { closeDb, freshDb, restartDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
 import { getDb, transaction } from '../../src/main/store'
+import { mainTimings, resetMainTimings } from '../../src/main/performance/latency'
 import * as outputStore from '../../src/main/chat/tool-output'
 import { clipPersistedToolOutput } from '../../src/main/chat/message'
 import {
@@ -64,6 +65,19 @@ function checkProjection(m: StoredChatMessage) {
 
 const log = 'compiled 34 modules in 90 ms\n'.repeat(200)
 const dataUrl = 'data:image/png;base64,aGVsbG8='
+
+it('records one persistence duration per attempt, including failed projections', () => {
+  const m = message('measured')
+  resetMainTimings()
+  upsertChatMessage(m)
+  m.parts = [tool('call', log)]
+  upsertChatMessage(m)
+  expect(mainTimings().chatPersist.count).toBe(2)
+  const invalid = tool('invalid', { text: 1 } as unknown as ToolOutput)
+  expect(() => upsertChatMessage({ ...m, parts: [invalid] })).toThrow()
+  expect(mainTimings().chatPersist.count).toBe(3)
+  expect(getChatMessage(m.conversationId, m.id)?.parts).toEqual(m.parts)
+})
 
 it('revalidates mutable parts and multimodal metadata even on text hits', () => {
   const image = { id: 'tool-image:snapshot', mediaType: 'image/png', description: 'first', base64: 'hidden' }

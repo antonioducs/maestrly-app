@@ -9,6 +9,7 @@ import { normalizeForSearch } from '../memory/relevance'
  */
 
 import type { SQLInputValue } from 'node:sqlite'
+import { recordOperationDuration } from '../performance/latency'
 import { getDb, inTransaction } from '../store'
 import type {
   ChatContextSnapshot,
@@ -805,6 +806,15 @@ export function hasChatToolImageOwner(
  * checkpoint without reordering history.
  */
 export function upsertChatMessage(m: StoredChatMessage): void {
+  const started = performance.now()
+  try {
+    writeChatMessage(m)
+  } finally {
+    recordOperationDuration('chatPersist', performance.now() - started)
+  }
+}
+
+function writeChatMessage(m: StoredChatMessage): void {
   const db = getDb()
   if (checkpointDb !== db) {
     checkpointText.clear()
