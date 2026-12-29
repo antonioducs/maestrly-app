@@ -5,6 +5,38 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-29
+
+### Added
+
+- **Shared chat message queues and bot queue management**: moves chat queue
+  ownership into the desktop main process (`ChatMessageQueue`) so desktop
+  windows and paired phones stay in sync in real time (`queueAdd`, `queueEdit`,
+  `queueMove`, `queueRemove` over the mobile bridge, with automatic fallback for
+  older hosts/phones). Adds up/down reordering for queued desktop chat messages
+  while keeping attachments and structured `@mentions` attached (and showing
+  attachment names when there is no text). Adds `QueueStrip` above the mobile
+  composer for chats, bots, routine runs, and peer threads, plus `queue-manage`
+  support (`PATCH` routes, `editQueued`, and lane-isolated `moveQueued`) to
+  edit, reorder, and remove queued bot messages on desktop and mobile. See
+  [Chat context](docs/chat-context.md) and [Mobile app](docs/mobile.md).
+
+### Changed
+
+- **Dependency maintenance and mobile CI**: bumps `node-forge` from `1.4.5` to
+  `1.5.0` and adds an opt-in `upload-local` option to `.github/workflows/mobile-ios.yml`
+  for building and signing TestFlight uploads on a GitHub-hosted Mac when EAS
+  cloud build capacity is unavailable.
+
+### Fixed
+
+- **iOS computer-pairing crash fix (`mobile-v0.2.1`)**: fixes a Swift bounds
+  trap in `ChunkedDecoder` during direct computer pairing and live updates,
+  rejecting overflowing chunk sizes before CRLF accounting.
+- **Mobile queue stopping and double-flush fixes**: clears waiting local outbox
+  entries when stopping a turn on mobile chats and prevents premature
+  second-message flushes before `runtime.streaming: true` arrives.
+
 ## [0.53.1] - 2026-12-27
 
 ### Fixed
