@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { recordOperationDuration, startEventLoopSampler } from '../../src/main/performance/latency'
+import { registerPerformanceIpc } from '../../src/main/performance/ipc'
+import { app, powerMonitor } from 'electron'
 
 /** Electron reports KiB; owned RSS, caches, thresholds, and the reclaimer use bytes. Verify normalization at metrics.ts for totals, webContents attribution, and pressure samples. */
 
@@ -53,9 +56,13 @@ const h = vi.hoisted(() => {
   }
 })
 
-vi.mock('electron', () => ({
-  app: { getAppMetrics: h.getAppMetrics },
-}))
+vi.mock('electron', async () => {
+  const { EventEmitter } = await import('node:events')
+  return {
+    app: Object.assign(new EventEmitter(), { getAppMetrics: h.getAppMetrics }),
+    powerMonitor: new EventEmitter(),
+  }
+})
 
 vi.mock('../../src/main/performance/resource-governor', () => ({
   getResourceGovernorDiagnostics: h.getResourceGovernorDiagnostics,
@@ -74,10 +81,15 @@ vi.mock('../../src/main/performance/memory-reclaimer', () => ({
   describeReclaimableResources: h.describeReclaimableResources,
 }))
 
-const { getPerformanceDiagnostics, registerPerformanceWebContents, unregisterPerformanceWebContents } = await import(
-  '../../src/main/performance/metrics'
-)
-const { registerPerformanceCache, unregisterPerformanceCache } = await import('../../src/main/performance/metrics')
+const {
+  getPerformanceDiagnostics,
+  registerPerformanceWebContents,
+  unregisterPerformanceWebContents,
+  resetPerformanceCounters,
+  incrementPerformanceCounter,
+  registerPerformanceCache,
+  unregisterPerformanceCache,
+} = await import('../../src/main/performance/metrics')
 const { EXTERNAL_RSS_SAMPLE_INTERVAL_MS } = await import('../../src/shared/memory-policy')
 
 // Registration happens once, on module load, and Vitest clears mock history before each test: keep what import did.
@@ -523,5 +535,85 @@ describe('getPerformanceDiagnostics — memory units', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('local timing diagnostics', () => {
+  beforeEach(() => {
+    h.getAppMetrics.mockReturnValue([])
+    resetPerformanceCounters()
+  })
+
+  it('bounds the percentile window while keeping the count and maximum until reset', async () => {
+    incrementPerformanceCounter('ipcSends')
+    for (const ms of [-1, NaN, Infinity, 9000]) recordOperationDuration('screenshotCapture', ms)
+    for (let ms = 1024; ms > 0; ms--) recordOperationDuration('screenshotCapture', ms)
+    recordOperationDuration('screenshotEncode', 1.25)
+    recordOperationDuration('chatPersist', 0)
+
+    const { timings } = await getPerformanceDiagnostics()
+    expect(timings.screenshotCapture).toEqual({
+      count: 1025,
+      percentileSampleCount: 512,
+      p50Ms: 256,
+      p95Ms: 487,
+      p99Ms: 507,
+      maxMs: 9000,
+    })
+    expect(timings.screenshotEncode).toMatchObject({ count: 1, p50Ms: 1.25, maxMs: 1.25 })
+    expect(timings.chatPersist).toMatchObject({ count: 1, p50Ms: 0, maxMs: 0 })
+    expect((await getPerformanceDiagnostics()).timings).toEqual(timings)
+
+    resetPerformanceCounters()
+    const reset = await getPerformanceDiagnostics()
+    expect(reset.counters.ipcSends).toBe(0)
+    for (const summary of Object.values(reset.timings)) {
+      expect(summary).toEqual({
+        count: 0,
+        percentileSampleCount: 0,
+        p50Ms: null,
+        p95Ms: null,
+        p99Ms: null,
+        maxMs: null,
+      })
+    }
+    recordOperationDuration('screenshotCapture', 2)
+    expect((await getPerformanceDiagnostics()).timings.screenshotCapture).toMatchObject({ count: 1, maxMs: 2 })
+  })
+
+  it('samples excess main-loop delay once per stall, excluding reset and suspend gaps', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    try {
+      registerPerformanceIpc({ handle: vi.fn(), mhandle: vi.fn(), on: vi.fn(), mon: vi.fn() })
+      startEventLoopSampler()
+      expect(vi.getTimerCount()).toBe(1)
+      clock.mockReturnValue(102)
+      vi.advanceTimersByTime(100)
+      clock.mockReturnValue(452)
+      vi.advanceTimersByTime(100)
+      expect(h.getAppMetrics).not.toHaveBeenCalled()
+      expect((await getPerformanceDiagnostics()).timings.mainEventLoopStall).toMatchObject({ count: 1, maxMs: 250 })
+
+      clock.mockReturnValue(900)
+      resetPerformanceCounters()
+      vi.advanceTimersByTime(100)
+      powerMonitor.emit('suspend')
+      expect(vi.getTimerCount()).toBe(0)
+      clock.mockReturnValue(90_000)
+      powerMonitor.emit('resume')
+      clock.mockReturnValue(90_100)
+      vi.advanceTimersByTime(100)
+      expect((await getPerformanceDiagnostics()).timings.mainEventLoopStall.count).toBe(0)
+      expect(vi.getTimerCount()).toBe(1)
+      app.emit('will-quit')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      app.emit('will-quit')
+      clock.mockRestore()
+      vi.useRealTimers()
+    }
+    expect(powerMonitor.listenerCount('resume')).toBe(0)
+    expect(powerMonitor.listenerCount('suspend')).toBe(0)
   })
 })

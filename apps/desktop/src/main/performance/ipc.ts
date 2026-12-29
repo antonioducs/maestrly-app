@@ -1,13 +1,20 @@
+import { app, powerMonitor } from 'electron'
+import { startEventLoopSampler, stopEventLoopSampler } from './latency'
 import type { IpcRegistrar } from '../ipc-registrar'
 import { getPerformanceDiagnostics, resetPerformanceCounters } from './metrics'
-import {
-  isMemoryAutoReclaimEnabled,
-  runMemoryReclaim,
-  setMemoryAutoReclaimEnabled,
-} from './memory-reclaimer'
+import { isMemoryAutoReclaimEnabled, runMemoryReclaim, setMemoryAutoReclaimEnabled } from './memory-reclaimer'
 
-/** On-demand local diagnostics. No timer/polling is installed by this surface. */
+/** Only sample timer drift in the background. Full diagnostics remain on demand. */
 export function registerPerformanceIpc(reg: IpcRegistrar): void {
+  startEventLoopSampler()
+  powerMonitor.on('suspend', stopEventLoopSampler)
+  powerMonitor.on('resume', startEventLoopSampler)
+  app.once('will-quit', () => {
+    stopEventLoopSampler()
+    powerMonitor.off('suspend', stopEventLoopSampler)
+    powerMonitor.off('resume', startEventLoopSampler)
+  })
+
   reg.mhandle('performance:diagnostics', () => getPerformanceDiagnostics())
   reg.mhandle('performance:counters-reset', () => {
     resetPerformanceCounters()
