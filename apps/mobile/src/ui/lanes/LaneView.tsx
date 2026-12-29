@@ -1,5 +1,6 @@
 import {
   FLEET_FILES_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
   type FleetBot,
   type FleetPeerThread,
   type FleetRoutineRun,
@@ -31,7 +32,9 @@ import { useServers } from '../../servers/ServersProvider'
 import { useTheme } from '../../theme/ThemeProvider'
 import { fonts, mix } from '../../theme/tokens'
 import { DEMO_SERVER } from '../../demo/demo-source'
-import { ComposerShell, ShownError } from '../composer/Composer'
+import { ComposerShell, ShownError, type ComposerEditing } from '../composer/Composer'
+import { QueueStrip, type QueueStripItem } from '../composer/QueueStrip'
+import { GatewayError } from '../../gateway/client'
 import { confirm } from '../confirm'
 import { botFileAccess } from '../conversation/bot-file-fetch'
 import { ConversationList, type ExtraRow } from '../conversation/ConversationList'
@@ -519,7 +522,11 @@ function LaneConversation({
   extras: ExtraRow[]
   /** Shown instead of the conversation when it has none. */
   placeholder: ReactNode
-  composer: ReactNode
+  composer: (edit: {
+    editing: ComposerEditing | null
+    onCancelEdit: () => void
+    onEdit: (text: string) => Promise<void>
+  }) => ReactNode
 }) {
   const { palette } = useTheme()
   const { t } = useI18n()
@@ -571,7 +578,78 @@ function LaneConversation({
     }),
     [bot, online, focusComposer, inbox, controller, active?.id, laneId, supported.runs, supported.threads]
   )
-  const items = transcript?.items ?? []
+  const rawItems = transcript?.items ?? []
+  const serverQueued = useMemo(
+    () =>
+      rawItems.filter(
+        (item): item is Extract<FleetTranscriptItem, { kind: 'user' }> => item.kind === 'user' && item.queued
+      ),
+    [rawItems]
+  )
+  const items = useMemo(
+    () => rawItems.filter((item) => !(item.kind === 'user' && item.queued)),
+    [rawItems]
+  )
+  const queueManage = features.includes(FLEET_QUEUE_MANAGE_FEATURE) && bot.capabilities.includes(FLEET_QUEUE_MANAGE_FEATURE)
+  const [editing, setEditing] = useState<ComposerEditing | null>(null)
+  useEffect(() => {
+    if (!editing) return
+    if (!serverQueued.some((item) => item.id === editing.itemId)) setEditing(null)
+  }, [editing, serverQueued])
+  const queueItems = useMemo<QueueStripItem[]>(
+    () =>
+      serverQueued.map((item, index) => {
+        const attachments = [
+          ...item.images.map((image) => ({ name: image.name ?? t('user.images.one', { count: 1 }) })),
+          ...(item.files ?? []).map((file) => ({ name: file.name })),
+        ]
+        const status = item.stopped
+          ? t('user.queuedStopped')
+          : bot.status === 'paused'
+            ? t('user.queuedPaused', { name: bot.name })
+            : null
+        return {
+          id: item.id,
+          text: item.text,
+          attachments,
+          status,
+          canEdit: online && queueManage && item.source === 'owner',
+          canMoveUp: online && queueManage && index > 0,
+          canMoveDown: online && queueManage && index < serverQueued.length - 1,
+          canRemove: online,
+          onEdit: () =>
+            setEditing({
+              itemId: item.id,
+              text: item.text,
+              title: t('queue.editing'),
+              saveLabel: t('queue.save'),
+              allowEmpty: attachments.length > 0,
+            }),
+          onMoveUp: queueManage
+            ? () => void controller.moveQueued(bot.id, item.id, 'up', { kind, id: laneId }).catch(() => {})
+            : undefined,
+          onMoveDown: queueManage
+            ? () => void controller.moveQueued(bot.id, item.id, 'down', { kind, id: laneId }).catch(() => {})
+            : undefined,
+          onRemove: () => void controller.removeQueued(bot.id, item.id, { kind, id: laneId }).catch(() => {}),
+        }
+      }),
+    [bot.name, bot.status, controller, bot.id, kind, laneId, online, queueManage, serverQueued, t]
+  )
+  const onEditQueued = useCallback(
+    async (text: string) => {
+      if (!editing) return
+      try {
+        await controller.editQueued(bot.id, editing.itemId, text, { kind, id: laneId })
+      } catch (cause) {
+        throw new Error(
+          cause instanceof GatewayError && cause.status === 409 ? t('queue.error.conflict') : t('queue.error.failed')
+        )
+      }
+      setEditing(null)
+    },
+    [bot.id, controller, editing, kind, laneId, t]
+  )
   const thinking =
     live && !items.some((item) => (item.kind === 'assistant' || item.kind === 'reasoning') && item.streaming)
 
@@ -616,7 +694,14 @@ function LaneConversation({
     <ConversationContext.Provider value={context}>
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         {list}
-        {own ? composer : null}
+        {own ? <QueueStrip items={queueItems} editingId={editing?.itemId ?? null} /> : null}
+        {own
+          ? composer({
+              editing,
+              onCancelEdit: () => setEditing(null),
+              onEdit: onEditQueued,
+            })
+          : null}
       </KeyboardAvoidingView>
     </ConversationContext.Provider>
   )
@@ -632,6 +717,9 @@ function LaneComposer({
   blocked,
   stopLabel,
   above,
+  editing,
+  onCancelEdit,
+  onEdit,
 }: {
   bot: FleetBot
   lane: LaneRef
@@ -642,6 +730,9 @@ function LaneComposer({
   blocked: string | null
   stopLabel: string
   above?: ReactNode
+  editing?: ComposerEditing | null
+  onCancelEdit?: () => void
+  onEdit?: (text: string) => Promise<void>
 }) {
   const { t } = useI18n()
   const controller = useFleetController()
@@ -657,6 +748,9 @@ function LaneComposer({
         placeholder={placeholder}
         filesEnabled={features.includes(FLEET_FILES_FEATURE) && bot.capabilities.includes(FLEET_FILES_FEATURE)}
         setup={null}
+        editing={editing}
+        onCancelEdit={onCancelEdit}
+        onEdit={onEdit}
         stopLabel={working ? stopLabel : null}
         onStop={() => controller.cancelLane(bot.id, lane.id)}
         onSend={async (text, files) => {
@@ -836,7 +930,7 @@ function RunLane({ bot, run }: { bot: FleetBot; run: FleetRoutineRun }) {
         live={state === 'running'}
         extras={extras}
         placeholder={placeholder}
-        composer={
+        composer={(editProps) => (
           <LaneComposer
             bot={bot}
             lane={{ kind: 'run', id: run.id }}
@@ -845,8 +939,9 @@ function RunLane({ bot, run }: { bot: FleetBot; run: FleetRoutineRun }) {
             working={state === 'running'}
             blocked={working ? t('runs.composer.working') : null}
             stopLabel={t('runs.actions.stop')}
+            {...editProps}
           />
-        }
+        )}
       />
       <Actions title={title} open={actions} onClose={() => setActions(false)} actions={list} />
     </>
@@ -989,7 +1084,7 @@ function ThreadLane({ bot, thread }: { bot: FleetBot; thread: FleetPeerThread })
             <ThreadReport thread={thread} />
           </>
         }
-        composer={
+        composer={(editProps) => (
           <LaneComposer
             bot={bot}
             lane={{ kind: 'thread', id: thread.id }}
@@ -999,8 +1094,9 @@ function ThreadLane({ bot, thread }: { bot: FleetBot; thread: FleetPeerThread })
             blocked={null}
             stopLabel={t('threads.actions.stop', { name: bot.name })}
             above={state === 'paused' ? <Paused bot={bot} thread={thread} /> : null}
+            {...editProps}
           />
-        }
+        )}
       />
       <Actions title={thread.title} open={actions} onClose={() => setActions(false)} actions={list} />
     </>

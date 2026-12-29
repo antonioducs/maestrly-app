@@ -472,6 +472,47 @@ it("edits the owner's last message once per key, on the bot's own route", async 
   expect((await h.request('POST', route, { text: 'Edited' })).status).toBe(400)
 })
 
+it('announces queue-manage in moreFeatures and gates queued message edits and reorders by capability', async () => {
+  const without = await harness(Date.now, { environments: true })
+  const meta = await (await without.request('GET', '/v1/meta')).json()
+  expect(meta.features.length).toBeLessThanOrEqual(20)
+  expect(meta.moreFeatures).toContain('queue-manage')
+
+  const refused = await without.request('PATCH', `/v1/bots/${without.bot.id}/messages/in-1`, { text: 'Updated' })
+  expect(refused.status).toBe(426)
+  expect((await refused.json()).code).toBe('PROTOCOL_INCOMPATIBLE')
+
+  const patches: Array<{ path: string; body: unknown }> = []
+  const supported = await harness(Date.now, {
+    environments: true,
+    instanceCapabilities: ['queue-manage'],
+    instanceRoutes: (req, res) => {
+      if (req.method === 'PATCH' && req.url?.includes('/inputs/')) {
+        const chunks: Buffer[] = []
+        req.on('data', (chunk) => chunks.push(chunk))
+        req.on('end', () => {
+          patches.push({ path: req.url ?? '', body: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+          res.statusCode = 204
+          res.end()
+        })
+        return true
+      }
+      return false
+    },
+  })
+  const editRes = await supported.request('PATCH', `/v1/bots/${supported.bot.id}/messages/in-1`, {
+    text: 'Revised queued text',
+  })
+  expect(editRes.status).toBe(204)
+  const moveRes = await supported.request('PATCH', `/v1/bots/${supported.bot.id}/messages/in-1`, { move: 'up' })
+  expect(moveRes.status).toBe(204)
+  expect(patches).toEqual([
+    { path: `/v1/bots/${supported.bot.id}/inputs/in-1`, body: { text: 'Revised queued text' } },
+    { path: `/v1/bots/${supported.bot.id}/inputs/in-1`, body: { move: 'up' } },
+  ])
+  expect((await supported.request('PATCH', `/v1/bots/${supported.bot.id}/messages/in-1`, {})).status).toBe(400)
+})
+
 it('blocks fleet addresses from the public API, pairing, and screen upgrades', async () => {
   const { WebSocket } = await import('ws')
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-network-'))

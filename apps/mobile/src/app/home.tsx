@@ -1,4 +1,9 @@
-import { FLEET_MESSAGE_EDIT_FEATURE, type FleetBot, type FleetTranscriptItem } from '@maestrly/bot-fleet-protocol'
+import {
+  FLEET_MESSAGE_EDIT_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
+  type FleetBot,
+  type FleetTranscriptItem,
+} from '@maestrly/bot-fleet-protocol'
 import { Redirect, router } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KeyboardAvoidingView, type TextInputInstance, View } from 'react-native'
@@ -18,8 +23,9 @@ import { useServers, type Current } from '../servers/ServersProvider'
 import { useTheme } from '../theme/ThemeProvider'
 import { ChatConversation } from '../ui/chat/ChatConversation'
 import { NewChat } from '../ui/chat/NewChat'
-import { Composer } from '../ui/composer/Composer'
+import { Composer, type ComposerEditing } from '../ui/composer/Composer'
 import { LockedNotice } from '../ui/composer/LockedNotice'
+import { QueueStrip, type QueueStripItem } from '../ui/composer/QueueStrip'
 import { ConnectionBanner } from '../ui/ConnectionBanner'
 import { botFileAccess } from '../ui/conversation/bot-file-fetch'
 import { BotTitle, ChatTitle, ConversationHeader, NewChatTitle } from '../ui/conversation/ConversationHeader'
@@ -82,23 +88,116 @@ function BotConversation({ bot }: { bot: FleetBot }) {
   const focusComposer = useCallback(() => input.current?.focus(), [])
   const { t } = useI18n()
   const serverEdits = useFleet(selectEditFeature)
+  const features = useFleet(selectFeatures)
   const items = useFleet(useCallback((state: FleetState) => state.transcripts[bot.id]?.items ?? null, [bot.id]))
-  const queued = useFleet(
-    useCallback((state: FleetState) => state.outbox.some((entry) => entry.botId === bot.id), [bot.id])
+  const botOutbox = useFleet(
+    useCallback((state: FleetState) => state.outbox.filter((entry) => entry.botId === bot.id), [bot.id])
   )
+  const pendingOutbox = useMemo(
+    () =>
+      botOutbox
+        .filter((entry) => entry.state !== 'failed')
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    [botOutbox]
+  )
+  const serverQueued = useMemo(
+    () =>
+      (items ?? []).filter(
+        (item): item is Extract<FleetTranscriptItem, { kind: 'user' }> => item.kind === 'user' && item.queued
+      ),
+    [items]
+  )
+  const queueManage = features.includes(FLEET_QUEUE_MANAGE_FEATURE) && bot.capabilities.includes(FLEET_QUEUE_MANAGE_FEATURE)
+  const queued = botOutbox.length > 0 || serverQueued.length > 0
   // As on a computer: the owner's last message, while the bot is idle with nothing waiting to be sent.
   const editableId =
     serverEdits && bot.capabilities.includes(FLEET_MESSAGE_EDIT_FEATURE) && bot.status === 'idle' && !queued
       ? editableItemId(items ?? [], 'bot')
       : null
-  const [editing, setEditing] = useState<{ itemId: string; text: string } | null>(null)
-  const startEdit = useCallback((itemId: string, text: string) => setEditing({ itemId, text }), [])
+  const [editing, setEditing] = useState<
+    (ComposerEditing & { kind: 'last' | 'server-queue' | 'outbox' }) | null
+  >(null)
+  useEffect(() => {
+    if (!editing || editing.kind === 'last') return
+    const exists =
+      editing.kind === 'server-queue'
+        ? serverQueued.some((item) => item.id === editing.itemId)
+        : pendingOutbox.some((entry) => entry.id === editing.itemId && entry.state === 'waiting')
+    if (!exists) setEditing(null)
+  }, [editing, pendingOutbox, serverQueued])
+  const startEdit = useCallback(
+    (itemId: string, text: string) => setEditing({ kind: 'last', itemId, text }),
+    []
+  )
   const edit = useMemo(
     () => (editableId ? { itemId: editableId, start: startEdit } : undefined),
     [editableId, startEdit]
   )
+  const queueItems = useMemo<QueueStripItem[]>(() => {
+    const rows: QueueStripItem[] = []
+    serverQueued.forEach((item, index) => {
+      const attachments = [
+        ...item.images.map((image) => ({ name: image.name ?? t('user.images.one', { count: 1 }) })),
+        ...(item.files ?? []).map((file) => ({ name: file.name })),
+      ]
+      const status = item.stopped
+        ? t('user.queuedStopped')
+        : bot.status === 'paused'
+          ? t('user.queuedPaused', { name: bot.name })
+          : null
+      rows.push({
+        id: item.id,
+        text: item.text,
+        attachments,
+        status,
+        canEdit: online && queueManage && item.source === 'owner' && !isComposerLocked(bot),
+        canMoveUp: online && queueManage && index > 0,
+        canMoveDown: online && queueManage && index < serverQueued.length - 1,
+        canRemove: online,
+        onEdit: () =>
+          setEditing({
+            kind: 'server-queue',
+            itemId: item.id,
+            text: item.text,
+            title: t('queue.editing'),
+            saveLabel: t('queue.save'),
+            allowEmpty: attachments.length > 0,
+          }),
+        onMoveUp: queueManage ? () => void controller.moveQueued(bot.id, item.id, 'up').catch(() => {}) : undefined,
+        onMoveDown: queueManage ? () => void controller.moveQueued(bot.id, item.id, 'down').catch(() => {}) : undefined,
+        onRemove: () => void controller.removeQueued(bot.id, item.id).catch(() => {}),
+      })
+    })
+    const waitingIds = pendingOutbox.filter((entry) => entry.state === 'waiting').map((entry) => entry.id)
+    for (const entry of pendingOutbox) {
+      const waitIndex = waitingIds.indexOf(entry.id)
+      const isWaiting = entry.state === 'waiting'
+      rows.push({
+        id: entry.id,
+        text: entry.text,
+        attachments: entry.attachments,
+        status: entry.state === 'sending' ? t('outbox.sending') : t('outbox.waiting'),
+        canEdit: isWaiting && !isComposerLocked(bot),
+        canMoveUp: isWaiting && waitIndex > 0,
+        canMoveDown: isWaiting && waitIndex >= 0 && waitIndex < waitingIds.length - 1,
+        canRemove: isWaiting,
+        onEdit: () =>
+          setEditing({
+            kind: 'outbox',
+            itemId: entry.id,
+            text: entry.text,
+            title: t('queue.editing'),
+            saveLabel: t('queue.save'),
+            allowEmpty: entry.attachments.length > 0,
+          }),
+        onMoveUp: () => void controller.moveOutbox(entry.id, 'up'),
+        onMoveDown: () => void controller.moveOutbox(entry.id, 'down'),
+        onRemove: () => void controller.deleteOutbox(entry.id),
+      })
+    }
+    return rows
+  }, [bot, controller, online, pendingOutbox, queueManage, serverQueued, t])
   // --- Its side conversations: routine runs and conversations with other bots, each in a tab of its own. ---
-  const features = useFleet(selectFeatures)
   const { runs: runsApart, threads: threadsApart } = lanesSupported(features, bot)
   const [pane, setPane] = useState<LanePane>('conversation')
   const search = useConversationSearch()
@@ -208,6 +307,7 @@ function BotConversation({ bot }: { bot: FleetBot }) {
         <>
           <Transcript bot={bot} />
           {files.supported ? <FilesFullBanner bot={bot} usage={files.usage} /> : null}
+          <QueueStrip items={queueItems} editingId={editing && editing.kind !== 'last' ? editing.itemId : null} />
           {isComposerLocked(bot) ? (
             <LockedNotice bot={bot} />
           ) : (
@@ -228,6 +328,24 @@ function BotConversation({ bot }: { bot: FleetBot }) {
               onCancelEdit={() => setEditing(null)}
               onEdit={async (text) => {
                 if (!editing) return
+                if (editing.kind === 'outbox') {
+                  await controller.editOutbox(editing.itemId, text)
+                  setEditing(null)
+                  return
+                }
+                if (editing.kind === 'server-queue') {
+                  try {
+                    await controller.editQueued(bot.id, editing.itemId, text)
+                  } catch (cause) {
+                    throw new Error(
+                      cause instanceof GatewayError && cause.status === 409
+                        ? t('queue.error.conflict')
+                        : t('queue.error.failed')
+                    )
+                  }
+                  setEditing(null)
+                  return
+                }
                 try {
                   await controller.edit(bot.id, editing.itemId, text)
                 } catch (cause) {

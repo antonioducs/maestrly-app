@@ -248,6 +248,22 @@ export const mobilePlanOptionsSchema = z.object({
 })
 export type MobilePlanOptions = z.infer<typeof mobilePlanOptionsSchema>
 
+/** A file attached to a queued chat message, summarized for display above the composer. */
+export const mobileQueuedAttachmentSchema = z.object({
+  name: z.string().max(200),
+  kind: z.enum(['image', 'pdf', 'text', 'audio', 'video']).catch('text'),
+})
+export type MobileQueuedAttachment = z.infer<typeof mobileQueuedAttachmentSchema>
+
+/** A message waiting in the host's queue for the current turn or compaction to end. */
+export const mobileQueuedMessageSchema = z.object({
+  id,
+  text: z.string().max(100_000),
+  attachments: z.array(mobileQueuedAttachmentSchema).max(20).optional(),
+  createdAt: fleetTimestampSchema,
+})
+export type MobileQueuedMessage = z.infer<typeof mobileQueuedMessageSchema>
+
 export const mobileRuntimeSchema = z.object({
   streaming: z.boolean(),
   compacting: z.boolean(),
@@ -259,6 +275,8 @@ export const mobileRuntimeSchema = z.object({
       quality: z.enum(['measured', 'estimated']),
     })
     .nullable(),
+  /** Messages queued on the host for this chat; absent from hosts that predate shared chat queues. */
+  queue: z.array(mobileQueuedMessageSchema).max(200).optional(),
 })
 export type MobileRuntime = z.infer<typeof mobileRuntimeSchema>
 
@@ -451,6 +469,41 @@ export const MOBILE_CHANNELS = {
       })
       .strict(),
     result: z.object({ status: z.enum(['started', 'duplicate']) }),
+  },
+  /**
+   * Sends a message immediately when the chat is idle, or appends it to the host's shared queue while a turn or
+   * compaction runs. Hosts that predate it answer `unknown-channel`, and phones fall back to `send` + local outbox.
+   */
+  queueAdd: {
+    channel: 'mobile:v1:conversation:queue:add',
+    args: z
+      .object({
+        conversationId: id,
+        text: z.string().max(100_000),
+        attachments: z.array(mobileAttachmentSchema).max(8),
+        /** The phone's id for this message: a resend of the same id is not admitted twice. */
+        clientId: z.uuid(),
+      })
+      .strict(),
+    result: z.object({ id, status: z.enum(['started', 'queued', 'duplicate']) }),
+  },
+  /** Edits a queued message's text in place, keeping its attachments and position. */
+  queueEdit: {
+    channel: 'mobile:v1:conversation:queue:edit',
+    args: z.object({ conversationId: id, itemId: id, text: z.string().max(100_000) }).strict(),
+    result: z.null(),
+  },
+  /** Moves a queued message one place up or down; the top message goes next. */
+  queueMove: {
+    channel: 'mobile:v1:conversation:queue:move',
+    args: z.object({ conversationId: id, itemId: id, direction: z.enum(['up', 'down']) }).strict(),
+    result: z.null(),
+  },
+  /** Removes a queued message from the host's queue before its turn starts. */
+  queueRemove: {
+    channel: 'mobile:v1:conversation:queue:remove',
+    args: z.object({ conversationId: id, itemId: id }).strict(),
+    result: z.null(),
   },
   /**
    * The person's last message, edited while no turn runs: the conversation is cut from that message, which keeps its

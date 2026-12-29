@@ -306,4 +306,41 @@ describe('demo server', () => {
     expect(juno.files).toEqual([])
     expect(juno.usage).toMatchObject({ usedBytes: 0, count: 0 })
   })
+
+  it('edits, reorders and deletes queued bot messages before their turns start', async () => {
+    const source = createDemoSource({ stepMs: 0, autoplay: false })
+    const events = listen(source)
+    const meta = await source.call('meta')
+    expect([...meta.features, ...(meta.moreFeatures ?? [])]).toContain('queue-manage')
+    const atlas = (await source.call('botsList')).bots.find((bot) => bot.id === 'atlas')
+    expect(atlas?.capabilities).toContain('queue-manage')
+
+    // Atlas begins waiting for a permission approval, so new owner messages queue behind it.
+    const key = (n: number) => `00000000-0000-4000-8000-00000000001${n}`
+    const r1 = await source.call('botMessageSend', {
+      params: { id: 'atlas' },
+      body: { text: 'First queued', idempotencyKey: key(1), attachments: [] },
+    })
+    const r2 = await source.call('botMessageSend', {
+      params: { id: 'atlas' },
+      body: { text: 'Second queued', idempotencyKey: key(2), attachments: [] },
+    })
+    const r3 = await source.call('botMessageSend', {
+      params: { id: 'atlas' },
+      body: { text: 'Third queued', idempotencyKey: key(3), attachments: [] },
+    })
+    expect([r1.queued, r2.queued, r3.queued]).toEqual([true, true, true])
+
+    events.length = 0
+    await source.call('botMessagePatch', { params: { id: 'atlas', inputId: r2.itemId }, body: { text: 'Second edited' } })
+    await source.call('botMessagePatch', { params: { id: 'atlas', inputId: r2.itemId }, body: { move: 'up' } })
+    await source.call('botMessageDelete', { params: { id: 'atlas', inputId: r3.itemId } })
+
+    expect(events.filter((event) => event.type === 'transcript.reset')).toHaveLength(3)
+    const { items } = await source.call('botTranscript', { params: { id: 'atlas' }, query: { limit: 50 } })
+    const queuedTexts = items
+      .filter((item): item is Extract<(typeof items)[number], { kind: 'user' }> => item.kind === 'user' && !!item.queued)
+      .map((item) => item.text)
+    expect(queuedTexts).toEqual(['Second edited', 'First queued'])
+  })
 })

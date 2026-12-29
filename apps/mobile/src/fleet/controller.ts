@@ -23,7 +23,15 @@ import type { KeyValueStore } from '../servers/registry'
 import { sentMediaType, type OutboxAttachment } from './attachments'
 import type { NewBotRequest } from './create-bot'
 import { laneKey, type LaneRef } from './lanes'
-import { afterSendFailure, MissingFileError, nextToSend, outboxEntriesSchema, type OutboxEntry } from './outbox'
+import {
+  afterSendFailure,
+  editOutboxEntry,
+  MissingFileError,
+  moveOutboxEntry,
+  nextToSend,
+  outboxEntriesSchema,
+  type OutboxEntry,
+} from './outbox'
 import type { EventHandlers, FleetSource } from './source'
 import { fleetReducer, initialFleetState, type FleetAction, type FleetState, type LanesSeen } from './state'
 
@@ -707,6 +715,33 @@ export function createFleetController(
     },
     deleteOutbox(id: string) {
       return setOutbox(state.outbox.filter((item) => item.id !== id))
+    },
+    editOutbox(id: string, text: string) {
+      return setOutbox(editOutboxEntry(state.outbox, id, text))
+    },
+    moveOutbox(id: string, direction: 'up' | 'down') {
+      return setOutbox(moveOutboxEntry(state.outbox, id, direction))
+    },
+    /** Removes a queued message from the bot's server queue before its turn starts. */
+    async removeQueued(botId: string, itemId: string, lane: LaneRef | null = null) {
+      await source.call('botMessageDelete', { params: { id: botId, inputId: itemId.replace(/^input:/, '') } })
+      await (lane ? loadLane(botId, lane) : loadLatest(botId))
+    },
+    /** Edits a queued owner message's text in place on the bot (`queue-manage`). */
+    async editQueued(botId: string, itemId: string, text: string, lane: LaneRef | null = null) {
+      await source.call('botMessagePatch', {
+        params: { id: botId, inputId: itemId.replace(/^input:/, '') },
+        body: { text },
+      })
+      await (lane ? loadLane(botId, lane) : loadLatest(botId))
+    },
+    /** Moves a queued message one place up or down on the bot (`queue-manage`). */
+    async moveQueued(botId: string, itemId: string, direction: 'up' | 'down', lane: LaneRef | null = null) {
+      await source.call('botMessagePatch', {
+        params: { id: botId, inputId: itemId.replace(/^input:/, '') },
+        body: { move: direction },
+      })
+      await (lane ? loadLane(botId, lane) : loadLatest(botId))
     },
     /**
      * The owner's last message, edited (`message-edit`): the bot's conversation is cut from it and the new text runs

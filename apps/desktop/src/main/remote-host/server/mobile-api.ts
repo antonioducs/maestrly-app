@@ -24,6 +24,7 @@ import {
   type MobileEventPayload,
   type MobileLists,
   type MobilePlan,
+  type MobileQueuedMessage,
   type MobileResult,
   type MobileRuntime,
   type MobileSubscriptionProviderKind,
@@ -44,6 +45,7 @@ import {
   type ChatModelMeta,
   type ChatPermissionEvent,
   type ChatPermissionRequest,
+  type ChatQueuedMessage,
   type ChatRuntimeState,
   type ChatSkillsState,
   type ChatStreamEvent,
@@ -228,6 +230,23 @@ export function mobilePlan(plan: HostPlan | null | undefined): MobilePlan | null
   }
 }
 
+function mobileQueue(entries: readonly ChatQueuedMessage[] | null | undefined): MobileQueuedMessage[] {
+  if (!entries?.length) return []
+  return entries.slice(0, 200).map((entry: ChatQueuedMessage) => ({
+    id: entry.id,
+    text: entry.text.slice(0, 100_000),
+    ...(entry.attachments?.length
+      ? {
+          attachments: entry.attachments.slice(0, 20).map((attachment) => ({
+            name: attachment.name.slice(0, 200),
+            kind: attachment.kind,
+          })),
+        }
+      : {}),
+    createdAt: iso(entry.createdAt),
+  }))
+}
+
 /** One conversation a phone has open: its latest messages, live, and what it was last sent of them. */
 class OpenConversation {
   messages: ChatMessage[] = []
@@ -236,6 +255,7 @@ class OpenConversation {
   streaming = false
   compacting = false
   plan: MobileRuntime['plan'] = null
+  queue: MobileQueuedMessage[] = []
   /** The JSON of each item last sent, to send only what changed. */
   sent = new Map<string, string>()
   lastRuntime = ''
@@ -315,6 +335,10 @@ export class MobileApi {
       },
       page: (value) => this.page(value.conversationId, value.before),
       send: (value) => this.send(value),
+      queueAdd: (value) => this.queueAdd(value),
+      queueEdit: (value) => this.queueEdit(value),
+      queueMove: (value) => this.queueMove(value),
+      queueRemove: (value) => this.queueRemove(value),
       edit: (value) => this.edit(value),
       stop: async (value) => {
         await this.call('chat:stop', value.conversationId)
@@ -500,6 +524,7 @@ export class MobileApi {
     open.streaming = runtime?.streaming === true
     open.compacting = runtime?.compacting === true
     open.plan = mobilePlan(plan)
+    open.queue = mobileQueue(runtime?.queuedMessages)
     open.permissions.clear()
     for (const request of runtime?.pendingPermissions ?? []) this.addPermission(open, request)
     const items = this.items(open)
@@ -584,6 +609,79 @@ export class MobileApi {
     return { status: 'started' }
   }
 
+  private async queueAdd(args: MobileArgs<'queueAdd'>): Promise<MobileResult<'queueAdd'>> {
+    const open = this.open.get(args.conversationId)
+    if (wasSent(args.conversationId, args.clientId)) return { id: args.clientId, status: 'duplicate' }
+    let result: { ok?: boolean; id?: string; status?: 'started' | 'queued' | 'duplicate'; error?: string } | null
+    try {
+      result = (await this.call('chat:queue:enqueue', {
+        conversationId: args.conversationId,
+        text: args.text,
+        attachments: args.attachments.map(chatAttachment),
+        clientId: args.clientId,
+        sendIfIdle: true,
+      })) as { ok?: boolean; id?: string; status?: 'started' | 'queued' | 'duplicate'; error?: string } | null
+    } catch (error) {
+      throw new MobileApiError(
+        (error as { code?: unknown }).code === 'invalid-attachment' ? 'invalid-attachment' : 'send-failed',
+        error instanceof Error ? error.message : String(error)
+      )
+    }
+    if (result?.error?.startsWith(BLOCKED_BY_HOOK))
+      throw new MobileApiError('blocked-by-hook', result.error.slice(BLOCKED_BY_HOOK.length))
+    if (!result?.ok) {
+      if (result?.error === 'bot-locked' || (await this.heldByBot(args.conversationId)))
+        throw new MobileApiError('bot-locked', result?.error ?? 'The bot holds this chat')
+      throw new MobileApiError(result?.error ?? 'send-failed', result?.error ?? 'The message was not sent')
+    }
+    noteSent(args.conversationId, args.clientId)
+    const status = result.status ?? 'queued'
+    if (open && status === 'started') this.refetch(open)
+    return { id: result.id ?? args.clientId, status }
+  }
+
+  private async queueEdit(args: MobileArgs<'queueEdit'>): Promise<MobileResult<'queueEdit'>> {
+    const result = (await this.call('chat:queue:edit', args.conversationId, args.itemId, args.text)) as {
+      ok?: boolean
+      error?: string
+    } | null
+    if (!result?.ok) {
+      if (result?.error === 'bot-locked' || (await this.heldByBot(args.conversationId)))
+        throw new MobileApiError('bot-locked', 'The bot holds this chat')
+      throw new MobileApiError(result?.error ?? 'queue-edit-failed', result?.error ?? 'Could not edit queued message')
+    }
+    return null
+  }
+
+  private async queueMove(args: MobileArgs<'queueMove'>): Promise<MobileResult<'queueMove'>> {
+    const result = (await this.call('chat:queue:move', args.conversationId, args.itemId, args.direction)) as {
+      ok?: boolean
+      error?: string
+    } | null
+    if (!result?.ok) {
+      if (result?.error === 'bot-locked' || (await this.heldByBot(args.conversationId)))
+        throw new MobileApiError('bot-locked', 'The bot holds this chat')
+      throw new MobileApiError(result?.error ?? 'queue-move-failed', result?.error ?? 'Could not move queued message')
+    }
+    return null
+  }
+
+  private async queueRemove(args: MobileArgs<'queueRemove'>): Promise<MobileResult<'queueRemove'>> {
+    const result = (await this.call('chat:queue:remove', args.conversationId, args.itemId)) as {
+      ok?: boolean
+      error?: string
+    } | null
+    if (!result?.ok) {
+      if (result?.error === 'bot-locked' || (await this.heldByBot(args.conversationId)))
+        throw new MobileApiError('bot-locked', 'The bot holds this chat')
+      throw new MobileApiError(
+        result?.error ?? 'queue-remove-failed',
+        result?.error ?? 'Could not remove queued message'
+      )
+    }
+    return null
+  }
+
   /** As on a computer: only the person's last message, while no turn runs; the host keeps its attachments. */
   private async edit(args: MobileArgs<'edit'>): Promise<MobileResult<'edit'>> {
     const messageId = args.itemId.slice(0, args.itemId.lastIndexOf(':'))
@@ -593,7 +691,8 @@ export class MobileApi {
       }) as Promise<ChatHistoryPage>,
       this.call('chat:runtime', args.conversationId) as Promise<ChatRuntimeState>,
     ])
-    if (runtime?.streaming || runtime?.compacting) throw new MobileApiError('busy', 'A turn is running')
+    if (runtime?.streaming || runtime?.compacting || (runtime?.queuedMessages?.length ?? 0) > 0)
+      throw new MobileApiError('busy', 'A turn is running')
     const messages = page?.messages ?? []
     let last: ChatMessage | undefined
     for (let index = messages.length - 1; index >= 0 && !last; index--)
@@ -1143,7 +1242,7 @@ export class MobileApi {
           quality: snapshot.quality,
         }
     }
-    return { streaming: open.streaming, compacting: open.compacting, plan: open.plan, context }
+    return { streaming: open.streaming, compacting: open.compacting, plan: open.plan, context, queue: open.queue }
   }
 
   // ---- What the host pushes ----
@@ -1154,6 +1253,12 @@ export class MobileApi {
       return this.delta(channel.slice('chat:delta:'.length), payload as ChatStreamEvent)
     if (channel.startsWith('chat:permission:'))
       return this.permission(channel.slice('chat:permission:'.length), payload as ChatPermissionEvent)
+    if (channel.startsWith('chat:queue:')) {
+      const open = this.open.get(channel.slice('chat:queue:'.length))
+      if (!open) return
+      open.queue = mobileQueue(payload as ChatQueuedMessage[])
+      return this.schedule(open)
+    }
     if (channel === 'conversation:attention') {
       const value = payload as { conversationId?: unknown; attention?: unknown } | null
       // A conversation open on the phone is on its screen: what it asks for is already seen.
@@ -1237,6 +1342,7 @@ export class MobileApi {
         open.messages = mergePendingChatQuestions(page?.messages ?? [], open.id, runtime?.pendingQuestions ?? [])
         open.streaming = runtime?.streaming === true
         open.compacting = runtime?.compacting === true
+        open.queue = mobileQueue(runtime?.queuedMessages)
         this.schedule(open)
       } catch (error) {
         this.deps.log('warn', `Mobile mirror could not reload ${open.id}: ${(error as Error).message}`)

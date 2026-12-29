@@ -9,6 +9,7 @@ import type { PluginScope } from './plugins'
 import type { WebSearchConfig } from './web-search'
 import type { ImageGenProvider } from './image-generation'
 import type { ChatBehavior } from './conversation-experience'
+import type { StructuredAgentMentionDraft } from './chat-agent-mentions'
 
 export type ChatRole = 'user' | 'assistant'
 
@@ -1316,6 +1317,30 @@ export type ChatPermissionEvent =
   | { kind: 'request'; request: ChatPermissionRequest }
   | { kind: 'resolved'; requestId: string; toolCallId?: string; decision: 'allow' | 'deny' }
 
+export interface ChatQueuedAttachmentSummary {
+  name: string
+  kind: ChatAttachmentKind
+  mediaType: string
+}
+
+/** Lightweight summary of a message waiting in the host's chat queue, broadcast to renderers and phones. */
+export interface ChatQueuedMessage {
+  id: string
+  text: string
+  attachments: ChatQueuedAttachmentSummary[]
+  agentMentions: StructuredAgentMentionDraft[]
+  createdAt: number
+}
+
+/** Full queued entry returned when a desktop composer pops a message back into the input field for editing. */
+export interface ChatQueuedMessagePayload {
+  id: string
+  text: string
+  attachments: ChatAttachmentInput[]
+  agentMentions: StructuredAgentMentionDraft[]
+  createdAt: number
+}
+
 export interface ChatRuntimeState {
   streaming: boolean
   /** Manual/preflight compaction, including its native binding cleanup. */
@@ -1323,6 +1348,8 @@ export interface ChatRuntimeState {
   backgroundCompaction?: BackgroundCompactionStatus
   pendingPermissions: ChatPermissionRequest[]
   pendingQuestions: PendingChatQuestion[]
+  /** Messages waiting in the host's queue for the current turn or compaction to end. */
+  queuedMessages?: ChatQueuedMessage[]
 
   midTurnSteering: boolean
   liveReasoningUpdate: boolean

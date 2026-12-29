@@ -74,6 +74,58 @@ export function nextChatsToSend(
   return [...next.values()]
 }
 
+/** Edits a waiting or failed outbox entry's text in place, keeping its attachments and queue position. */
+export function editChatOutboxEntry(entries: ChatOutboxEntry[], id: string, text: string): ChatOutboxEntry[] {
+  return entries.map((entry) => {
+    if (entry.id !== id || entry.state === 'sending') return entry
+    if (!text.trim() && entry.attachments.length === 0) return entry
+    return { ...entry, text }
+  })
+}
+
+/**
+ * Moves a waiting outbox entry one place up or down within its conversation, updating timestamps so both list order
+ * and `nextChatsToSend` preserve the new order across restarts.
+ */
+export function moveChatOutboxEntry(
+  entries: ChatOutboxEntry[],
+  id: string,
+  direction: 'up' | 'down'
+): ChatOutboxEntry[] {
+  const target = entries.find((entry) => entry.id === id)
+  if (target?.state !== 'waiting') return entries
+  const siblings = entries
+    .filter(
+      (entry) =>
+        entry.serverId === target.serverId &&
+        entry.conversationId === target.conversationId &&
+        entry.state === 'waiting'
+    )
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const pos = siblings.findIndex((entry) => entry.id === id)
+  const swapPos = pos + (direction === 'up' ? -1 : 1)
+  if (pos < 0 || swapPos < 0 || swapPos >= siblings.length) return entries
+  const times = siblings
+    .map((entry) => Date.parse(entry.createdAt))
+    .map((ms) => (Number.isFinite(ms) ? ms : Date.now()))
+    .sort((a, b) => a - b)
+  for (let i = 1; i < times.length; i++) {
+    if (times[i] <= times[i - 1]) times[i] = times[i - 1] + 1
+  }
+  const reordered = [...siblings]
+  ;[reordered[pos], reordered[swapPos]] = [reordered[swapPos], reordered[pos]]
+  const updatedById = new Map<string, ChatOutboxEntry>(
+    reordered.map((entry, index) => [entry.id, { ...entry, createdAt: new Date(times[index]).toISOString() }])
+  )
+  const slotIds = new Set(siblings.map((entry) => entry.id))
+  let cursor = 0
+  return entries.map((entry) => {
+    if (!slotIds.has(entry.id)) return entry
+    const next = updatedById.get(reordered[cursor++].id)!
+    return next
+  })
+}
+
 const failed = (entry: ChatOutboxEntry, error: ChatOutboxErrorKey): ChatOutboxEntry => ({
   ...entry,
   state: 'failed',

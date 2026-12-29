@@ -217,6 +217,7 @@ function fakeBot(botId: string, slot: number) {
       queued: true,
     })),
     deleteInput: vi.fn(async (_id: string) => {}),
+    patchQueuedInput: vi.fn(async (_id: string, _value: unknown) => {}),
     editInput: vi.fn(async (_id: string, _value: FleetEditMessageRequest) => ({
       inputId: `edit-${botId}`,
       itemId: `input:edit-${botId}`,
@@ -561,6 +562,7 @@ describe('instance control HTTP', () => {
       'runtime-updates',
       'desktop-bridge',
       'message-edit',
+      'queue-manage',
       'video-screens',
       'bot-move',
       'mcp-test-detail',
@@ -1043,6 +1045,14 @@ describe('bot routes', () => {
       status: 200,
     },
     { method: 'DELETE', path: 'inputs/in-1', call: 'deleteInput', args: ['in-1'], status: 204 },
+    {
+      method: 'PATCH',
+      path: 'inputs/in-1',
+      body: { text: 'Updated queued', move: 'up' },
+      call: 'patchQueuedInput',
+      args: ['in-1', { text: 'Updated queued', move: 'up' }],
+      status: 204,
+    },
     {
       method: 'POST',
       path: 'inputs/in-1/edit',

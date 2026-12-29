@@ -51,10 +51,12 @@ import {
   fleetTakeoverReleaseRequestSchema,
   fleetUiOpenRequestSchema,
   fleetEditMessageRequestSchema,
+  fleetPatchQueuedMessageRequestSchema,
   FLEET_FILES_MANAGE_FEATURE,
   fleetFileSettingsSchema,
   fleetFilesDeleteRequestSchema,
   FLEET_MESSAGE_EDIT_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
   FLEET_REASONING_QUERY,
   FLEET_ROUTINE_CONVERSATIONS_FEATURE,
   FLEET_PEER_CONVERSATIONS_FEATURE,
@@ -674,6 +676,19 @@ export function registerFleetClientIpc(reg: IpcRegistrar): void {
   scoped.mhandle('fleet:removeQueuedMessage', (fleet, _event, botId: unknown, inputId: unknown) =>
     fleet.call('botMessageDelete', { params: { id: id.parse(botId), inputId: opaqueId.parse(inputId) } })
   )
+  scoped.mhandle('fleet:patchQueuedMessage', async (fleet, _event, botId: unknown, inputId: unknown, patch: unknown) => {
+    const params = { id: id.parse(botId), inputId: opaqueId.parse(inputId) }
+    const body = fleetPatchQueuedMessageRequestSchema.parse(patch)
+    if (!fleet.hasFeature(FLEET_QUEUE_MANAGE_FEATURE)) throw new Error(FLEET_EDIT_UNSUPPORTED)
+    const bot = await fleet.call('botGet', { params: { id: params.id } })
+    if (!bot.capabilities.includes(FLEET_QUEUE_MANAGE_FEATURE)) throw new Error(FLEET_EDIT_UNSUPPORTED)
+    try {
+      await fleet.call('botMessagePatch', { params, body })
+    } catch (error) {
+      if (error instanceof FleetClientError && error.status === 409) throw new Error(FLEET_EDIT_CONFLICT)
+      throw error
+    }
+  })
   // The owner's last message, edited: the bot's conversation is cut from it and the new text runs as a new turn. The
   // message keeps its attachments.
   scoped.mhandle('fleet:editMessage', async (fleet, _event, botId: unknown, inputId: unknown, text: unknown) => {

@@ -1007,6 +1007,11 @@ export default {
     stoppedHint:
       'You stopped this conversation. It waits until you write here: your message goes first, then this one. Remove it to discard it.',
     removeQueued: 'Remove queued message',
+    moveQueuedUp: 'Move queued message up',
+    moveQueuedDown: 'Move queued message down',
+    editQueued: 'Edit queued message',
+    editQueuedHint: 'Updates this queued message before its turn starts.',
+    saveQueued: 'Save',
     edit: {
       action: 'Edit and resend',
       hint: "The bot's reply to this message, and everything after it, will be replaced.",

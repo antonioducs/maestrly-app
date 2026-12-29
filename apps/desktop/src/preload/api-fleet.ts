@@ -62,6 +62,7 @@ import type {
   FleetHostInfo,
   FleetInboxItem,
   FleetInteractionResolution,
+  FleetPatchQueuedMessageRequest,
   FleetPatchBotRequest,
   FleetPatchRoutineRequest,
   FleetPeerMessage,
@@ -591,6 +592,13 @@ export const fleetApi = {
     ipcRenderer.invoke('fleet:prepareMedia', serverId, botId, fileId),
   fleetRemoveQueuedMessage: (serverId: FleetServerId, botId: string, inputId: string): Promise<void> =>
     ipcRenderer.invoke('fleet:removeQueuedMessage', serverId, botId, inputId),
+  /** Edits or reorders a queued message before its turn starts (feature `queue-manage`). */
+  fleetPatchQueuedMessage: (
+    serverId: FleetServerId,
+    botId: string,
+    inputId: string,
+    patch: FleetPatchQueuedMessageRequest
+  ): Promise<void> => ipcRenderer.invoke('fleet:patchQueuedMessage', serverId, botId, inputId, patch),
   /** Edits the owner's last message (feature `message-edit`): the conversation is cut there and runs again. */
   fleetEditMessage: (
     serverId: FleetServerId,

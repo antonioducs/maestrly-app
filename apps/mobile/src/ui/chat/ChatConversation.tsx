@@ -14,8 +14,9 @@ import { useI18n } from '../../i18n'
 import { useServers } from '../../servers/ServersProvider'
 import { useTheme } from '../../theme/ThemeProvider'
 import { confirm } from '../confirm'
-import { ComposerShell } from '../composer/Composer'
+import { ComposerShell, type ComposerEditing } from '../composer/Composer'
 import { OutboxRow } from '../composer/OutboxRow'
+import { QueueStrip, type QueueStripItem } from '../composer/QueueStrip'
 import { ConversationList, type ExtraRow } from '../conversation/ConversationList'
 import { ConversationContext, type ConversationContextValue } from '../conversation/CueCard'
 import { Icon } from '../icons'
@@ -92,16 +93,37 @@ export function ChatConversation({ conversationId }: { conversationId: string })
   }, [chats, conversationId])
 
   const items = view?.items ?? []
+  const hostQueue = runtime?.queue ?? []
+  const pendingOutbox = useMemo(
+    () => outbox.filter((entry) => entry.state !== 'failed').sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    [outbox]
+  )
+  const failedOutbox = useMemo(() => outbox.filter((entry) => entry.state === 'failed'), [outbox])
   const botState = botChatState(conversation)
   const held = botState === 'held'
   // As on a computer: the person's last message, while no turn runs, nothing waits to be sent, and the chat is theirs.
-  const editableId = !busy && outbox.length === 0 && !held ? editableItemId(items, 'chat') : null
-  const [editing, setEditing] = useState<{ itemId: string; text: string } | null>(null)
+  const editableId =
+    !busy && outbox.length === 0 && hostQueue.length === 0 && !held ? editableItemId(items, 'chat') : null
+  const [editing, setEditing] = useState<
+    (ComposerEditing & { kind: 'last' | 'host-queue' | 'outbox' }) | null
+  >(null)
   // A chat its bot takes back closes an edit in progress.
   useEffect(() => {
     if (held) setEditing(null)
   }, [held])
-  const startEdit = useCallback((itemId: string, text: string) => setEditing({ itemId, text }), [])
+  // If a queued message being edited starts or is removed elsewhere, close the edit bar.
+  useEffect(() => {
+    if (!editing || editing.kind === 'last') return
+    const exists =
+      editing.kind === 'host-queue'
+        ? hostQueue.some((item) => item.id === editing.itemId)
+        : pendingOutbox.some((entry) => entry.id === editing.itemId && entry.state === 'waiting')
+    if (!exists) setEditing(null)
+  }, [editing, hostQueue, pendingOutbox])
+  const startEdit = useCallback(
+    (itemId: string, text: string) => setEditing({ kind: 'last', itemId, text }),
+    []
+  )
   const edit = useMemo(
     () => (editableId ? { itemId: editableId, start: startEdit } : undefined),
     [editableId, startEdit]
@@ -193,6 +215,63 @@ export function ChatConversation({ conversationId }: { conversationId: string })
     if (!plan) setPlanOpen(false)
   }, [plan])
 
+  const queueItems = useMemo<QueueStripItem[]>(() => {
+    const rows: QueueStripItem[] = []
+    if (!held) {
+      hostQueue.forEach((entry, index) => {
+        rows.push({
+          id: entry.id,
+          text: entry.text,
+          attachments: entry.attachments,
+          canEdit: online,
+          canMoveUp: online && index > 0,
+          canMoveDown: online && index < hostQueue.length - 1,
+          canRemove: online,
+          onEdit: () =>
+            setEditing({
+              kind: 'host-queue',
+              itemId: entry.id,
+              text: entry.text,
+              title: t('queue.editing'),
+              saveLabel: t('queue.save'),
+              allowEmpty: (entry.attachments?.length ?? 0) > 0,
+            }),
+          onMoveUp: () => void chats.moveQueued(conversationId, entry.id, 'up').catch(() => {}),
+          onMoveDown: () => void chats.moveQueued(conversationId, entry.id, 'down').catch(() => {}),
+          onRemove: () => void chats.removeQueued(conversationId, entry.id).catch(() => {}),
+        })
+      })
+    }
+    const waitingIds = pendingOutbox.filter((entry) => entry.state === 'waiting').map((entry) => entry.id)
+    for (const entry of pendingOutbox) {
+      const waitIndex = waitingIds.indexOf(entry.id)
+      const isWaiting = entry.state === 'waiting'
+      rows.push({
+        id: entry.id,
+        text: entry.text,
+        attachments: entry.attachments,
+        status: entry.state === 'sending' ? t('outbox.sending') : !online ? t('outbox.waiting') : null,
+        canEdit: isWaiting,
+        canMoveUp: isWaiting && waitIndex > 0,
+        canMoveDown: isWaiting && waitIndex >= 0 && waitIndex < waitingIds.length - 1,
+        canRemove: isWaiting,
+        onEdit: () =>
+          setEditing({
+            kind: 'outbox',
+            itemId: entry.id,
+            text: entry.text,
+            title: t('queue.editing'),
+            saveLabel: t('queue.save'),
+            allowEmpty: entry.attachments.length > 0,
+          }),
+        onMoveUp: () => void chats.moveOutbox(entry.id, 'up'),
+        onMoveDown: () => void chats.moveOutbox(entry.id, 'down'),
+        onRemove: () => void chats.deleteOutbox(entry.id),
+      })
+    }
+    return rows
+  }, [chats, conversationId, held, hostQueue, online, pendingOutbox, t])
+
   const extras = useMemo<ExtraRow[]>(() => {
     const rows: ExtraRow[] = []
     if (plan)
@@ -200,7 +279,7 @@ export function ChatConversation({ conversationId }: { conversationId: string })
         key: `plan:${plan.version}`,
         node: <PlanCard plan={plan} draftKey={planDraftKey} onOpen={() => setPlanOpen(true)} onDecide={decidePlan} />,
       })
-    for (const entry of outbox)
+    for (const entry of failedOutbox)
       rows.push({
         key: entry.id,
         node: (
@@ -214,7 +293,7 @@ export function ChatConversation({ conversationId }: { conversationId: string })
         ),
       })
     return rows
-  }, [plan, planDraftKey, decidePlan, outbox, online, busy, chats, t])
+  }, [plan, planDraftKey, decidePlan, failedOutbox, online, busy, chats, t])
 
   const thinking =
     !!runtime?.streaming &&
@@ -246,6 +325,7 @@ export function ChatConversation({ conversationId }: { conversationId: string })
           }
         />
       </View>
+      <QueueStrip items={queueItems} editingId={editing && editing.kind !== 'last' ? editing.itemId : null} />
       {held && conversation?.bot ? (
         <BotHeldNotice conversationId={conversationId} bot={conversation.bot} online={online} />
       ) : (
@@ -275,6 +355,23 @@ export function ChatConversation({ conversationId }: { conversationId: string })
           onCancelEdit={() => setEditing(null)}
           onEdit={async (text) => {
             if (!editing) return
+            if (editing.kind === 'outbox') {
+              await chats.editOutbox(editing.itemId, text)
+              setEditing(null)
+              return
+            }
+            if (editing.kind === 'host-queue') {
+              try {
+                await chats.editQueued(conversationId, editing.itemId, text)
+              } catch (cause) {
+                const code = cause instanceof MobileBridgeError ? cause.code : null
+                throw new Error(
+                  code === 'not-found' ? t('queue.error.conflict') : t('queue.error.failed')
+                )
+              }
+              setEditing(null)
+              return
+            }
             try {
               await chats.edit(conversationId, editing.itemId, text)
             } catch (cause) {

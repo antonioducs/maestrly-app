@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, HardDrive, Loader2, Pencil, Wrench, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, HardDrive, Loader2, Pencil, Wrench, X } from 'lucide-react'
 import {
   FLEET_MESSAGE_EDIT_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
   type FleetBot,
   type FleetFilesUsage,
   type FleetRoutine,
@@ -112,6 +113,8 @@ function ShowOnComputer({ onClick }: { onClick: () => void }) {
 function BotMessageEditor({
   value,
   allowEmpty,
+  hint,
+  submitLabel,
   onChange,
   onCancel,
   onSubmit,
@@ -119,6 +122,8 @@ function BotMessageEditor({
   value: string
   /** The message keeps its attachments, so it may lose its text. */
   allowEmpty: boolean
+  hint?: string
+  submitLabel?: string
   onChange: (value: string) => void
   onCancel: () => void
   onSubmit: () => void
@@ -152,7 +157,7 @@ function BotMessageEditor({
         }}
         className="max-h-[240px] w-full resize-none overflow-y-auto bg-transparent text-sm focus-visible:outline-none"
       />
-      <p className="mt-1 text-xs text-muted-foreground">{t('transcript.edit.hint')}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{hint ?? t('transcript.edit.hint')}</p>
       <div className="mt-1.5 flex justify-end gap-2">
         <button
           type="button"
@@ -167,21 +172,29 @@ function BotMessageEditor({
           disabled={!sendable}
           className="rounded-md bg-indigo-500 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-indigo-400 disabled:opacity-50"
         >
-          {t('transcript.edit.send')}
+          {submitLabel ?? t('transcript.edit.send')}
         </button>
       </div>
     </div>
   )
 }
 
-/** Editing the owner's last message: offered on the one message that may be edited. */
+/** Editing the owner's last message or a queued message in place. */
 export interface RowEdit {
   editable: boolean
+  queued?: boolean
   draft: string | null
   onStart: () => void
   onChange: (value: string) => void
   onCancel: () => void
   onSubmit: () => void
+}
+
+/** Reordering controls for a queued bot message (`queue-manage`). */
+export interface QueuedOrderControls {
+  canMoveUp: boolean
+  canMoveDown: boolean
+  onMove: (direction: 'up' | 'down') => void
 }
 
 /** One item of a bot's transcript: of its own conversation, or of a routine run's. */
@@ -196,6 +209,7 @@ export function TranscriptRow({
   searchQuery,
   currentSearchMatch,
   edit,
+  queuedOrder,
   onInterfaceSend,
   routineSchedule,
   repeatedRoutine,
@@ -214,6 +228,7 @@ export function TranscriptRow({
   searchQuery?: string
   currentSearchMatch?: boolean
   edit?: RowEdit
+  queuedOrder?: QueuedOrderControls
   /** Sends what a generated interface asks to send as the owner; absent while the bot cannot take messages. */
   onInterfaceSend?: (text: string) => void
   /** A routine run: how its routine runs, when known. */
@@ -321,6 +336,8 @@ export function TranscriptRow({
           <BotMessageEditor
             value={edit.draft}
             allowEmpty={item.images.length > 0 || (item.files?.length ?? 0) > 0}
+            hint={edit.queued ? t('transcript.editQueuedHint') : undefined}
+            submitLabel={edit.queued ? t('transcript.saveQueued') : undefined}
             onChange={edit.onChange}
             onCancel={edit.onCancel}
             onSubmit={edit.onSubmit}
@@ -356,7 +373,7 @@ export function TranscriptRow({
           </p>
         )}
         <span className="mt-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">
-          {edit?.editable && (
+          {edit?.editable && !item.queued && (
             <button
               type="button"
               title={t('transcript.edit.action')}
@@ -376,6 +393,41 @@ export function TranscriptRow({
                 </span>
               ) : (
                 t(item.attachmentError ? 'files.notSent' : 'transcript.queued')
+              )}
+              {queuedOrder && (
+                <>
+                  <button
+                    type="button"
+                    title={t('transcript.moveQueuedUp')}
+                    aria-label={t('transcript.moveQueuedUp')}
+                    disabled={!queuedOrder.canMoveUp}
+                    className="rounded p-0.5 enabled:hover:text-foreground disabled:opacity-30"
+                    onClick={() => queuedOrder.onMove('up')}
+                  >
+                    <ArrowUp className="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title={t('transcript.moveQueuedDown')}
+                    aria-label={t('transcript.moveQueuedDown')}
+                    disabled={!queuedOrder.canMoveDown}
+                    className="rounded p-0.5 enabled:hover:text-foreground disabled:opacity-30"
+                    onClick={() => queuedOrder.onMove('down')}
+                  >
+                    <ArrowDown className="size-3" />
+                  </button>
+                </>
+              )}
+              {edit?.editable && (
+                <button
+                  type="button"
+                  title={t('transcript.editQueued')}
+                  aria-label={t('transcript.editQueued')}
+                  className="rounded p-0.5 hover:text-foreground"
+                  onClick={edit.onStart}
+                >
+                  <Pencil className="size-3" />
+                </button>
               )}
               <button
                 type="button"
@@ -687,17 +739,20 @@ export function BotConversation({
   const transcriptItems = transcript?.items
   const visibleItems = useMemo(() => visibleTranscriptItems(transcriptItems ?? []), [transcriptItems])
 
-  // --- Editing the owner's last message, like a chat's: the bot's conversation runs again from it. ---
+  // --- Editing the owner's last message, and editing/reordering queued messages. ---
   const editSupported =
     fleet.state.connection.features.includes(FLEET_MESSAGE_EDIT_FEATURE) &&
     bot.capabilities.includes(FLEET_MESSAGE_EDIT_FEATURE)
+  const queueManageSupported =
+    fleet.state.connection.features.includes(FLEET_QUEUE_MANAGE_FEATURE) &&
+    bot.capabilities.includes(FLEET_QUEUE_MANAGE_FEATURE)
   const editableId = useMemo(
     () => (editSupported && bot.status === 'idle' ? editableMessageId(transcriptItems ?? []) : null),
     [bot.status, editSupported, transcriptItems]
   )
-  const [editing, setEditing] = useState<{ itemId: string; draft: string } | null>(null)
-  // While an edit is on its way the transcript already shows it: the edited message, and nothing after it.
-  const [sentEdit, setSentEdit] = useState<{ itemId: string; text: string } | null>(null)
+  const [editing, setEditing] = useState<{ itemId: string; draft: string; queued: boolean } | null>(null)
+  // While an edit is on its way the transcript already shows it: the edited message, and nothing after it (for non-queued).
+  const [sentEdit, setSentEdit] = useState<{ itemId: string; text: string; queued: boolean } | null>(null)
   useEffect(() => {
     setEditing(null)
     setSentEdit(null)
@@ -706,20 +761,42 @@ export function BotConversation({
     const index = sentEdit ? visibleItems.findIndex((item) => item.id === sentEdit.itemId) : -1
     if (!sentEdit || index < 0) return visibleItems
     const edited = visibleItems[index]
-    return [...visibleItems.slice(0, index), edited.kind === 'user' ? { ...edited, text: sentEdit.text } : edited]
+    const nextItem = edited.kind === 'user' ? { ...edited, text: sentEdit.text } : edited
+    if (sentEdit.queued) {
+      return [...visibleItems.slice(0, index), nextItem, ...visibleItems.slice(index + 1)]
+    }
+    return [...visibleItems.slice(0, index), nextItem]
   }, [sentEdit, visibleItems])
+  const queuedUserIds = useMemo(
+    () => shownItems.filter((item) => item.kind === 'user' && item.queued).map((item) => item.id),
+    [shownItems]
+  )
+  const moveQueued = useCallback(
+    (itemId: string, direction: 'up' | 'down') => {
+      setError(null)
+      void window.api
+        .fleetPatchQueuedMessage(serverId, bot.id, itemId.replace(/^input:/, ''), { move: direction })
+        .then(() => fleet.loadTranscript(bot.id))
+        .catch((cause) => setError(fleetErrorMessage(cause)))
+    },
+    [bot.id, fleet, serverId]
+  )
   const submitEdit = async () => {
     if (!editing || sentEdit) return
-    const { itemId, draft } = editing
+    const { itemId, draft, queued } = editing
     const text = draft.trim()
     setError(null)
     setEditing(null)
-    setSentEdit({ itemId, text })
+    setSentEdit({ itemId, text, queued })
     try {
-      await window.api.fleetEditMessage(serverId, bot.id, itemId.replace(/^input:/, ''), text)
+      if (queued) {
+        await window.api.fleetPatchQueuedMessage(serverId, bot.id, itemId.replace(/^input:/, ''), { text })
+      } else {
+        await window.api.fleetEditMessage(serverId, bot.id, itemId.replace(/^input:/, ''), text)
+      }
       await fleet.loadTranscript(bot.id).catch(() => {})
     } catch (cause) {
-      setEditing({ itemId, draft })
+      setEditing({ itemId, draft, queued })
       setError(
         isEditConflict(cause)
           ? t('transcript.edit.conflict')
@@ -733,17 +810,32 @@ export function BotConversation({
   }
   const rowEdit = (item: FleetTranscriptItem): RowEdit | undefined => {
     const draft = editing?.itemId === item.id ? editing.draft : null
-    if (item.kind !== 'user' || (item.id !== editableId && draft === null)) return undefined
+    if (item.kind !== 'user') return undefined
+    const canEditQueued = queueManageSupported && item.queued && item.source === 'owner'
+    const canEditLast = item.id === editableId
+    if (!canEditQueued && !canEditLast && draft === null) return undefined
+    const queued = editing?.itemId === item.id ? editing.queued : item.queued
     return {
-      editable: item.id === editableId && !sentEdit,
+      editable: (canEditQueued || canEditLast) && !sentEdit,
+      queued,
       draft,
       onStart: () => {
         setError(null)
-        setEditing({ itemId: item.id, draft: item.text })
+        setEditing({ itemId: item.id, draft: item.text, queued: item.queued })
       },
-      onChange: (value) => setEditing({ itemId: item.id, draft: value }),
+      onChange: (value) => setEditing({ itemId: item.id, draft: value, queued }),
       onCancel: () => setEditing(null),
       onSubmit: () => void submitEdit(),
+    }
+  }
+  const rowQueuedOrder = (item: FleetTranscriptItem): QueuedOrderControls | undefined => {
+    if (!queueManageSupported || item.kind !== 'user' || !item.queued || queuedUserIds.length < 2) return undefined
+    const index = queuedUserIds.indexOf(item.id)
+    if (index < 0) return undefined
+    return {
+      canMoveUp: index > 0,
+      canMoveDown: index < queuedUserIds.length - 1,
+      onMove: (direction) => moveQueued(item.id, direction),
     }
   }
 
@@ -1063,6 +1155,7 @@ export function BotConversation({
                         searchQuery={query}
                         currentSearchMatch={current}
                         edit={rowEdit(segment.item)}
+                        queuedOrder={rowQueuedOrder(segment.item)}
                         onInterfaceSend={interfaceSend}
                         routineSchedule={
                           segment.item.kind === 'user' && segment.item.routine

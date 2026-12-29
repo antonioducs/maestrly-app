@@ -45,6 +45,7 @@ import {
   type FleetFilesList,
   type FleetFilesUsage,
   type FleetEditMessageRequest,
+  type FleetPatchQueuedMessageRequest,
   type FleetAttachmentInput,
   type FleetInstanceRunDeleted,
   type FleetRoutineRunMedia,
@@ -1863,6 +1864,29 @@ export class BotRuntime {
     if (result === 'missing') throw new InstanceHttpError(404, 'NOT_FOUND', 'Input not found.')
     if (result === 'started') throw new InstanceHttpError(409, 'CONFLICT', 'Input already started.')
     await this.queue.cleanup(id)
+    this.publish(runId ? { type: 'reset', runId } : { type: 'reset' })
+    this.changed()
+  }
+  /** Edits or reorders a queued input before its turn starts (`queue-manage`). */
+  async patchQueuedInput(id: string, value: FleetPatchQueuedMessageRequest): Promise<void> {
+    if (this.disposed) throw new InstanceHttpError(404, 'NOT_FOUND', 'Bot does not exist.')
+    const runId = (() => {
+      const item = this.queue.all().find((candidate) => candidate.id === id)
+      return item ? inputRunId(item) : null
+    })()
+    if (value.text !== undefined) {
+      const result = await this.queue.editQueued(id, value.text)
+      if (result === 'missing') throw new InstanceHttpError(404, 'NOT_FOUND', 'Input not found.')
+      if (result === 'started') throw new InstanceHttpError(409, 'CONFLICT', 'Input already started.')
+      if (result === 'not-owner')
+        throw new InstanceHttpError(409, 'CONFLICT', 'Only a message of the owner can be edited.')
+      if (result === 'empty') throw new InstanceHttpError(400, 'INVALID_REQUEST', 'A message needs text or an attachment.')
+    }
+    if (value.move !== undefined) {
+      const result = await this.queue.moveQueued(id, value.move)
+      if (result === 'missing') throw new InstanceHttpError(404, 'NOT_FOUND', 'Input not found.')
+      if (result === 'started') throw new InstanceHttpError(409, 'CONFLICT', 'Input already started.')
+    }
     this.publish(runId ? { type: 'reset', runId } : { type: 'reset' })
     this.changed()
   }

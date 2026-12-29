@@ -82,6 +82,7 @@ import {
   FLEET_MEDIA_ATTACHMENTS_FEATURE,
   FLEET_FILE_LIMITS,
   FLEET_MESSAGE_EDIT_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
   FLEET_VIDEO_SCREENS_FEATURE,
   fleetFileIdSchema,
   type FleetFileSettings,
@@ -99,6 +100,7 @@ import {
   type FleetPatchEnvironmentRequest,
   type FleetSendMessageRequest,
   type FleetEditMessageRequest,
+  type FleetPatchQueuedMessageRequest,
   type FleetAddApiKeyAccountRequest,
   type FleetConversationCallRequest,
   type FleetDesktopCallResult,
@@ -590,6 +592,7 @@ export async function publicRoute(
             FLEET_ATTENTION_FEATURE,
             FLEET_ROUTINE_SCHEDULES_V2_FEATURE,
             FLEET_MEDIA_ATTACHMENTS_FEATURE,
+            FLEET_QUEUE_MANAGE_FEATURE,
           ],
           botImage: ctx.config.botImage,
           botImageVersion: await ctx.host.botImageVersion(),
@@ -1119,6 +1122,12 @@ export async function publicRoute(
     case 'botMessageDelete':
       await ctx.lifecycle.instanceFor(id).deleteInput(params.inputId)
       return { status: 204 }
+    case 'botMessagePatch': {
+      if (!ctx.lifecycle.statuses.get(id)?.capabilities.includes(FLEET_QUEUE_MANAGE_FEATURE))
+        throw new GatewayError('PROTOCOL_INCOMPATIBLE', 'Update this bot to edit or reorder queued messages')
+      await ctx.lifecycle.instanceFor(id).patchInput(params.inputId, body as FleetPatchQueuedMessageRequest)
+      return { status: 204 }
+    }
     case 'botMessageEdit': {
       const input = body as FleetEditMessageRequest
       if (!ctx.lifecycle.statuses.get(id)?.capabilities.includes(FLEET_MESSAGE_EDIT_FEATURE))

@@ -55,6 +55,7 @@ import {
   parseSlashInvocation,
 } from '../../../shared/chat'
 import type {
+  ChatAttachmentInput,
   ChatHistoryStats,
   ChatMessage,
   ChatMode,
@@ -62,6 +63,7 @@ import type {
   ChatModelRef,
   ChatPermissionEvent,
   ChatPermissionRequest,
+  ChatQueuedMessage,
   PendingChatQuestion,
   ChatProjectCommand,
   ChatReasoningEffort,
@@ -179,12 +181,40 @@ interface Props {
  */
 const TURN_RELEASE_RECOVERY_MS = 2_000
 
-interface QueuedMsg {
-  id: string
-  text: string
-  attachments: UIAttachment[]
+function toChatAttachmentInputs(attachments: readonly UIAttachment[]): ChatAttachmentInput[] {
+  return attachments.map((a) => ({
+    name: a.name,
+    mediaType: a.mediaType,
+    kind: a.kind,
+    data: a.data,
+    bytes: a.bytes,
+    artifactId: a.artifactId,
+    byteSize: a.byteSize,
+  }))
+}
 
-  agentMentions: StructuredAgentMentionDraft[]
+function fromChatAttachmentInputs(attachments: readonly ChatAttachmentInput[]): UIAttachment[] {
+  return attachments.map((a) => {
+    let previewUrl: string | undefined
+    if (a.kind === 'image' || a.kind === 'video') {
+      if (a.bytes && a.bytes.byteLength > 0) {
+        previewUrl = URL.createObjectURL(new Blob([new Uint8Array(a.bytes)], { type: a.mediaType }))
+      } else if (a.data && a.kind === 'image') {
+        previewUrl = `data:${a.mediaType};base64,${a.data}`
+      }
+    }
+    return {
+      id: crypto.randomUUID(),
+      name: a.name,
+      mediaType: a.mediaType,
+      kind: a.kind,
+      data: a.data,
+      bytes: a.bytes,
+      artifactId: a.artifactId,
+      byteSize: a.byteSize,
+      ...(previewUrl ? { previewUrl } : {}),
+    }
+  })
 }
 
 function revokeAttachmentPreview(attachment: UIAttachment): void {
@@ -299,7 +329,7 @@ export function ChatView({
     for (const question of runtimeQuestionsRef.current) ids.add(question.messageId)
     return ids
   }, [])
-  const [queue, setQueue] = useState<QueuedMsg[]>([])
+  const [queue, setQueue] = useState<ChatQueuedMessage[]>([])
 
   const [failoverNotice, setFailoverNotice] = useState<string | null>(null)
   const [hookNotices, setHookNotices] = useState<HookNoticeItem[]>([])
@@ -393,26 +423,18 @@ export function ChatView({
   const compactingRef = useRef(false)
   const localManualCompactionRef = useRef(false)
   const compactionRevisionRef = useRef(0)
-  const queueRef = useRef<QueuedMsg[]>(queue)
-  const setQueueState = useCallback((next: QueuedMsg[] | ((current: QueuedMsg[]) => QueuedMsg[])) => {
-    const resolved = typeof next === 'function' ? next(queueRef.current) : next
-    queueRef.current = resolved
-    setQueue(resolved)
-  }, [])
-  const moveQueuedMessage = (id: string, offset: -1 | 1) => {
-    setQueueState((current) => {
-      const index = current.findIndex((item) => item.id === id)
-      const target = index + offset
-      if (index < 0 || target < 0 || target >= current.length) return current
-      const next = [...current]
-      ;[next[index], next[target]] = [next[target], next[index]]
-      return next
-    })
-  }
+  const queueRef = useRef<ChatQueuedMessage[]>(queue)
+  const setQueueState = useCallback(
+    (next: ChatQueuedMessage[] | ((current: ChatQueuedMessage[]) => ChatQueuedMessage[])) => {
+      const resolved = typeof next === 'function' ? next(queueRef.current) : next
+      queueRef.current = resolved
+      setQueue(resolved)
+    },
+    []
+  )
   useEffect(
     () => () => {
       revokeAttachmentPreviews(attachmentsRef.current)
-      for (const item of queueRef.current) revokeAttachmentPreviews(item.attachments)
     },
     []
   )
@@ -909,6 +931,52 @@ export function ChatView({
     [api, conversationId, pushAssistantError, reloadLatestPage, subagents]
   )
 
+  const enqueueMessage = useCallback(
+    (
+      text: string,
+      atts: UIAttachment[] = [],
+      agentMentions: StructuredAgentMentionDraft[] = [],
+      options?: { id?: string; sendIfIdle?: boolean }
+    ) => {
+      const payload = toChatAttachmentInputs(atts)
+      revokeAttachmentPreviews(atts)
+      void api
+        .chatQueueEnqueue({
+          conversationId,
+          text,
+          attachments: payload,
+          agentMentions,
+          ...(options?.id ? { id: options.id } : {}),
+          ...(options?.sendIfIdle ? { sendIfIdle: true } : {}),
+        })
+        .then((res) => {
+          if (!res.ok) {
+            if (res.error !== 'empty') pushAssistantError(errorMsgFor(res.error))
+            return
+          }
+          if (res.status === 'queued' && res.entry) {
+            const entry = res.entry
+            setQueueState((current) => (current.some((item) => item.id === entry.id) ? current : [...current, entry]))
+          }
+        })
+    },
+    [api, conversationId, pushAssistantError, setQueueState]
+  )
+  const moveQueuedMessage = useCallback(
+    (id: string, offset: -1 | 1) => {
+      setQueueState((current) => {
+        const index = current.findIndex((item) => item.id === id)
+        const target = index + offset
+        if (index < 0 || target < 0 || target >= current.length) return current
+        const next = [...current]
+        ;[next[index], next[target]] = [next[target], next[index]]
+        return next
+      })
+      void api.chatQueueMove(conversationId, id, offset === -1 ? 'up' : 'down')
+    },
+    [api, conversationId, setQueueState]
+  )
+
   // Reviews: a review takes over the conversation in the review room and continues here as a receipt.
   const reviewRef = useRef(review)
   useEffect(() => {
@@ -956,13 +1024,13 @@ export function ChatView({
   const reviewLastAgentText = useMemo(() => lastAgentText(messages), [messages])
   const sendReviewMessage = useCallback(
     (text: string) => {
-      if (streamingRef.current || compactingRef.current) {
-        setQueueState((current) => [...current, { id: crypto.randomUUID(), text, attachments: [], agentMentions: [] }])
+      if (streamingRef.current || compactingRef.current || queueRef.current.length > 0) {
+        enqueueMessage(text, [], [], { sendIfIdle: true })
         return
       }
       void doSend(text, [])
     },
-    [doSend, setQueueState]
+    [doSend, enqueueMessage]
   )
   const reviewReceiptActions = useMemo<ReviewReceiptActions>(
     () => ({
@@ -1020,16 +1088,9 @@ export function ChatView({
         stoppedRef.current = false
         setStopPending(false)
         setQueueState([])
-        return
-      }
-      const q = queueRef.current
-      if (q.length > 0) {
-        const [head, ...rest] = q
-        setQueueState(rest)
-        void doSend(head.text, head.attachments, head.agentMentions, !hidden)
       }
     },
-    [doSend, setQueueState]
+    [setQueueState]
   )
   const finishTurnRef = useRef(finishTurn)
   finishTurnRef.current = finishTurn
@@ -1140,8 +1201,10 @@ export function ChatView({
       compactionRevisionRef.current++
       compactingRef.current = true
       setCompacting(true)
-      streamingRef.current = true
-      if (!hidden) setStreaming(true)
+      if (!localManualCompactionRef.current) {
+        streamingRef.current = true
+        if (!hidden) setStreaming(true)
+      }
     }
 
     if (kind === 'done') {
@@ -1278,10 +1341,15 @@ export function ChatView({
   }, [api, conversationId, needsLiveSubscription])
 
   useEffect(() => {
+    setQueueState([])
+    return api.onChatQueue(conversationId, (next) => {
+      if (convIdRef.current !== conversationId) return
+      setQueueState(next)
+    })
+  }, [api, conversationId, setQueueState])
+
+  useEffect(() => {
     if (!visible) return
-    // Queue entries are renderer-local. A hidden stream advances queueRef without scheduling a React
-    // render; reconcile that bounded state when the conversation becomes visible again.
-    setQueueState((current) => (current === queueRef.current ? current : queueRef.current))
 
     if (workspaceId === null && streamingRef.current) {
       const live = liveHistoryRef.current
@@ -1304,6 +1372,7 @@ export function ChatView({
         setStreaming(runtime.streaming)
       }
       setPending(runtime.pendingPermissions)
+      if (Array.isArray(runtime.queuedMessages)) setQueueState(runtime.queuedMessages)
       setMidTurnSteering(runtime.midTurnSteering)
       setLiveReasoningUpdate(runtime.liveReasoningUpdate)
       setLiveReasoningEfforts(runtime.liveReasoningEfforts)
@@ -1567,17 +1636,15 @@ export function ChatView({
   // A generated interface sends as the user without touching the draft; a busy chat queues it like the composer.
   const sendUiMessage = useCallback(
     (text: string) => {
-      const enqueue = () =>
-        setQueueState((q) => [...q, { id: crypto.randomUUID(), text, attachments: [], agentMentions: [] }])
-      if (streamingRef.current || compactingRef.current) {
-        enqueue()
+      if (streamingRef.current || compactingRef.current || queueRef.current.length > 0) {
+        enqueueMessage(text, [], [], { sendIfIdle: true })
         return
       }
       void doSend(text, []).then((result) => {
-        if (result?.error === 'busy') enqueue()
+        if (result?.error === 'busy') enqueueMessage(text, [], [], { sendIfIdle: true })
       })
     },
-    [doSend, setQueueState]
+    [doSend, enqueueMessage]
   )
 
   const submitDraft = useCallback(
@@ -1588,8 +1655,8 @@ export function ChatView({
       setDraft('')
       setDraftMentions([])
       setAttachments([])
-      if (compactingRef.current) {
-        setQueueState((q) => [...q, { id: crypto.randomUUID(), text, attachments: atts, agentMentions }])
+      if (compactingRef.current || queueRef.current.length > 0) {
+        enqueueMessage(text, atts, agentMentions, { sendIfIdle: true })
         return
       }
       if (streamingRef.current) {
@@ -1610,11 +1677,7 @@ export function ChatView({
         ) {
           const clientUserMessageId = crypto.randomUUID()
           const enqueueFallback = () =>
-            setQueueState((current) =>
-              current.some((item) => item.id === clientUserMessageId)
-                ? current
-                : [...current, { id: clientUserMessageId, text, attachments: [], agentMentions: [] }]
-            )
+            enqueueMessage(text, [], [], { id: clientUserMessageId, sendIfIdle: true })
           void api
             .chatSteer(conversationId, text, clientUserMessageId)
             .then((result) => {
@@ -1623,7 +1686,7 @@ export function ChatView({
             .catch(enqueueFallback)
           return
         }
-        setQueueState((q) => [...q, { id: crypto.randomUUID(), text, attachments: atts, agentMentions }])
+        enqueueMessage(text, atts, agentMentions, { sendIfIdle: true })
         return
       }
       // A refused send must not cost what was written: a busy chat, or a prompt a plugin hook blocked, gives the
@@ -1635,7 +1698,7 @@ export function ChatView({
         setAttachments((current) => (current.length ? current : atts))
       })
     },
-    [api, attachments, conversationId, doSend, isMaestro, midTurnSteering, setQueueState]
+    [api, attachments, conversationId, doSend, enqueueMessage, isMaestro, midTurnSteering]
   )
 
   /** A dictation or the assistant's voice, sent joined to the draft. */
@@ -1768,12 +1831,11 @@ export function ChatView({
       compactingRef.current = false
       compactionRevisionRef.current++
       setCompacting(false)
-      // The local manual operation owns queue release, even if its completion event arrives first.
-      // Release its reservation only after
-      // history hydration, then advance the same queue used by completed turns.
-      streamingRef.current = false
-      if (completed) finishTurn(!visibleRef.current)
-      setStreaming(streamingRef.current)
+      // Do not clobber streaming if the host already drained a queued message while history was reloading.
+      if (!streamingRef.current) {
+        if (completed) finishTurn(!visibleRef.current)
+        setStreaming(streamingRef.current)
+      }
     }
   }, [api, conversationId, finishTurn, pushAssistantError, reloadLatestPage, t])
   const runCompact = useCallback(() => void runCompactAsync(), [runCompactAsync])
@@ -1785,7 +1847,6 @@ export function ChatView({
           void api.chatClear(conversationId).then((result) => {
             if (!result.ok) return
             setMessages([])
-            for (const item of queueRef.current) revokeAttachmentPreviews(item.attachments)
             setQueueState([])
             setDraft('')
             setDraftMentions([])
@@ -1959,7 +2020,6 @@ export function ChatView({
     setStopPending(true)
     api.chatStop(conversationId)
     setStreaming(false)
-    for (const item of queueRef.current) revokeAttachmentPreviews(item.attachments)
     setQueueState([]) // Stop cancels the active turn and the pending queue.
   }, [api, conversationId, setQueueState])
 
@@ -2226,12 +2286,7 @@ export function ChatView({
                     onStartEdit={startEdit}
                     onCancelEdit={cancelEdit}
                     onSubmitEdit={submitEdit}
-                    onRetrySteering={(text) =>
-                      setQueueState((current) => [
-                        ...current,
-                        { id: crypto.randomUUID(), text, attachments: [], agentMentions: [] },
-                      ])
-                    }
+                    onRetrySteering={(text) => enqueueMessage(text, [], [], { sendIfIdle: true })}
                     reviewReceipt={reviewReceipt}
                     turnChanges={turnChanges}
                     onOpenMention={openMention}
@@ -2347,11 +2402,14 @@ export function ChatView({
                         <button
                           type="button"
                           title={t('view.queueEdit')}
+                          aria-label={t('view.queueEdit')}
                           onClick={() => {
-                            setDraft(q.text)
-                            setDraftMentions(q.agentMentions)
-                            setAttachments(q.attachments)
-                            setQueueState((cur) => cur.filter((x) => x.id !== q.id))
+                            void api.chatQueueRemove(conversationId, q.id).then((res) => {
+                              if (!res.ok || !res.item) return
+                              setDraft(res.item.text)
+                              setDraftMentions(res.item.agentMentions)
+                              setAttachments(fromChatAttachmentInputs(res.item.attachments))
+                            })
                           }}
                           className="rounded p-0.5 text-muted-foreground hover:text-foreground"
                         >
@@ -2360,9 +2418,9 @@ export function ChatView({
                         <button
                           type="button"
                           title={t('view.queueRemove')}
+                          aria-label={t('view.queueRemove')}
                           onClick={() => {
-                            revokeAttachmentPreviews(q.attachments)
-                            setQueueState((cur) => cur.filter((x) => x.id !== q.id))
+                            void api.chatQueueRemove(conversationId, q.id)
                           }}
                           className="rounded p-0.5 text-muted-foreground hover:text-destructive"
                         >

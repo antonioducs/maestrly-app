@@ -74,6 +74,45 @@ export function nextToSend(entries: OutboxEntry[], serverId: string): OutboxEntr
   return [...next.values()]
 }
 
+/** Edits a waiting or failed bot outbox entry's text in place, keeping its attachments and queue position. */
+export function editOutboxEntry(entries: OutboxEntry[], id: string, text: string): OutboxEntry[] {
+  return entries.map((entry) => {
+    if (entry.id !== id || entry.state === 'sending') return entry
+    if (!text.trim() && entry.attachments.length === 0) return entry
+    return { ...entry, text }
+  })
+}
+
+/** Moves a waiting bot outbox entry one place up or down within its bot's offline queue. */
+export function moveOutboxEntry(entries: OutboxEntry[], id: string, direction: 'up' | 'down'): OutboxEntry[] {
+  const target = entries.find((entry) => entry.id === id)
+  if (target?.state !== 'waiting') return entries
+  const siblings = entries
+    .filter((entry) => entry.serverId === target.serverId && entry.botId === target.botId && entry.state === 'waiting')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const pos = siblings.findIndex((entry) => entry.id === id)
+  const swapPos = pos + (direction === 'up' ? -1 : 1)
+  if (pos < 0 || swapPos < 0 || swapPos >= siblings.length) return entries
+  const times = siblings
+    .map((entry) => Date.parse(entry.createdAt))
+    .map((ms) => (Number.isFinite(ms) ? ms : Date.now()))
+    .sort((a, b) => a - b)
+  for (let i = 1; i < times.length; i++) {
+    if (times[i] <= times[i - 1]) times[i] = times[i - 1] + 1
+  }
+  const reordered = [...siblings]
+  ;[reordered[pos], reordered[swapPos]] = [reordered[swapPos], reordered[pos]]
+  const updatedById = new Map<string, OutboxEntry>(
+    reordered.map((entry, index) => [entry.id, { ...entry, createdAt: new Date(times[index]).toISOString() }])
+  )
+  const slotIds = new Set(siblings.map((entry) => entry.id))
+  let cursor = 0
+  return entries.map((entry) => {
+    if (!slotIds.has(entry.id)) return entry
+    return updatedById.get(reordered[cursor++].id)!
+  })
+}
+
 const failed = (entry: OutboxEntry, error: OutboxErrorKey): OutboxEntry => ({ ...entry, state: 'failed', error })
 
 /** What a message becomes after a failed send: back in line when the failure may pass, or not sent with a reason. */

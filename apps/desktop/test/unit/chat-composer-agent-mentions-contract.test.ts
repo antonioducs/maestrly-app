@@ -216,8 +216,8 @@ describe('structured draft and queue occurrence contract', () => {
   })
 
   it('restores queued text and complete occurrences', () => {
-    expect(chatViewSource).toContain('setDraft(q.text)')
-    expect(chatViewSource).toContain('setDraftMentions(q.agentMentions)')
+    expect(chatViewSource).toContain('setDraft(res.item.text)')
+    expect(chatViewSource).toContain('setDraftMentions(res.item.agentMentions)')
   })
 
   it('clears occurrences with drafts across submission and reset paths', () => {
@@ -356,7 +356,7 @@ describe('structured draft and queue occurrence contract', () => {
     expect(chatViewSource).not.toContain('const t = rawText.trim()')
     expect(chatViewSource).toContain('const text = rawText')
     expect(chatViewSource).toContain('if (!text.trim() && attachments.length === 0) return')
-    expect(chatViewSource).toContain('text, attachments: atts, agentMentions }')
+    expect(chatViewSource).toContain('enqueueMessage(text, atts, agentMentions, { sendIfIdle: true })')
     expect(chatViewSource).toContain('void doSend(text, atts, agentMentions)')
     const sendPath = chatViewSource.slice(
       chatViewSource.indexOf('const submitDraft'),
@@ -373,8 +373,8 @@ describe('structured draft and queue occurrence contract', () => {
     const doSendSrc = chatViewSource.slice(doSendStart, doSendEnd)
     expect(doSendSrc).not.toContain('.trim(')
     expect(doSendSrc).not.toContain('.trimStart(')
-    expect(chatViewSource).toContain('setDraft(q.text)')
-    expect(chatViewSource).toContain('setDraftMentions(q.agentMentions)')
+    expect(chatViewSource).toContain('setDraft(res.item.text)')
+    expect(chatViewSource).toContain('setDraftMentions(res.item.agentMentions)')
   })
 })
 

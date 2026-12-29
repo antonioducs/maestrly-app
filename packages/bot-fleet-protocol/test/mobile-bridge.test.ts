@@ -479,3 +479,47 @@ describe('bot conversations', () => {
     expect(botManagement.args.safeParse({ conversationId: 'c1', state: 'revoked' }).success).toBe(false)
   })
 })
+
+describe('shared chat queue channels', () => {
+  it('reads runtime with or without a host queue and validates queue channels', () => {
+    const baseRuntime = { streaming: true, compacting: false, plan: null, context: null }
+    expect(MOBILE_CHANNELS.open.result.shape.runtime.parse(baseRuntime).queue).toBeUndefined()
+    const withQueue = MOBILE_CHANNELS.open.result.shape.runtime.parse({
+      ...baseRuntime,
+      queue: [
+        {
+          id: 'q1',
+          text: 'Next step',
+          attachments: [{ name: 'spec.pdf', kind: 'pdf' }],
+          createdAt: '2026-12-29T05:00:00.000Z',
+        },
+      ],
+    })
+    expect(withQueue.queue).toHaveLength(1)
+    expect(withQueue.queue?.[0]).toMatchObject({ id: 'q1', text: 'Next step' })
+
+    const clientId = '550e8400-e29b-41d4-a716-446655440000'
+    expect(
+      MOBILE_CHANNELS.queueAdd.args.safeParse({
+        conversationId: 'c1',
+        text: 'Queued',
+        attachments: [],
+        clientId,
+      }).success
+    ).toBe(true)
+    expect(MOBILE_CHANNELS.queueAdd.result.parse({ id: 'q1', status: 'queued' })).toEqual({
+      id: 'q1',
+      status: 'queued',
+    })
+    expect(MOBILE_CHANNELS.queueEdit.args.safeParse({ conversationId: 'c1', itemId: 'q1', text: 'Updated' }).success).toBe(
+      true
+    )
+    expect(MOBILE_CHANNELS.queueMove.args.safeParse({ conversationId: 'c1', itemId: 'q1', direction: 'up' }).success).toBe(
+      true
+    )
+    expect(
+      MOBILE_CHANNELS.queueMove.args.safeParse({ conversationId: 'c1', itemId: 'q1', direction: 'sideways' }).success
+    ).toBe(false)
+    expect(MOBILE_CHANNELS.queueRemove.args.safeParse({ conversationId: 'c1', itemId: 'q1' }).success).toBe(true)
+  })
+})

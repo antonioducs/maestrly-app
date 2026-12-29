@@ -24,11 +24,19 @@ export function Transcript({ bot }: { bot: FleetBot }) {
   const revealKey = fileRevealKey(controller.source.serverId, bot.id)
   const reveal = useFileReveal(revealKey)
   const outbox = useFleet(
-    useCallback((state: FleetState) => state.outbox.filter((entry) => entry.botId === bot.id), [bot.id])
+    useCallback(
+      (state: FleetState) => state.outbox.filter((entry) => entry.botId === bot.id && entry.state === 'failed'),
+      [bot.id]
+    )
   )
   const runs = useFleet(useCallback((state: FleetState) => state.runs[bot.id]?.runs ?? null, [bot.id]))
   const settings = runSettingsOf(bot)
-  const items = transcript?.items ?? []
+  // Queued user messages live in the QueueStrip above the composer (matching desktop chats) rather than duplicating here.
+  const rawItems = transcript?.items ?? []
+  const items = useMemo(
+    () => rawItems.filter((item) => !(item.kind === 'user' && item.queued)),
+    [rawItems]
+  )
   // Before the oldest item loaded only once the whole conversation is.
   const oldest = transcript?.before ? (items[0]?.at ?? null) : ''
   const markers = useMemo<ExtraRow[]>(() => {

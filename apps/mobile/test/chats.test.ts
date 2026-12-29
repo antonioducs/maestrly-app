@@ -13,6 +13,8 @@ import { createChatsController } from '../src/chats/controller'
 import {
   afterChatSendFailure,
   chatOutboxEntriesSchema,
+  editChatOutboxEntry,
+  moveChatOutboxEntry,
   nextChatsToSend,
   type ChatOutboxEntry,
 } from '../src/chats/outbox'
@@ -329,6 +331,21 @@ describe('chat outbox', () => {
     for (const error of ['blockedByHook', 'botLocked'] as const)
       expect(chatOutboxEntriesSchema.safeParse([entry('e1', 'a', { state: 'failed', error })]).success).toBe(true)
   })
+
+  it('edits and reorders waiting entries while preserving delivery order', () => {
+    const entries = [entry('e1', 'a'), entry('e2', 'b'), entry('e3', 'a'), entry('e4', 'a')]
+    const edited = editChatOutboxEntry(entries, 'e3', 'Updated third')
+    expect(edited.find((item) => item.id === 'e3')?.text).toBe('Updated third')
+    expect(editChatOutboxEntry(edited, 'e3', '   ').find((item) => item.id === 'e3')?.text).toBe('Updated third')
+
+    const moved = moveChatOutboxEntry(edited, 'e3', 'up')
+    expect(moved.filter((item) => item.conversationId === 'a').map((item) => item.id)).toEqual(['e3', 'e1', 'e4'])
+    expect(nextChatsToSend(moved, 's1', () => false).map((item) => item.id)).toEqual(['e3', 'e2'])
+
+    const movedDown = moveChatOutboxEntry(moved, 'e3', 'down')
+    expect(movedDown.filter((item) => item.conversationId === 'a').map((item) => item.id)).toEqual(['e1', 'e3', 'e4'])
+    expect(nextChatsToSend(movedDown, 's1', () => false).map((item) => item.id)).toEqual(['e1', 'e2'])
+  })
 })
 
 describe('chat state', () => {
@@ -477,7 +494,7 @@ describe('chats controller', () => {
     expect(controller.store.getState().lists).toBeNull()
   })
 
-  it('queues messages while a chat works and sends them, once, when its turn ends', async () => {
+  it('queues messages while a chat works and sends them, once per turn, when each turn ends', async () => {
     const host = new FakeHost()
     const kv = memoryStores().kv
     host.answers.lists = () => ({ chats: [chat('c1')], workspaces: [] })
@@ -502,12 +519,125 @@ describe('chats controller', () => {
       key: 'runtime',
       payload: { conversationId: 'c1', runtime: { streaming: false, compacting: false, plan: null, context: null } },
     })
+    await vi.waitFor(() => expect(host.calls.filter(([key]) => key === 'send')).toHaveLength(1))
+    // The second queued message waits until the turn started by the first finishes.
+    expect(controller.store.getState().outbox.map((item) => item.text)).toEqual(['second'])
+
+    host.emit({
+      key: 'runtime',
+      payload: { conversationId: 'c1', runtime: { streaming: false, compacting: false, plan: null, context: null } },
+    })
     await vi.waitFor(() => expect(host.calls.filter(([key]) => key === 'send')).toHaveLength(2))
     expect(host.calls.filter(([key]) => key === 'send').map(([, args]) => (args as { text: string }).text)).toEqual([
       'first',
       'second',
     ])
     expect(controller.store.getState().outbox).toEqual([])
+    controller.stop()
+  })
+
+  it('clears waiting local outbox entries when stopping a turn while keeping failed ones', async () => {
+    const host = new FakeHost()
+    host.answers.lists = () => ({ chats: [chat('c1'), chat('c2')], workspaces: [] })
+    host.answers.open = (args) => opened(args.conversationId, true)
+    host.answers.send = () => {
+      throw new MobileBridgeError('busy', 'busy')
+    }
+    host.answers.stop = () => null
+    const { kv } = memoryStores()
+    await kv.set(
+      'chat-outbox.s1.w',
+      JSON.stringify([
+        entry('e2', 'c1', { state: 'failed', error: 'noModel', text: 'keep failed' }),
+        entry('e3', 'c2', { state: 'waiting', text: 'other chat' }),
+      ])
+    )
+    const controller = createChatsController(host, kv, {
+      uuid: () => '550e8400-e29b-41d4-a716-446655440099',
+      retryMs: 60_000,
+    })
+    await controller.start()
+    controller.setHosted(true)
+    controller.openConversation('c1')
+    host.ready()
+    await vi.waitFor(() => expect(controller.store.getState().views.c1?.runtime.streaming).toBe(true))
+    await controller.send('c1', 'drop me', [])
+    expect(controller.store.getState().outbox.map((item) => item.text)).toEqual(['keep failed', 'other chat', 'drop me'])
+    await controller.stopTurn('c1')
+    expect(controller.store.getState().outbox.map((item) => item.id)).toEqual(['e2', 'e3'])
+    expect(host.keys()).toContain('stop')
+    controller.stop()
+  })
+
+  it('uses the host queue when supported, and falls back to the local outbox on older hosts', async () => {
+    const host = new FakeHost()
+    host.answers.lists = () => ({ chats: [chat('c1')], workspaces: [] })
+    host.answers.open = (args) => ({
+      ...opened(args.conversationId, true),
+      runtime: { streaming: true, compacting: false, plan: null, context: null, queue: [] },
+    })
+    host.answers.queueAdd = (args) => {
+      host.emit({
+        key: 'runtime',
+        payload: {
+          conversationId: args.conversationId,
+          runtime: {
+            streaming: true,
+            compacting: false,
+            plan: null,
+            context: null,
+            queue: [{ id: args.clientId, text: args.text, attachments: [], createdAt: '2026-10-13T12:00:01.000Z' }],
+          },
+        },
+      })
+      return { id: args.clientId, status: 'queued' }
+    }
+    host.answers.queueEdit = () => null
+    host.answers.queueMove = () => null
+    host.answers.queueRemove = () => null
+    const id1 = '550e8400-e29b-41d4-a716-446655440021'
+    const id2 = '550e8400-e29b-41d4-a716-446655440022'
+    const ids = [id1, id2]
+    const controller = createChatsController(host, memoryStores().kv, {
+      uuid: () => ids.shift()!,
+      retryMs: 60_000,
+    })
+    await controller.start()
+    controller.setHosted(true)
+    controller.openConversation('c1')
+    host.ready()
+    await vi.waitFor(() => expect(controller.store.getState().views.c1?.runtime.queue).toEqual([]))
+
+    await controller.send('c1', 'Queued on host', [])
+    await vi.waitFor(() => expect(controller.store.getState().views.c1?.runtime.queue?.map((q) => q.text)).toEqual(['Queued on host']))
+    expect(controller.store.getState().outbox).toEqual([])
+
+    await controller.editQueued('c1', id1, 'Edited on host')
+    await controller.moveQueued('c1', id1, 'up')
+    await controller.removeQueued('c1', id1)
+    expect(host.calls.filter(([key]) => key.startsWith('queue'))).toEqual([
+      ['queueAdd', { conversationId: 'c1', text: 'Queued on host', attachments: [], clientId: id1 }],
+      ['queueEdit', { conversationId: 'c1', itemId: id1, text: 'Edited on host' }],
+      ['queueMove', { conversationId: 'c1', itemId: id1, direction: 'up' }],
+      ['queueRemove', { conversationId: 'c1', itemId: id1 }],
+    ])
+
+    // If a host lacks queueAdd, the phone falls back to the local outbox without failing the message.
+    host.answers.queueAdd = () => {
+      throw new MobileBridgeError('unknown-channel', 'Unknown channel')
+    }
+    host.answers.send = () => ({ status: 'started' })
+    await controller.send('c1', 'Legacy fallback', [])
+    await vi.waitFor(() => expect(controller.store.getState().outbox).toMatchObject([{ id: id2, state: 'waiting' }]))
+    host.emit({
+      key: 'runtime',
+      payload: { conversationId: 'c1', runtime: { streaming: false, compacting: false, plan: null, context: null } },
+    })
+    await vi.waitFor(() => expect(controller.store.getState().outbox).toEqual([]))
+    expect(host.calls.filter(([key]) => key === 'send').map(([, args]) => (args as { text: string }).text)).toEqual([
+      'Legacy fallback',
+    ])
+    controller.stop()
   })
 
   it('keeps a message the host refused for a reason and says why', async () => {
@@ -892,6 +1022,53 @@ describe('demo chats', () => {
     expect(await connection.invoke('botManagement', { conversationId: 'c-scout', state: 'paused' })).toMatchObject({
       bot: { state: 'paused', shared: false },
     })
+    connection.close()
+  })
+
+  it('queues, edits, reorders, removes and drains messages in demo chats, and clears them on stop', async () => {
+    const source = createDemoChatsSource({ stepMs: 25 })
+    const connection = source.connect({ onEvent: () => {}, onState: () => {}, onReady: () => {} })
+    const created = await connection.invoke('create', { workspaceId: null })
+    const add = (text: string, n: number) =>
+      connection.invoke('queueAdd', {
+        conversationId: created.id,
+        text,
+        attachments: [],
+        clientId: `550e8400-e29b-41d4-a716-44665544020${n}`,
+      })
+
+    expect(await add('Start turn', 1)).toMatchObject({ status: 'started' })
+    const q1 = await add('First queued', 2)
+    const q2 = await add('Second queued', 3)
+    const q3 = await add('Drop queued', 4)
+    expect([q1.status, q2.status, q3.status]).toEqual(['queued', 'queued', 'queued'])
+
+    await connection.invoke('queueEdit', { conversationId: created.id, itemId: q2.id, text: 'Second edited' })
+    await connection.invoke('queueMove', { conversationId: created.id, itemId: q2.id, direction: 'up' })
+    await connection.invoke('queueRemove', { conversationId: created.id, itemId: q3.id })
+
+    const beforeDrain = await connection.invoke('open', { conversationId: created.id })
+    expect(beforeDrain.runtime.queue?.map((item) => item.text)).toEqual(['Second edited', 'First queued'])
+
+    await vi.waitFor(
+      async () => {
+        const snapshot = await connection.invoke('open', { conversationId: created.id })
+        expect(snapshot.runtime.streaming).toBe(false)
+        expect(snapshot.runtime.queue).toEqual([])
+        const userTexts = snapshot.page.items
+          .filter((item): item is Extract<(typeof snapshot.page.items)[number], { kind: 'user' }> => item.kind === 'user')
+          .map((item) => item.text)
+        expect(userTexts).toEqual(['Start turn', 'Second edited', 'First queued'])
+      },
+      { timeout: 5000 }
+    )
+
+    // Stopping clears any messages still waiting in the queue.
+    expect(await add('Another turn', 5)).toMatchObject({ status: 'started' })
+    expect(await add('Will be cleared', 6)).toMatchObject({ status: 'queued' })
+    await connection.invoke('stop', { conversationId: created.id })
+    const afterStop = await connection.invoke('open', { conversationId: created.id })
+    expect(afterStop.runtime.queue).toEqual([])
     connection.close()
   })
 })
