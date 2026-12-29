@@ -40,6 +40,11 @@ export interface PerformanceTotals {
   byWebContentsKind: Record<string, { count: number; workingSet: number }>
 }
 
+/** Cache bytes are already included in Electron's working set. */
+export function aggregateWorkingSetBytes(totals: PerformanceTotals): number {
+  return totals.workingSetTotal + (typeof totals.externalRssTotal === 'number' ? totals.externalRssTotal : 0)
+}
+
 export interface MemoryReclaimerResourceSnapshot {
   key: string
   kind: MemoryReclaimKind
@@ -95,6 +100,52 @@ export interface PerformanceRates {
   browserCdpEventsPerSec: number
 }
 
+/** Count and maximum cover the whole period since reset. Percentiles cover the most recent samples. */
+export interface TimingSummary {
+  count: number
+  percentileSampleCount: number
+  p50Ms: number | null
+  p95Ms: number | null
+  p99Ms: number | null
+  maxMs: number | null
+}
+
+const TIMING_CAPACITY = 512
+
+/** Numeric ring only. Copy and sort on demand so recording stays constant-time. */
+export class DurationSamples {
+  private samples: number[] = []
+  private count = 0
+  private maxMs: number | null = null
+
+  record(ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0) return
+    this.samples[this.count % TIMING_CAPACITY] = ms
+    this.count++
+    this.maxMs = Math.max(this.maxMs ?? 0, ms)
+  }
+
+  snapshot(): TimingSummary {
+    const sorted = this.samples.slice().sort((a, b) => a - b)
+    const toMs = (ms: number | null | undefined) => (ms == null ? null : Number(ms.toFixed(3)))
+    const percentile = (p: number) => toMs(sorted[Math.ceil((sorted.length * p) / 100) - 1])
+    return {
+      count: this.count,
+      percentileSampleCount: sorted.length,
+      p50Ms: percentile(50),
+      p95Ms: percentile(95),
+      p99Ms: percentile(99),
+      maxMs: toMs(this.maxMs),
+    }
+  }
+
+  reset(): void {
+    this.samples.length = 0
+    this.count = 0
+    this.maxMs = null
+  }
+}
+
 export interface PerformanceDiagnostics {
   collectedAt: number
   snapshotStartedAt: number
@@ -102,6 +153,15 @@ export interface PerformanceDiagnostics {
   appUptimeMs: number
   counters: Record<PerformanceCounterName, number>
   rates: PerformanceRates
+  timings: {
+    mainEventLoopStall: TimingSummary
+    screenshotCapture: TimingSummary
+    screenshotEncode: TimingSummary
+    chatPersist: TimingSummary
+    /** Added locally by Settings. Null means this renderer cannot observe the entry type. */
+    uiInputDelay?: TimingSummary | null
+    uiLongTask?: TimingSummary | null
+  }
   totals: PerformanceTotals
   processMetrics: PerformanceProcessMetric[]
   governor: {
