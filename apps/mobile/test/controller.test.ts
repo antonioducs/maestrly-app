@@ -521,4 +521,71 @@ describe('fleet controller with shared files', () => {
     })
     expect(takeover()).toEqual(none)
   })
+
+  it('edits and reorders waiting outbox entries before the stream reconnects', async () => {
+    const f = fakeSource()
+    const { kv } = memoryStores()
+    let seq = 0
+    const controller = createFleetController(f.source, kv, {
+      uuid: () => `550e8400-e29b-41d4-a716-44665544000${++seq}`,
+      now: () => Date.parse('2026-10-12T12:00:00.000Z') + seq * 1000,
+    })
+    await controller.start()
+    f.goOffline()
+    const first = await controller.send('juno', 'First', [])
+    const second = await controller.send('juno', 'Second', [])
+    await controller.editOutbox(second.id, 'Second edited')
+    await controller.moveOutbox(second.id, 'up')
+    expect(controller.store.getState().outbox.map((item) => [item.id, item.text])).toEqual([
+      [second.id, 'Second edited'],
+      [first.id, 'First'],
+    ])
+
+    f.open()
+    await vi.waitFor(() => expect(controller.store.getState().outbox).toEqual([]))
+    const sent = f.call.mock.calls
+      .filter(([key]) => key === 'botMessageSend')
+      .map(([, opts]) => (opts as { body: { text: string } }).body.text)
+    expect(sent).toEqual(['Second edited', 'First'])
+    controller.stop()
+  })
+
+  it('edits, reorders and removes queued messages on the main transcript and on a side lane', async () => {
+    const f = fakeSource()
+    f.responses.botMessagePatch = () => undefined
+    f.responses.botMessageDelete = () => undefined
+    f.responses.botRunTranscript = () => ({ items: [], before: null })
+    const controller = createFleetController(f.source, memoryStores().kv)
+    await controller.start()
+    f.open()
+    await controller.openBot('juno')
+    f.call.mockClear()
+
+    await controller.editQueued('juno', 'input:in-1', 'Revised')
+    expect(f.call).toHaveBeenCalledWith('botMessagePatch', {
+      params: { id: 'juno', inputId: 'in-1' },
+      body: { text: 'Revised' },
+    })
+    expect(f.keys()).toContain('botTranscript')
+
+    f.call.mockClear()
+    await controller.moveQueued('juno', 'input:in-2', 'up')
+    expect(f.call).toHaveBeenCalledWith('botMessagePatch', {
+      params: { id: 'juno', inputId: 'in-2' },
+      body: { move: 'up' },
+    })
+    expect(f.keys()).toContain('botTranscript')
+
+    f.call.mockClear()
+    const lane = { kind: 'run' as const, id: 'run-7' }
+    await controller.removeQueued('juno', 'input:in-3', lane)
+    expect(f.call).toHaveBeenCalledWith('botMessageDelete', {
+      params: { id: 'juno', inputId: 'in-3' },
+    })
+    expect(f.call).toHaveBeenCalledWith('botRunTranscript', {
+      params: { id: 'juno', runId: 'run-7' },
+      query: { limit: 50 },
+    })
+    controller.stop()
+  })
 })

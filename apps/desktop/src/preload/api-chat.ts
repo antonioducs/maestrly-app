@@ -18,6 +18,8 @@ import type {
   ChatImageInterpreter,
   ChatModelRef,
   ChatPermissionEvent,
+  ChatQueuedMessage,
+  ChatQueuedMessagePayload,
   ChatRuntimeState,
   ChatProviderKeyCheck,
   ChatProviderKind,
@@ -649,6 +651,42 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
     ): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('chat:send', { conversationId, text, attachments, agentMentions }),
 
+    chatQueueEnqueue: (payload: {
+      conversationId: string
+      text: string
+      attachments?: ChatAttachmentInput[]
+      agentMentions?: StructuredAgentMentionDraft[]
+      id?: string
+      clientId?: string
+      sendIfIdle?: boolean
+    }): Promise<{
+      ok: boolean
+      id?: string
+      status?: 'started' | 'queued' | 'duplicate'
+      entry?: ChatQueuedMessage
+      error?: string
+    }> => ipcRenderer.invoke('chat:queue:enqueue', payload),
+
+    chatQueueEdit: (
+      conversationId: string,
+      itemId: string,
+      text: string
+    ): Promise<{ ok: boolean; entry?: ChatQueuedMessage; error?: string }> =>
+      ipcRenderer.invoke('chat:queue:edit', conversationId, itemId, text),
+
+    chatQueueMove: (
+      conversationId: string,
+      itemId: string,
+      direction: 'up' | 'down'
+    ): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('chat:queue:move', conversationId, itemId, direction),
+
+    chatQueueRemove: (
+      conversationId: string,
+      itemId: string
+    ): Promise<{ ok: boolean; item?: ChatQueuedMessagePayload; error?: string }> =>
+      ipcRenderer.invoke('chat:queue:remove', conversationId, itemId),
+
     chatSearchFiles: (conversationId: string, query: string): Promise<ChatFileHit[]> =>
       ipcRenderer.invoke('chat:search-files', conversationId, query),
 
@@ -919,6 +957,13 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
     ): (() => void) => {
       const channel = `chat:subscription-failover:${conversationId}`
       const listener = (_e: unknown, ev: ChatSubscriptionFailoverEvent) => cb(ev)
+      ipcRenderer.on(channel, listener)
+      return () => ipcRenderer.removeListener(channel, listener)
+    },
+
+    onChatQueue: (conversationId: string, cb: (queue: ChatQueuedMessage[]) => void): (() => void) => {
+      const channel = `chat:queue:${conversationId}`
+      const listener = (_e: unknown, queue: ChatQueuedMessage[]) => cb(Array.isArray(queue) ? queue : [])
       ipcRenderer.on(channel, listener)
       return () => ipcRenderer.removeListener(channel, listener)
     },

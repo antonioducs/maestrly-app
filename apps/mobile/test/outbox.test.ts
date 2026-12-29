@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { GatewayError } from '../src/gateway/client'
-import { afterSendFailure, MissingFileError, nextToSend, type OutboxEntry } from '../src/fleet/outbox'
+import {
+  afterSendFailure,
+  editOutboxEntry,
+  MissingFileError,
+  moveOutboxEntry,
+  nextToSend,
+  type OutboxEntry,
+} from '../src/fleet/outbox'
 
 const entry = (id: string, botId: string, second: number, state: OutboxEntry['state'] = 'waiting'): OutboxEntry => ({
   id,
@@ -58,5 +65,21 @@ describe('outbox', () => {
     ] as const
     for (const [error, key] of refusals)
       expect(afterSendFailure(base, error)).toMatchObject({ state: 'failed', error: key })
+  })
+
+  it('edits and reorders waiting entries so nextToSend follows the new order', () => {
+    const entries = [entry('j1', 'juno', 1), entry('a1', 'atlas', 2), entry('j2', 'juno', 3), entry('j3', 'juno', 4)]
+    const edited = editOutboxEntry(entries, 'j2', 'Updated second')
+    expect(edited.find((item) => item.id === 'j2')?.text).toBe('Updated second')
+    // Refuses empty text when there are no attachments.
+    expect(editOutboxEntry(edited, 'j2', '   ').find((item) => item.id === 'j2')?.text).toBe('Updated second')
+
+    const moved = moveOutboxEntry(edited, 'j2', 'up')
+    expect(moved.filter((item) => item.botId === 'juno').map((item) => item.id)).toEqual(['j2', 'j1', 'j3'])
+    expect(nextToSend(moved, 's1').map((item) => item.id)).toEqual(['j2', 'a1'])
+    // Moving down returns j2 after j1.
+    const movedBack = moveOutboxEntry(moved, 'j2', 'down')
+    expect(movedBack.filter((item) => item.botId === 'juno').map((item) => item.id)).toEqual(['j1', 'j2', 'j3'])
+    expect(nextToSend(movedBack, 's1').map((item) => item.id)).toEqual(['j1', 'a1'])
   })
 })

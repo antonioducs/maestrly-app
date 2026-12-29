@@ -547,6 +547,65 @@ export class InstanceInputQueue {
     })
   }
 
+  /** Edits a queued owner message's text in place, keeping its attachments, lane, and queue position. */
+  async editQueued(id: string, text: string): Promise<'edited' | 'started' | 'missing' | 'not-owner' | 'empty'> {
+    return this.update((items) => {
+      const index = items.findIndex((item) => item.id === id)
+      if (index < 0)
+        return {
+          result: this.settled.some((item) => item.id === id) ? ('started' as const) : ('missing' as const),
+          changed: false,
+        }
+      const item = items[index]
+      if (item.started) return { result: 'started' as const, changed: false }
+      if (item.input.source !== 'owner') return { result: 'not-owner' as const, changed: false }
+      if (!text.trim() && item.attachments.length === 0) return { result: 'empty' as const, changed: false }
+      if (item.input.text === text) return { result: 'edited' as const, changed: false }
+      item.input = { ...item.input, text }
+      return { result: 'edited' as const, changed: true }
+    })
+  }
+
+  /**
+   * Moves a queued message one place up or down within its own conversation (the bot's own or one side lane),
+   * keeping queued timestamps strictly increasing so transcripts sort in the same order as the queue.
+   */
+  async moveQueued(id: string, direction: 'up' | 'down'): Promise<'moved' | 'unchanged' | 'started' | 'missing'> {
+    return this.update((items) => {
+      const index = items.findIndex((item) => item.id === id)
+      if (index < 0)
+        return {
+          result: this.settled.some((item) => item.id === id) ? ('started' as const) : ('missing' as const),
+          changed: false,
+        }
+      const item = items[index]
+      if (item.started) return { result: 'started' as const, changed: false }
+      const runId = inputRunId(item)
+      const laneIndices: number[] = []
+      for (let i = 0; i < items.length; i++) {
+        if (!items[i].started && inputRunId(items[i]) === runId) laneIndices.push(i)
+      }
+      const pos = laneIndices.indexOf(index)
+      const targetPos = pos + (direction === 'up' ? -1 : 1)
+      if (pos < 0 || targetPos < 0 || targetPos >= laneIndices.length) {
+        return { result: 'unchanged' as const, changed: false }
+      }
+      const neighborIndex = laneIndices[targetPos]
+      const times = laneIndices
+        .map((i) => Date.parse(items[i].at))
+        .map((ms) => (Number.isFinite(ms) ? ms : Date.now()))
+        .sort((a, b) => a - b)
+      for (let i = 1; i < times.length; i++) {
+        if (times[i] <= times[i - 1]) times[i] = times[i - 1] + 1
+      }
+      ;[items[index], items[neighborIndex]] = [items[neighborIndex], items[index]]
+      for (let i = 0; i < laneIndices.length; i++) {
+        items[laneIndices[i]].at = new Date(times[i]).toISOString()
+      }
+      return { result: 'moved' as const, changed: true }
+    })
+  }
+
   /**
    * The owner stopped a conversation (a run or thread id, null for the bot's own): its inputs, those waiting and the one
    * the stopped turn took before its message was saved, wait until the owner writes there. Returns how many it holds.

@@ -381,7 +381,7 @@ export function demoWorld(now: number): DemoWorld {
     scout: [],
   }
   // Every demo bot takes PDFs and text files, as current bot images do, and lets its owner manage the files it shared.
-  for (const bot of bots) bot.capabilities = ['files', 'files-manage']
+  for (const bot of bots) bot.capabilities = ['files', 'files-manage', 'queue-manage']
   return { environments, bots, transcripts, routines }
 }
 

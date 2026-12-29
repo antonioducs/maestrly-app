@@ -61,6 +61,13 @@ type Chat = {
   /** The plan sent back for changes, which the next version revises. */
   revised: { version: number; title: string; text: string; build: ChatStep[] } | null
   pending: Map<string, Pending>
+  queue: Array<{
+    id: string
+    text: string
+    attachments: MobileArgs<'send'>['attachments']
+    createdAt: string
+    clientId?: string
+  }>
   run: number
   sent: string[]
   named: boolean
@@ -135,6 +142,7 @@ export function createDemoChatsSource(
       plan: null,
       revised: null,
       pending: new Map(),
+      queue: [],
       run: 0,
       sent: [],
       named: true,
@@ -166,6 +174,14 @@ export function createDemoChatsSource(
         windowTokens: DEMO_MODEL_INFO[`${selection.providerId}::${selection.modelId}`]?.window ?? null,
         quality: 'measured',
       },
+      queue: chat.queue.map((entry) => ({
+        id: entry.id,
+        text: entry.text,
+        ...(entry.attachments.length
+          ? { attachments: entry.attachments.map((attachment) => ({ name: attachment.name, kind: attachment.kind })) }
+          : {}),
+        createdAt: entry.createdAt,
+      })),
     }
   }
   const sendRuntime = (chat: Chat) =>
@@ -204,6 +220,11 @@ export function createDemoChatsSource(
     chat.streaming = false
     setStatus(chat, status)
     sendRuntime(chat)
+    if (status !== 'idle' && chat.queue.length > 0 && !chat.compacting) {
+      const next = chat.queue.shift()!
+      sendRuntime(chat)
+      startTurn(chat, next.text, next.attachments)
+    }
   }
 
   function dispatch(source: Chat, workspaceId: string, title: string, plan: string): MobileChatItem {
@@ -353,6 +374,7 @@ export function createDemoChatsSource(
 
   function cancel(chat: Chat) {
     chat.run++
+    chat.queue = []
     for (const item of chat.items) {
       if (item.kind === 'tool' && item.state === 'running') upsert(chat, { ...item, state: 'interrupted' })
       if (item.kind === 'assistant' && item.streaming) upsert(chat, { ...item, streaming: false })
@@ -413,6 +435,7 @@ export function createDemoChatsSource(
       plan: null,
       revised: null,
       pending: new Map(),
+      queue: [],
       run: 0,
       sent: [],
       named: name !== undefined,
@@ -507,14 +530,9 @@ export function createDemoChatsSource(
 
   const holds = (chat: Chat) => chat.conversation.bot?.state === 'active' && !chat.conversation.bot.shared
 
-  function send(args: MobileArgs<'send'>): MobileResult<'send'> {
-    const chat = requireChat(args.conversationId)
-    if (holds(chat)) throw new MobileBridgeError('bot-locked', 'The bot holds this chat')
-    if (chat.sent.includes(args.clientId)) return { status: 'duplicate' }
-    if (chat.streaming || chat.compacting) throw new MobileBridgeError('busy', 'busy')
-    chat.sent.push(args.clientId)
+  function startTurn(chat: Chat, text: string, attachments: MobileArgs<'send'>['attachments']) {
     const itemId = nextId(chat.conversation.id)
-    const imagesOut = args.attachments
+    const imagesOut = attachments
       .filter((attachment) => attachment.kind === 'image')
       .map((attachment, index) => {
         const id = `${itemId}-img${index}`
@@ -526,7 +544,7 @@ export function createDemoChatsSource(
           name: attachment.name,
         }
       })
-    const files = args.attachments
+    const files = attachments
       .filter((attachment) => attachment.kind !== 'image')
       .map((attachment, index) => ({
         id: `${itemId}-file${index}`,
@@ -538,7 +556,7 @@ export function createDemoChatsSource(
       id: itemId,
       at: stamp(),
       kind: 'user',
-      text: args.text,
+      text,
       source: 'owner',
       queued: false,
       memories: [],
@@ -547,17 +565,72 @@ export function createDemoChatsSource(
     })
     if (!chat.named) {
       chat.named = true
-      chat.conversation = { ...chat.conversation, name: firstWords(args.text) }
+      chat.conversation = { ...chat.conversation, name: firstWords(text) }
       emit('lists', {})
     }
     const workspace = chat.conversation.workspaceName
     void run(
       chat,
       workspace
-        ? workspaceReply(workspace, chat.setup.mode, chat.conversation.experience, args.text)
-        : chatReply(args.text, modelLabel(chat.setup))
+        ? workspaceReply(workspace, chat.setup.mode, chat.conversation.experience, text)
+        : chatReply(text, modelLabel(chat.setup))
     )
+  }
+
+  function send(args: MobileArgs<'send'>): MobileResult<'send'> {
+    const chat = requireChat(args.conversationId)
+    if (holds(chat)) throw new MobileBridgeError('bot-locked', 'The bot holds this chat')
+    if (chat.sent.includes(args.clientId)) return { status: 'duplicate' }
+    if (chat.streaming || chat.compacting) throw new MobileBridgeError('busy', 'busy')
+    chat.sent.push(args.clientId)
+    startTurn(chat, args.text, args.attachments)
     return { status: 'started' }
+  }
+
+  function queueAdd(args: MobileArgs<'queueAdd'>): MobileResult<'queueAdd'> {
+    const chat = requireChat(args.conversationId)
+    if (holds(chat)) throw new MobileBridgeError('bot-locked', 'The bot holds this chat')
+    if (chat.sent.includes(args.clientId)) return { id: args.clientId, status: 'duplicate' }
+    chat.sent.push(args.clientId)
+    if (!chat.streaming && !chat.compacting && chat.queue.length === 0) {
+      startTurn(chat, args.text, args.attachments)
+      return { id: args.clientId, status: 'started' }
+    }
+    const id = nextId(chat.conversation.id)
+    chat.queue.push({ id, text: args.text, attachments: args.attachments, createdAt: stamp(), clientId: args.clientId })
+    sendRuntime(chat)
+    return { id, status: 'queued' }
+  }
+
+  function queueEdit(args: MobileArgs<'queueEdit'>): null {
+    const chat = requireChat(args.conversationId)
+    const entry = chat.queue.find((item) => item.id === args.itemId)
+    if (!entry) throw new MobileBridgeError('not-found', 'Queued message not found')
+    if (!args.text.trim() && entry.attachments.length === 0) throw new MobileBridgeError('empty', 'Message is empty')
+    entry.text = args.text
+    sendRuntime(chat)
+    return null
+  }
+
+  function queueMove(args: MobileArgs<'queueMove'>): null {
+    const chat = requireChat(args.conversationId)
+    const index = chat.queue.findIndex((item) => item.id === args.itemId)
+    if (index < 0) throw new MobileBridgeError('not-found', 'Queued message not found')
+    const target = index + (args.direction === 'up' ? -1 : 1)
+    if (target >= 0 && target < chat.queue.length) {
+      ;[chat.queue[index], chat.queue[target]] = [chat.queue[target], chat.queue[index]]
+      sendRuntime(chat)
+    }
+    return null
+  }
+
+  function queueRemove(args: MobileArgs<'queueRemove'>): null {
+    const chat = requireChat(args.conversationId)
+    const index = chat.queue.findIndex((item) => item.id === args.itemId)
+    if (index < 0) throw new MobileBridgeError('not-found', 'Queued message not found')
+    chat.queue.splice(index, 1)
+    sendRuntime(chat)
+    return null
   }
 
   /** As a host does: only the last message, while no turn runs; everything from it on is replaced. */
@@ -659,6 +732,14 @@ export function createDemoChatsSource(
         return page(chat(), String(a.before))
       case 'send':
         return send(args as MobileArgs<'send'>)
+      case 'queueAdd':
+        return queueAdd(args as MobileArgs<'queueAdd'>)
+      case 'queueEdit':
+        return queueEdit(args as MobileArgs<'queueEdit'>)
+      case 'queueMove':
+        return queueMove(args as MobileArgs<'queueMove'>)
+      case 'queueRemove':
+        return queueRemove(args as MobileArgs<'queueRemove'>)
       case 'edit':
         return edit(args as MobileArgs<'edit'>)
       case 'stop': {

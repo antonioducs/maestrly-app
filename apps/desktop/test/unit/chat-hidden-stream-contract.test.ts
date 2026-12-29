@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const chatView = readFileSync(new URL('../../src/renderer/components/chat/ChatView.tsx', import.meta.url), 'utf8')
+const chatService = readFileSync(new URL('../../src/main/chat/service.ts', import.meta.url), 'utf8')
 
 describe('ChatView streams for hidden conversations', () => {
   const streamEffect = chatView.slice(
@@ -32,8 +33,10 @@ describe('ChatView streams for hidden conversations', () => {
     expect(streamEffect).toContain(
       "normalizeHistoryWindow(prev, applyChatEvent(prev, event), 'replace', event.messageId)"
     )
-    expect(chatView).toContain('const [head, ...rest] = q')
-    expect(chatView).toContain('setQueueState(rest)')
+    // Queue ownership and draining live in the main chat service so hidden or detached views and paired
+    // phones all advance from the same queue.
+    expect(chatView).toContain('api.onChatQueue(conversationId,')
+    expect(chatService).toContain('if (!controller.signal.aborted) queueMicrotask(() => void drainChatQueue(conversationId))')
     expect(streamEffect).toContain('finishTurn(hidden)')
     expect(chatView).toContain("const resolved = typeof next === 'function' ? next(queueRef.current) : next")
     expect(chatView).toContain('queueRef.current = resolved')
@@ -47,9 +50,9 @@ describe('ChatView streams for hidden conversations', () => {
     const finishTurn = chatView.slice(finishStart, finishEnd)
 
     expect(finishTurn).toContain('setQueueState([])')
-    expect(finishTurn).toContain('setQueueState(rest)')
-    expect(finishTurn).not.toContain('if (!hidden) setQueueState(rest)')
     expect(finishTurn).not.toContain('if (!hidden) setQueueState([])')
+    expect(chatView).toContain('api.onChatQueue(conversationId, (next) => {')
+    expect(chatView).toContain('setQueueState(next)')
   })
 
   it('clears saved flags and resolved permissions offscreen', () => {

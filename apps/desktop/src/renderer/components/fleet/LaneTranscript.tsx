@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, Loader2 } from 'lucide-react'
-import type { FleetBot } from '@maestrly/bot-fleet-protocol'
+import {
+  FLEET_QUEUE_MANAGE_FEATURE,
+  type FleetBot,
+  type FleetTranscriptItem,
+} from '@maestrly/bot-fleet-protocol'
 import { GenUiContext, type GenUiHost } from '@/genui/context'
 import { useAgentActivityMode } from '@/lib/agent-activity-preference'
 import { fleetActivitySegments, type FleetActivitySegment } from '@/lib/agent-activity'
@@ -11,7 +15,7 @@ import { latestTodoItemId, visibleTranscriptItems } from '@/lib/fleet/forms'
 import type { TranscriptState } from '@/lib/fleet/state'
 import { transcriptSegmentKey } from '@/lib/fleet/transcript-search'
 import type { FleetController } from '@/lib/fleet/use-fleet'
-import { BotAgentActivity, TranscriptRow } from './BotConversation'
+import { BotAgentActivity, TranscriptRow, type QueuedOrderControls, type RowEdit } from './BotConversation'
 import { BotTranscriptImages, FleetTranscriptRunContext } from './BotTranscriptImages'
 
 /**
@@ -109,8 +113,68 @@ export function LaneTranscript({
       await window.api.fleetRemoveQueuedMessage(serverId, bot.id, inputId)
       await onLoad()
     },
-    [bot.id, onLoad]
+    [bot.id, onLoad, serverId]
   )
+  const queueManageSupported =
+    fleet.state.connection.features.includes(FLEET_QUEUE_MANAGE_FEATURE) &&
+    bot.capabilities.includes(FLEET_QUEUE_MANAGE_FEATURE)
+  const [editing, setEditing] = useState<{ itemId: string; draft: string } | null>(null)
+  const [savingEdit, setSavingEdit] = useState(false)
+  useEffect(() => {
+    setEditing(null)
+  }, [bot.id, laneId])
+  const queuedUserIds = useMemo(
+    () => items.filter((item) => item.kind === 'user' && item.queued).map((item) => item.id),
+    [items]
+  )
+  const moveQueued = useCallback(
+    (itemId: string, direction: 'up' | 'down') => {
+      void window.api
+        .fleetPatchQueuedMessage(serverId, bot.id, itemId.replace(/^input:/, ''), { move: direction })
+        .then(() => onLoad())
+        .catch(onError)
+    },
+    [bot.id, onError, onLoad, serverId]
+  )
+  const submitQueuedEdit = async () => {
+    if (!editing || savingEdit) return
+    const { itemId, draft } = editing
+    const text = draft.trim()
+    setSavingEdit(true)
+    setEditing(null)
+    try {
+      await window.api.fleetPatchQueuedMessage(serverId, bot.id, itemId.replace(/^input:/, ''), { text })
+      await onLoad()
+    } catch (cause) {
+      setEditing({ itemId, draft })
+      onError(cause)
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+  const rowEdit = (item: FleetTranscriptItem): RowEdit | undefined => {
+    if (!queueManageSupported || item.kind !== 'user' || !item.queued || item.source !== 'owner') return undefined
+    const draft = editing?.itemId === item.id ? editing.draft : null
+    return {
+      editable: !savingEdit,
+      queued: true,
+      draft,
+      onStart: () => setEditing({ itemId: item.id, draft: item.text }),
+      onChange: (value) => setEditing({ itemId: item.id, draft: value }),
+      onCancel: () => setEditing(null),
+      onSubmit: () => void submitQueuedEdit(),
+    }
+  }
+  const rowQueuedOrder = (item: FleetTranscriptItem): QueuedOrderControls | undefined => {
+    if (!queueManageSupported || item.kind !== 'user' || !item.queued || queuedUserIds.length < 2) return undefined
+    const index = queuedUserIds.indexOf(item.id)
+    if (index < 0) return undefined
+    return {
+      canMoveUp: index > 0,
+      canMoveDown: index < queuedUserIds.length - 1,
+      onMove: (direction) => moveQueued(item.id, direction),
+    }
+  }
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -186,6 +250,8 @@ export function LaneTranscript({
                           onOpenScreen={onOpenScreen}
                           imageCache={fleetImageCache(serverId)}
                           latestTodoId={latestTodoId}
+                          edit={rowEdit(segment.item)}
+                          queuedOrder={rowQueuedOrder(segment.item)}
                           routineSchedule={null}
                           repeatedRoutine={false}
                           onExpand={holdReadingPosition}

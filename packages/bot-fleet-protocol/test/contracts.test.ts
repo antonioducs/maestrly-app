@@ -830,6 +830,13 @@ describe('memory and routine history contracts', () => {
     expect(FLEET_GATEWAY_ROUTES.ownerMemoryList.path).toBe('/v1/owner-memory')
     expect(FLEET_GATEWAY_ROUTES.botRoutineRuns.path).toBe('/v1/bots/:id/routines/:rid/runs')
     expect(FLEET_GATEWAY_ROUTES.botMemoryPatch.method).toBe('PATCH')
+    expect(FLEET_GATEWAY_ROUTES.botMessagePatch.method).toBe('PATCH')
+    expect(FLEET_GATEWAY_ROUTES.botMessagePatch.path).toBe('/v1/bots/:id/messages/:inputId')
+    expect(FLEET_INSTANCE_ROUTES.botInputPatch.method).toBe('PATCH')
+    expect(FLEET_GATEWAY_ROUTES.botMessagePatch.body.safeParse({ text: 'Edited' }).success).toBe(true)
+    expect(FLEET_GATEWAY_ROUTES.botMessagePatch.body.safeParse({ move: 'up' }).success).toBe(true)
+    expect(FLEET_GATEWAY_ROUTES.botMessagePatch.body.safeParse({}).success).toBe(false)
+    expect(FLEET_GATEWAY_ROUTES.botMessagePatch.body.safeParse({ move: 'left' }).success).toBe(false)
     expect(FLEET_INTERNAL_ROUTES.routineRunReport.path).toBe('/internal/v1/routines/:rid/runs/:runId/report')
     expect(FLEET_INSTANCE_ROUTES.memoriesList.path).toBe('/v1/memories')
     expect(

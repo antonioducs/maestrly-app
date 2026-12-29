@@ -1018,6 +1018,11 @@ export default {
     stoppedHint:
       'Você parou esta conversa. Ela espera até você escrever aqui: sua mensagem vai primeiro, depois esta. Remova para descartar.',
     removeQueued: 'Remover mensagem da fila',
+    moveQueuedUp: 'Mover mensagem da fila para cima',
+    moveQueuedDown: 'Mover mensagem da fila para baixo',
+    editQueued: 'Editar mensagem da fila',
+    editQueuedHint: 'Atualiza esta mensagem na fila antes do turno começar.',
+    saveQueued: 'Salvar',
     edit: {
       action: 'Editar e reenviar',
       hint: 'A resposta do bot a esta mensagem, e tudo o que veio depois, será substituída.',

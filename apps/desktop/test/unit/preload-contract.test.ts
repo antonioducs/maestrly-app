@@ -482,8 +482,29 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(750)
+    expect(keys).toHaveLength(756)
     expect(keys.sort()).toMatchSnapshot()
+  })
+
+  it('forwards host chat queue and bot queue patch wrappers in exact argument order', async () => {
+    await api.chatQueueEnqueue({ conversationId: 'c1', text: 'Next', sendIfIdle: true })
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:queue:enqueue', {
+      conversationId: 'c1',
+      text: 'Next',
+      sendIfIdle: true,
+    })
+    await api.chatQueueEdit('c1', 'q1', 'Edited')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:queue:edit', 'c1', 'q1', 'Edited')
+    await api.chatQueueMove('c1', 'q1', 'up')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:queue:move', 'c1', 'q1', 'up')
+    await api.chatQueueRemove('c1', 'q1')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:queue:remove', 'c1', 'q1')
+    const off = api.onChatQueue('c1', vi.fn()) as () => void
+    expect(onSpy).toHaveBeenLastCalledWith('chat:queue:c1', expect.any(Function))
+    off()
+    expect(removeListenerSpy).toHaveBeenLastCalledWith('chat:queue:c1', onSpy.mock.calls.at(-1)?.[1])
+    await api.fleetPatchQueuedMessage(SERVER, 'bot-1', 'in-1', { move: 'down' })
+    expect(invokeSpy).toHaveBeenLastCalledWith('fleet:patchQueuedMessage', SERVER, 'bot-1', 'in-1', { move: 'down' })
   })
 
   it('forwards routine IPC calls and event listeners in exact argument order', async () => {

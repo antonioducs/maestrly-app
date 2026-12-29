@@ -312,3 +312,60 @@ describe('attachments an edit keeps', () => {
     expect(queuedAttachment({ name: 'x.bmp', mediaType: 'image/bmp', kind: 'image', bytes: png })).toBeNull()
   })
 })
+
+describe('queued bot message editing and reordering (queue-manage)', () => {
+  it('edits queued owner messages, reorders within the same lane, keeps transcript order, and persists across reload', async () => {
+    const target = bot()
+    const a = await target.queue.enqueue({ idempotencyKey: randomUUID(), text: 'First', source: 'owner' })
+    const side = await target.queue.enqueue({
+      idempotencyKey: randomUUID(),
+      text: 'Side lane task',
+      source: 'owner',
+      run: { id: 'run-1' },
+    })
+    const b = await target.queue.enqueue({ idempotencyKey: randomUUID(), text: 'Second', source: 'owner' })
+    const c = await target.queue.enqueue({ idempotencyKey: randomUUID(), text: 'Third', source: 'owner' })
+
+    // Move 'Third' up past 'Second' (ignoring 'Side lane task' in another lane).
+    await target.runtime.patchQueuedInput(c.inputId, { move: 'up' })
+    await target.runtime.patchQueuedInput(c.inputId, { text: 'Third edited' })
+
+    // Primary lane order is now First, Third edited, Second — both in queue and in transcript page order.
+    const primaryQueue = target.queue.list().filter((item) => !item.input.run)
+    expect(primaryQueue.map((item) => item.input.text)).toEqual(['First', 'Third edited', 'Second'])
+    const page = await target.live.page(null, 50)
+    const primaryTranscript = page.items.filter(
+      (item): item is Extract<FleetTranscriptItem, { kind: 'user' }> =>
+        item.kind === 'user' && item.queued && item.id !== side.itemId
+    )
+    expect(primaryTranscript.map((item) => item.text)).toEqual(['First', 'Third edited', 'Second'])
+
+    // Side lane item stayed intact.
+    expect(target.queue.list().find((item) => item.id === side.inputId)?.input.text).toBe('Side lane task')
+    expect(target.published.some((event) => event.type === 'reset')).toBe(true)
+
+    // Reloading from disk preserves both edited text and reordered sequence.
+    const reloaded = new InstanceInputQueue(target.queueFile, path.join(dir, 'attachments'))
+    await reloaded.load()
+    expect(reloaded.list().filter((item) => !item.input.run).map((item) => item.input.text)).toEqual([
+      'First',
+      'Third edited',
+      'Second',
+    ])
+
+    // Refuses editing a routine message, empty text without attachments, or an already-started message.
+    const routine = await target.queue.enqueue({
+      idempotencyKey: randomUUID(),
+      text: 'Scheduled check',
+      source: 'routine',
+      routine: { id: 'r1', title: 'Daily' },
+    })
+    await expect(target.runtime.patchQueuedInput(routine.inputId, { text: 'Hijack' })).rejects.toMatchObject({
+      status: 409,
+    })
+    await expect(target.runtime.patchQueuedInput(a.inputId, { text: '   ' })).rejects.toMatchObject({ status: 400 })
+    await target.queue.markStarted(a.inputId)
+    await expect(target.runtime.patchQueuedInput(a.inputId, { move: 'down' })).rejects.toMatchObject({ status: 409 })
+    await expect(target.runtime.patchQueuedInput(b.inputId, { move: 'up' })).resolves.toBeUndefined()
+  })
+})

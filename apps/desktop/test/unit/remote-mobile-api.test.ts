@@ -186,6 +186,18 @@ function setup() {
   }))
   handle('conversation-dispatch:status', () => ({ sourceConversationId: 'c9' }))
   handle('chat:send', () => state.send)
+  handle('chat:queue:enqueue', (payload) => {
+    const input = payload as { clientId?: string; text: string }
+    if (!state.send.ok) return state.send
+    return {
+      ok: true,
+      id: input.clientId ?? 'q1',
+      status: state.runtime.streaming ? 'queued' : 'started',
+    }
+  })
+  handle('chat:queue:edit', () => ({ ok: true }))
+  handle('chat:queue:move', () => ({ ok: true }))
+  handle('chat:queue:remove', () => ({ ok: true }))
   handle('chat:resend', () => state.send)
   handle('chat:stop', () => undefined, 'send')
   handle('chat:permission-respond', () => undefined, 'send')
@@ -932,6 +944,69 @@ describe('mobile API of a workspaces host', () => {
     ])
     // Each ends its own turn, after its answer.
     expect(items.map((item) => item.id).indexOf('m2:end')).toBe(items.map((item) => item.id).indexOf('m2:1') + 1)
+    h.api.dispose()
+  })
+
+  it('exposes the shared host chat queue, streams queue updates, and forwards edit/move/remove', async () => {
+    const h = setup()
+    Object.assign(h.state.runtime, {
+      streaming: true,
+      queuedMessages: [
+        {
+          id: 'q1',
+          text: 'From desktop',
+          attachments: [{ name: 'plan.pdf', kind: 'pdf', mediaType: 'application/pdf' }],
+          agentMentions: [],
+          createdAt: T0 + 50,
+        },
+      ],
+    })
+    const opened = (await h.invoke('mobile:v1:conversation:open', { conversationId: 'c1' })) as {
+      runtime: { queue?: Array<{ id: string; text: string; attachments?: Array<{ name: string; kind: string }> }> }
+    }
+    expect(opened.runtime.queue).toEqual([
+      {
+        id: 'q1',
+        text: 'From desktop',
+        attachments: [{ name: 'plan.pdf', kind: 'pdf' }],
+        createdAt: new Date(T0 + 50).toISOString(),
+      },
+    ])
+
+    const added = await h.invoke('mobile:v1:conversation:queue:add', {
+      conversationId: 'c1',
+      text: 'From phone',
+      attachments: [],
+      clientId: '550e8400-e29b-41d4-a716-4466554400aa',
+    })
+    expect(added).toEqual({ id: '550e8400-e29b-41d4-a716-4466554400aa', status: 'queued' })
+    // Duplicate clientId returns duplicate without re-calling chat:queue:enqueue.
+    expect(
+      await h.invoke('mobile:v1:conversation:queue:add', {
+        conversationId: 'c1',
+        text: 'From phone',
+        attachments: [],
+        clientId: '550e8400-e29b-41d4-a716-4466554400aa',
+      })
+    ).toEqual({ id: '550e8400-e29b-41d4-a716-4466554400aa', status: 'duplicate' })
+    expect(h.called('chat:queue:enqueue')).toHaveLength(1)
+
+    await h.invoke('mobile:v1:conversation:queue:edit', { conversationId: 'c1', itemId: 'q1', text: 'Updated' })
+    expect(h.called('chat:queue:edit')[0][1]).toEqual(['c1', 'q1', 'Updated'])
+    await h.invoke('mobile:v1:conversation:queue:move', { conversationId: 'c1', itemId: 'q1', direction: 'down' })
+    expect(h.called('chat:queue:move')[0][1]).toEqual(['c1', 'q1', 'down'])
+    await h.invoke('mobile:v1:conversation:queue:remove', { conversationId: 'c1', itemId: 'q1' })
+    expect(h.called('chat:queue:remove')[0][1]).toEqual(['c1', 'q1'])
+
+    sendToRemoteMains('chat:queue:c1', [
+      { id: 'q2', text: 'Reordered', attachments: [], agentMentions: [], createdAt: T0 + 60 },
+    ])
+    await settle()
+    const runtimeEvents = h.events.filter(([channel]) => channel === 'mobile:v1:runtime')
+    expect(runtimeEvents.at(-1)?.[1]).toMatchObject({
+      conversationId: 'c1',
+      runtime: { queue: [{ id: 'q2', text: 'Reordered' }] },
+    })
     h.api.dispose()
   })
 

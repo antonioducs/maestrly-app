@@ -36,6 +36,7 @@ import {
   FLEET_INSTANCE_ROUTES,
   FLEET_MESSAGE_BODY_MAX,
   FLEET_MESSAGE_EDIT_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
   FLEET_PROTOCOL_HEADER,
   FLEET_PROTOCOL_VERSION,
   FLEET_CANCEL_CONVERSATION_QUERY,
@@ -83,6 +84,7 @@ import {
   type FleetChatAttentionSnapshotItem,
   type FleetConversationCallRequest,
   type FleetEditMessageRequest,
+  type FleetPatchQueuedMessageRequest,
   type FleetFileRef,
   type FleetFileSettings,
   type FleetFilesDeleteRequest,
@@ -166,6 +168,7 @@ export const INSTANCE_CAPABILITIES: readonly string[] = [
   FLEET_RUNTIME_UPDATES_FEATURE,
   FLEET_DESKTOP_BRIDGE_FEATURE,
   FLEET_MESSAGE_EDIT_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
   FLEET_VIDEO_SCREENS_FEATURE,
   FLEET_BOT_MOVE_FEATURE,
   FLEET_MCP_TEST_DETAIL_FEATURE,
@@ -220,6 +223,8 @@ export interface InstanceBot {
   ownSkillAction(name: string, action: FleetBotOwnSkillAction): Promise<FleetBotOwnSkillActionResult>
   input(value: FleetInstanceInput): Promise<FleetInputReceipt>
   deleteInput(id: string): Promise<void>
+  /** Edits or reorders a queued input before its turn starts (`queue-manage`). */
+  patchQueuedInput(id: string, value: FleetPatchQueuedMessageRequest): Promise<void>
   /** Edits the owner's last message: the conversation is cut from it and the new text queued (`message-edit`). */
   editInput(id: string, value: FleetEditMessageRequest): Promise<FleetInputReceipt>
   /**
@@ -845,6 +850,8 @@ export function createInstanceControlServer(
       bot(params).ownSkillAction(ownSkillName(params.name), input as FleetBotOwnSkillAction),
     botInputSend: ({ params, input }) => bot(params).input(input as FleetInstanceInput),
     botInputDelete: ({ params }) => bot(params).deleteInput(params.inputId),
+    botInputPatch: ({ params, input }) =>
+      bot(params).patchQueuedInput(params.inputId, input as FleetPatchQueuedMessageRequest),
     botInputEdit: ({ params, input }) => bot(params).editInput(params.inputId, input as FleetEditMessageRequest),
     botTurnCancel: ({ params, url }) => bot(params).stop(cancelTarget(url.searchParams)),
     botInteractionResolve: ({ params, input }) => bot(params).resolve(params.id, input as FleetInteractionResolution),

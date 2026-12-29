@@ -347,6 +347,11 @@ export const FLEET_REASONING_QUERY = 'reasoning'
  */
 export const FLEET_MESSAGE_EDIT_FEATURE = 'message-edit'
 /**
+ * Gateway feature (`moreFeatures` of `/v1/meta`) and instance capability: the owner may edit or reorder queued
+ * messages of a bot before their turn starts (`PATCH /v1/bots/:id/messages/:inputId`).
+ */
+export const FLEET_QUEUE_MANAGE_FEATURE = 'queue-manage'
+/**
  * Gateway feature (`/v1/meta`) and instance capability: an environment reports the versions of its Claude Code and
  * Codex runtimes and can be asked to check for newer releases.
  */

@@ -52,6 +52,17 @@ export class ShownError extends Error {}
 /** Drops the draft of a conversation, such as the new chat's once it is sent. */
 export const clearDraft = (key: string) => drafts.delete(key)
 
+export type ComposerEditing = {
+  itemId: string
+  text: string
+  /** Header label above the field while editing; defaults to editing the last sent message. */
+  title?: string
+  /** Accessibility label of the confirm button; defaults to `edit.save`. */
+  saveLabel?: string
+  /** Allows saving empty text when the edited message still carries attachments. */
+  allowEmpty?: boolean
+}
+
 /**
  * The message field with its attachments, setup pill and send button, for a bot or a chat. Sending clears the field
  * at once: the message then shows in the conversation, waiting on the phone until the server takes it.
@@ -86,7 +97,7 @@ export function ComposerShell({
   inputRef?: Ref<TextInputInstance>
   initialText?: string
   /** A message being edited: its text fills the field, and sending replaces the message with it. */
-  editing?: { itemId: string; text: string } | null
+  editing?: ComposerEditing | null
   /** Rejects with an error whose message tells the person why the edit did not go through. */
   onEdit?: (text: string) => Promise<unknown>
   onCancelEdit?: () => void
@@ -171,7 +182,7 @@ export function ComposerShell({
       setError(t('attach.pasteFailed'))
     }
   }
-  const empty = !text.trim() && attachments.length === 0
+  const empty = !text.trim() && attachments.length === 0 && !(editingId && editing?.allowEmpty)
   const stoppable = stopLabel !== null && empty && !editingId
 
   async function send() {
@@ -283,7 +294,7 @@ export function ComposerShell({
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginHorizontal: 8, marginBottom: 6 }}>
           <Icon name="pencil" size={14} color={palette.brass} />
           <AppText variant="small" style={{ flex: 1, color: palette.brass, fontFamily: fonts.bodySemi }}>
-            {t('edit.editing')}
+            {editing?.title ?? t('edit.editing')}
           </AppText>
           <Pressable accessibilityRole="button" hitSlop={12} disabled={busy} onPress={() => onCancelEdit?.()}>
             <AppText variant="small" tone="muted" style={{ fontFamily: fonts.bodySemi }}>
@@ -455,7 +466,9 @@ export function ComposerShell({
           ) : (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={stoppable ? (stopLabel ?? '') : editingId ? t('edit.save') : t('composer.send')}
+              accessibilityLabel={
+                stoppable ? (stopLabel ?? '') : editingId ? (editing?.saveLabel ?? t('edit.save')) : t('composer.send')
+              }
               aria-disabled={disabled || busy || (empty && !stoppable)}
               disabled={disabled || busy || (empty && !stoppable)}
               onPress={() => void (stoppable ? stop() : send())}
@@ -503,7 +516,7 @@ export function Composer({
 }: {
   bot: FleetBot
   inputRef?: Ref<TextInputInstance>
-  editing?: { itemId: string; text: string } | null
+  editing?: ComposerEditing | null
   onEdit?: (text: string) => Promise<unknown>
   onCancelEdit?: () => void
   /** The routine run the next message refers to, cleared once it is sent. */

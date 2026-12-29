@@ -31,6 +31,7 @@ import {
   fleetInstanceEventSchema,
   type FleetBotMemoryPatchRequest,
   type FleetEditMessageRequest,
+  type FleetPatchQueuedMessageRequest,
   type FleetInstanceBotInstall,
   type FleetInstanceEnvironmentStatus,
   type FleetInstanceInput,
@@ -920,6 +921,10 @@ export class InstanceClient {
   }
   deleteInput(inputId: string) {
     return this.botCall('inputDelete', 'botInputDelete', { inputId })
+  }
+  /** Capability `queue-manage`: edit or reorder a queued input before its turn starts. */
+  patchInput(inputId: string, body: FleetPatchQueuedMessageRequest) {
+    return this.botCall('inputPatch', 'botInputPatch', { inputId }, undefined, body)
   }
   /** Capability `message-edit`. The cut retires the runtimes' saved sessions, which may take longer than a call. */
   editInput(inputId: string, body: FleetEditMessageRequest) {

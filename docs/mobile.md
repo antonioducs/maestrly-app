@@ -67,6 +67,13 @@ bots, chats and workspaces on your [bot server](bot-fleet.md) from your phone.
   Each tab opens its settings. **Stop** stops only the conversation you see.
   See [Routine runs](bot-fleet.md#routine-runs) and
   [Conversations with other bots](bot-fleet.md#conversations-with-other-bots).
+- **Queued messages:** messages sent while a chat or bot works (or while
+  offline) wait in a strip above the message field, where you can edit, reorder,
+  or remove them before they start. For chats, the queue is shared live with the
+  host computer; older hosts fall back to the phone's local queue. For bots,
+  routine runs, and peer threads, editing and reordering queued messages need a
+  bot server and environment that support `queue-manage`; removing them works on
+  older versions too.
 - **Requests:** approve or deny a command, answer a question, or help a bot
   that asked for help; in a chat, also review a plan and confirm the
   conversations an agent wants to start.

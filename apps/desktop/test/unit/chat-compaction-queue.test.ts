@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ChatCompactionProgress, ChatStreamEvent } from '../../src/shared/chat'
 
 const source = readFileSync(new URL('../../src/renderer/components/chat/ChatView.tsx', import.meta.url), 'utf8')
+const serviceSource = readFileSync(new URL('../../src/main/chat/service.ts', import.meta.url), 'utf8')
 const start = source.indexOf('  const runCompactAsync = useCallback')
 const body = source.slice(source.indexOf('\n', start), source.indexOf('\n  }, [', start))
 
@@ -89,15 +90,17 @@ describe('manual compaction queue lifecycle', () => {
       source.indexOf('  const searchFiles')
     )
     const compactBranch = submit.slice(
-      submit.indexOf('if (compactingRef.current)'),
+      submit.indexOf('if (compactingRef.current || queueRef.current.length > 0)'),
       submit.indexOf('if (streamingRef.current)')
     )
-    expect(compactBranch).toContain('setQueueState((q) => [...q,')
+    expect(compactBranch).toContain('enqueueMessage(text, atts, agentMentions, { sendIfIdle: true })')
     expect(compactBranch).toContain('return')
     expect(source).toContain('if (localManualCompactionRef.current) return')
     expect(source).toContain(
       'if (!localManualCompactionRef.current && compactionRevision === compactionRevisionRef.current)'
     )
+    // Manual compaction drains the host queue only when completed (never on failed/cancelled).
+    expect(serviceSource).toContain("if (event.status === 'completed') queueMicrotask(() => void drainChatQueue(conversationId))")
   })
 })
 
@@ -108,12 +111,11 @@ function setupStream() {
     compactionRevisionRef: { current: 0 },
     streamingRef: { current: true },
     stoppedRef: { current: false },
-    queueRef: { current: [{ text: 'queued', attachments: [], agentMentions: [] }] },
+    queueRef: { current: [{ id: 'q1', text: 'queued', attachments: [], agentMentions: [], createdAt: 1 }] },
     setCompacting: vi.fn(),
     setStreaming: vi.fn(),
     setStopPending: vi.fn(),
     setQueueState: vi.fn(),
-    doSend: vi.fn(),
   }
   const finishStart = source.indexOf('    (hidden = false) => {', source.indexOf('  const finishTurn'))
   const finishBody = source.slice(source.indexOf('\n', finishStart), source.indexOf('\n    },', finishStart))
@@ -131,20 +133,24 @@ function setupStream() {
 }
 
 describe('hydrated compaction lifecycle', () => {
-  it('drains preflight compaction on normal done', () => {
+  it('releases preflight compaction reservation on normal done while host drains the queue', () => {
     const h = setupStream()
     h.finishTurn()
     expect(h.compactingRef.current).toBe(false)
-    expect(h.doSend).toHaveBeenCalledOnce()
+    expect(h.streamingRef.current).toBe(false)
+    expect(h.setQueueState).not.toHaveBeenCalled()
     expect(h.compactionRevisionRef.current).toBeGreaterThan(0)
+    expect(serviceSource).toContain('if (!controller.signal.aborted) queueMicrotask(() => void drainChatQueue(conversationId))')
   })
 
-  it('drains manual compaction without a local promise, including hidden views', () => {
+  it('releases manual compaction without a local promise, including hidden views', () => {
     const h = setupStream()
     h.onEvent({ kind: 'compaction-finished', status: 'completed' }, true)
     expect(h.compactingRef.current).toBe(false)
-    expect(h.doSend).toHaveBeenCalledExactlyOnceWith('queued', [], [], false)
+    expect(h.streamingRef.current).toBe(false)
+    expect(h.setQueueState).not.toHaveBeenCalled()
     expect(h.compactionRevisionRef.current).toBeGreaterThan(0)
+    expect(serviceSource).toContain("if (event.status === 'completed') queueMicrotask(() => void drainChatQueue(conversationId))")
   })
 
   it.each([
@@ -157,7 +163,7 @@ describe('hydrated compaction lifecycle', () => {
     h.onEvent({ kind: 'compaction-finished', status })
     h.finishTurn()
     expect(h.compactingRef.current).toBe(true)
-    expect(h.doSend).not.toHaveBeenCalled()
+    expect(h.setQueueState).not.toHaveBeenCalled()
     expect(h.compactionRevisionRef.current).toBe(0)
   })
 
@@ -166,7 +172,6 @@ describe('hydrated compaction lifecycle', () => {
     h.onEvent({ kind: 'compaction-finished', status })
     expect(h.compactingRef.current).toBe(false)
     expect(h.streamingRef.current).toBe(false)
-    expect(h.doSend).not.toHaveBeenCalled()
     expect(h.setQueueState).not.toHaveBeenCalled()
   })
 })
@@ -190,35 +195,34 @@ describe('external preflight compaction lifecycle', () => {
 
     const submit = source.slice(source.indexOf('  const submitDraft = useCallback'))
     const compactBranch = submit.slice(
-      submit.indexOf('      if (compactingRef.current)'),
+      submit.indexOf('      if (compactingRef.current || queueRef.current.length > 0)'),
       submit.indexOf('      if (streamingRef.current)')
     )
-    const queue = vi.fn()
+    const enqueueMessage = vi.fn()
     const sendOrSteer = vi.fn()
     const route = new Function(
       'compactingRef',
-      'setQueueState',
+      'queueRef',
+      'enqueueMessage',
       'sendOrSteer',
       'text',
       'atts',
       'agentMentions',
       `${compactBranch}\nsendOrSteer()`
     )
-    route(h.compactingRef, queue, sendOrSteer, 'follow-up', [], [])
-    expect(queue).toHaveBeenCalledOnce()
-    expect(queue.mock.calls[0][0]([])).toEqual([expect.objectContaining({ text: 'follow-up' })])
+    route(h.compactingRef, { current: [] }, enqueueMessage, sendOrSteer, 'follow-up', [], [])
+    expect(enqueueMessage).toHaveBeenCalledExactlyOnceWith('follow-up', [], [], { sendIfIdle: true })
     expect(sendOrSteer).not.toHaveBeenCalled()
 
     for (const status of ['completed', 'failed', 'cancelled'] as const) {
       h.onEvent({ ...progress, progress: { ...progress.progress, status } }, hidden)
       expect(h.compactingRef.current).toBe(true)
       expect(h.streamingRef.current).toBe(true)
-      expect(h.doSend).not.toHaveBeenCalled()
     }
     h.finishTurn(hidden)
     expect(h.compactingRef.current).toBe(false)
     expect(h.streamingRef.current).toBe(false)
-    expect(h.doSend).toHaveBeenCalledExactlyOnceWith('queued', [], [], !hidden)
+    expect(h.setQueueState).not.toHaveBeenCalled()
   })
 
   it('does not reserve an idle composer for turn-scoped or completed progress', () => {

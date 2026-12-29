@@ -6,6 +6,7 @@ import { resolveConversationExecutionContext } from '../conversation-context'
 import { ensureStandaloneConversationDirectory } from '../standalone-conversation-service'
 import { nameStandaloneConversationFromText } from '../standalone-conversation-title'
 import { autonomousPolicy } from './autonomous'
+import { ChatMessageQueue } from './message-queue'
 import { MAESTRO_PLAN_GUARD_PROMPT, PLAN_GUARD_PROMPT, shouldGuardPlanSubmission } from './plan-guard'
 import { emitChatHost } from './host-events'
 import {
@@ -874,6 +875,68 @@ setTurnAccountPoolLookup((conversationId) => active.get(conversationId))
 /** Chat turns running now: a host reports itself busy while there are any, and its scheduled update waits. */
 export const activeChatRunCount = (): number => active.size
 const pendingConversationOperations = new Map<string, PendingConversationOperation>()
+const chatMessageQueue = new ChatMessageQueue()
+const drainingMessageQueue = new Set<string>()
+
+function publishChatQueue(conversationId: string): void {
+  sendToConversation(conversationId, `chat:queue:${conversationId}`, chatMessageQueue.list(conversationId))
+}
+
+function queueDrainWebContents(conversationId: string): WebContents {
+  const subscribers = chatSubscribersOf(conversationId)
+  const local = subscribers.find((sub) => !isRemoteUiTarget(sub) && !sub.isDestroyed())
+  if (local) return local
+  const main = getMainWebContents()
+  if (main && !main.isDestroyed()) return main
+  const remote = subscribers.find((sub) => !sub.isDestroyed())
+  if (remote) return remote
+  return { isDestroyed: () => true, send: () => undefined } as unknown as WebContents
+}
+
+async function drainChatQueue(conversationId: string): Promise<void> {
+  if (!savedDeps || drainingMessageQueue.has(conversationId)) return
+  if (active.has(conversationId) || pendingConversationOperations.has(conversationId)) return
+  if (!chatMessageQueue.has(conversationId)) return
+  if (!getConversation(conversationId)) {
+    if (chatMessageQueue.clear(conversationId)) publishChatQueue(conversationId)
+    return
+  }
+  drainingMessageQueue.add(conversationId)
+  try {
+    if (active.has(conversationId) || pendingConversationOperations.has(conversationId)) return
+    const head = chatMessageQueue.shift(conversationId)
+    if (!head) return
+    publishChatQueue(conversationId)
+    const wc = queueDrainWebContents(conversationId)
+    let result: { ok: boolean; error?: string }
+    try {
+      result = await startSend(
+        savedDeps,
+        wc,
+        conversationId,
+        head.text,
+        head.attachments.length ? head.attachments : undefined,
+        undefined,
+        head.agentMentions.length ? head.agentMentions : undefined
+      )
+    } catch (error) {
+      result = { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    if (!result.ok) {
+      if (result.error === 'busy') {
+        chatMessageQueue.unshift(conversationId, head)
+        publishChatQueue(conversationId)
+        return
+      }
+      const message = result.error ?? 'send-failed'
+      const channel = `chat:delta:${conversationId}`
+      if (!wc.isDestroyed()) sendChatEvent(wc, channel, { kind: 'error', message })
+      else emitChatHost(conversationId, channel, { kind: 'error', message })
+    }
+  } finally {
+    drainingMessageQueue.delete(conversationId)
+  }
+}
 
 // Ephemeral Codex helpers may run inside a non-Codex ActiveRun (imagegen/interpreter/compact) or before one
 // exists. The failover module keeps the independent attempt registry; this bridge adds the same physical
@@ -2628,6 +2691,7 @@ export function chatRuntimeState(conversationId: string): ChatRuntimeState {
       .pendingFor(conversationId)
       .map((request) => toRequestPayload(request).request),
     pendingQuestions: getQuestionBroker().pendingQuestionsFor(conversationId),
+    queuedMessages: chatMessageQueue.list(conversationId),
     midTurnSteering: run?.midTurnSteering === true,
     liveReasoningUpdate: run?.liveReasoningUpdate === true,
     liveReasoningEfforts: run?.liveReasoningEfforts ?? [],
@@ -6213,6 +6277,7 @@ async function startSendAttempt(
         }
         send(`chat:delta:${conversationId}`, { kind: 'done' })
         run.settleDone()
+        if (!controller.signal.aborted) queueMicrotask(() => void drainChatQueue(conversationId))
       })
 
     return { ok: true }
@@ -6483,6 +6548,7 @@ export function reportConversationDispatchStartFailure(conversationId: string, r
 function stop(conversationId: string): void {
   releasePlanRevision(conversationId)
   cancelBackgroundJob(conversationId, true)
+  if (chatMessageQueue.clear(conversationId)) publishChatQueue(conversationId)
   const run = active.get(conversationId)
   if (run) {
     run.controller.abort()
@@ -7462,6 +7528,7 @@ async function compact(conversationId: string, opts: CompactOpts = {}): Promise<
       const wc = getMainWebContents()
       if (wc) sendChatEvent(wc, channel, event)
       else emitChatHost(conversationId, channel, event)
+      if (event.status === 'completed') queueMicrotask(() => void drainChatQueue(conversationId))
     }
   }
 }
@@ -10708,6 +10775,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
           streaming: false,
           pendingPermissions: [],
           pendingQuestions: [],
+          queuedMessages: [],
           midTurnSteering: false,
           liveReasoningUpdate: false,
           liveReasoningEfforts: [],
@@ -11019,6 +11087,107 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
         Array.isArray(payload?.agentMentions) ? payload.agentMentions : undefined
       )
   )
+  deps.mhandle(
+    'chat:queue:enqueue',
+    async (
+      event,
+      payload: {
+        conversationId: string
+        text: string
+        attachments?: ChatAttachmentInput[]
+        agentMentions?: StructuredAgentMentionDraft[]
+        clientId?: string
+        id?: string
+        sendIfIdle?: boolean
+      }
+    ) => {
+      const conversationId = typeof payload?.conversationId === 'string' ? payload.conversationId : ''
+      const text = typeof payload?.text === 'string' ? payload.text : ''
+      const attachments = Array.isArray(payload?.attachments) ? payload.attachments : []
+      const agentMentions = Array.isArray(payload?.agentMentions) ? payload.agentMentions : []
+      if (!conversationId || text.length > 200_000 || (!text.trim() && attachments.length === 0)) {
+        return { ok: false, error: 'invalid-input' }
+      }
+      if (!getConversation(conversationId)) return { ok: false, error: 'invalid-conversation' }
+      if (botBlocksManualSend(conversationId)) {
+        return { ok: false, error: 'bot-locked' }
+      }
+      const clientId = typeof payload?.clientId === 'string' && payload.clientId.trim() ? payload.clientId : undefined
+      const itemId = typeof payload?.id === 'string' && payload.id.trim() ? payload.id : undefined
+      if (
+        payload?.sendIfIdle &&
+        !active.has(conversationId) &&
+        !pendingConversationOperations.has(conversationId) &&
+        !chatMessageQueue.has(conversationId)
+      ) {
+        const started = await startSend(
+          deps,
+          event.sender,
+          conversationId,
+          text,
+          attachments.length ? attachments : undefined,
+          undefined,
+          agentMentions.length ? agentMentions : undefined
+        )
+        if (started.ok) return { ok: true, id: itemId ?? clientId ?? randomUUID(), status: 'started' as const }
+        if (started.error !== 'busy') return started
+      }
+      const queued = chatMessageQueue.enqueue(conversationId, {
+        ...(itemId ? { id: itemId } : {}),
+        ...(clientId ? { clientId } : {}),
+        text,
+        attachments,
+        agentMentions,
+      })
+      if (!queued.ok) return queued
+      if (!queued.duplicate) publishChatQueue(conversationId)
+      if (!active.has(conversationId) && !pendingConversationOperations.has(conversationId)) {
+        queueMicrotask(() => void drainChatQueue(conversationId))
+      }
+      return {
+        ok: true,
+        id: queued.entry.id,
+        status: queued.duplicate ? ('duplicate' as const) : ('queued' as const),
+        entry: queued.entry,
+      }
+    }
+  )
+  deps.mhandle('chat:queue:edit', (_e, conversationId: unknown, itemId: unknown, text: unknown) => {
+    if (typeof conversationId !== 'string' || typeof itemId !== 'string' || typeof text !== 'string') {
+      return { ok: false, error: 'invalid-input' }
+    }
+    if (!conversationId || !itemId || text.length > 200_000) return { ok: false, error: 'invalid-input' }
+    if (botBlocksManualSend(conversationId)) return { ok: false, error: 'bot-locked' }
+    const result = chatMessageQueue.edit(conversationId, itemId, text)
+    if (!result.ok) return result
+    publishChatQueue(conversationId)
+    return { ok: true, entry: result.entry }
+  })
+  deps.mhandle('chat:queue:move', (_e, conversationId: unknown, itemId: unknown, direction: unknown) => {
+    if (
+      typeof conversationId !== 'string' ||
+      typeof itemId !== 'string' ||
+      (direction !== 'up' && direction !== 'down')
+    ) {
+      return { ok: false, error: 'invalid-input' }
+    }
+    if (!conversationId || !itemId) return { ok: false, error: 'invalid-input' }
+    if (botBlocksManualSend(conversationId)) return { ok: false, error: 'bot-locked' }
+    const result = chatMessageQueue.move(conversationId, itemId, direction)
+    if (!result.ok) return result
+    if (result.moved) publishChatQueue(conversationId)
+    return { ok: true }
+  })
+  deps.mhandle('chat:queue:remove', (_e, conversationId: unknown, itemId: unknown) => {
+    if (typeof conversationId !== 'string' || typeof itemId !== 'string' || !conversationId || !itemId) {
+      return { ok: false, error: 'invalid-input' }
+    }
+    if (botBlocksManualSend(conversationId)) return { ok: false, error: 'bot-locked' }
+    const result = chatMessageQueue.remove(conversationId, itemId)
+    if (!result.ok) return result
+    publishChatQueue(conversationId)
+    return { ok: true, item: result.item }
+  })
   // '@' autocomplete: searches files AND folders in the conversation cwd.
   deps.mhandle('chat:search-files', (_e, conversationId: string, query: string) => {
     const conv = typeof conversationId === 'string' ? getConversation(conversationId) : undefined
@@ -11312,6 +11481,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
     cancelBackgroundJob(conversationId, false)
     const operation = reserveConversationOperation(conversationId, selectionFor(conversationId)?.providerId ?? null)
     if (!operation) return { ok: false, error: 'busy' }
+    if (chatMessageQueue.clear(conversationId)) publishChatQueue(conversationId)
     try {
       await deleteSubscriptionStateForConversation(conversationId, operation.controller.signal)
       if (!conversationOperationIsCurrent(conversationId, operation)) return { ok: false, error: 'busy' }
@@ -11786,6 +11956,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
         return { ok: false, error: 'Release this chat for your own messages before editing here.' }
       if (typeof conversationId !== 'string' || typeof fromMessageId !== 'string')
         return { ok: false, error: 'invalid-input' }
+      if (chatMessageQueue.has(conversationId)) return { ok: false, error: 'busy' }
       const operation = reserveConversationOperation(conversationId, selectionFor(conversationId)?.providerId ?? null)
       if (!operation) return { ok: false, error: 'busy' }
       try {
@@ -11855,6 +12026,8 @@ export function disposeChat(): Promise<void> {
     ])
     active.clear()
     pendingConversationOperations.clear()
+    chatMessageQueue.resetAll()
+    drainingMessageQueue.clear()
     clearAllChatSubscriptions()
     codexAccountUpdatedUnsubscribe?.()
     codexAccountUpdatedUnsubscribe = null

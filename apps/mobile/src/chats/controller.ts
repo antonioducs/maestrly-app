@@ -9,7 +9,14 @@ import {
 import { sentMediaType, type OutboxAttachment } from '../fleet/attachments'
 import { MissingFileError } from '../fleet/outbox'
 import type { KeyValueStore } from '../servers/registry'
-import { afterChatSendFailure, chatOutboxEntriesSchema, nextChatsToSend, type ChatOutboxEntry } from './outbox'
+import {
+  afterChatSendFailure,
+  chatOutboxEntriesSchema,
+  editChatOutboxEntry,
+  moveChatOutboxEntry,
+  nextChatsToSend,
+  type ChatOutboxEntry,
+} from './outbox'
 import type { ChatsConnection, ChatsHandlers, ChatsSource } from './source'
 import { allConversations, chatsReducer, initialChatsState, type ChatsAction, type ChatsState } from './state'
 
@@ -49,6 +56,8 @@ export function createChatsController(
   let listsTimer: ReturnType<typeof setTimeout> | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let flushing = false
+  let hostQueueSupported: boolean | null = null
+  const turnStarting = new Set<string>()
   let saving: Promise<void> = Promise.resolve()
   const images = new Map<string, Promise<{ mediaType: string; dataBase64: string }>>()
 
@@ -114,7 +123,10 @@ export function createChatsController(
     dispatch({ type: 'view-loading', conversationId })
     try {
       const result = await invoke('open', { conversationId })
+      if (result.runtime.queue !== undefined) hostQueueSupported = true
+      turnStarting.delete(conversationId)
       dispatch({ type: 'view-open', conversationId, result })
+      if (state.outbox.some((item) => item.conversationId === conversationId && item.state === 'waiting')) void flush()
     } catch (error) {
       dispatch({ type: 'view-failed', conversationId })
       if (error instanceof MobileBridgeError && error.code === 'not-found')
@@ -138,6 +150,8 @@ export function createChatsController(
       })
     },
     onReady() {
+      hostQueueSupported = null
+      turnStarting.clear()
       void refreshLists()
       if (openId) void loadLatest(openId)
       void flush()
@@ -148,12 +162,15 @@ export function createChatsController(
           dispatch({ type: 'items', conversationId: event.payload.conversationId, items: event.payload.items })
           return
         case 'runtime':
+          if (event.payload.runtime.queue !== undefined) hostQueueSupported = true
+          turnStarting.delete(event.payload.conversationId)
           dispatch({ type: 'runtime', conversationId: event.payload.conversationId, runtime: event.payload.runtime })
           if (!event.payload.runtime.streaming) void flush()
           return
         case 'status':
           // A chat the phone has not listed yet started (another computer, or an agent that started it).
           if (!allConversations(state.lists).some((item) => item.id === event.payload.conversationId)) scheduleLists()
+          if (event.payload.status !== 'working') turnStarting.delete(event.payload.conversationId)
           dispatch({ type: 'status', conversationId: event.payload.conversationId, status: event.payload.status })
           if (event.payload.status !== 'working') void flush()
           return
@@ -175,8 +192,11 @@ export function createChatsController(
     const runtime = state.views[conversationId]?.runtime
     return runtime?.streaming === true || runtime?.compacting === true
   }
+  const usesHostQueue = (conversationId: string) =>
+    hostQueueSupported === true ||
+    (hostQueueSupported !== false && state.views[conversationId]?.runtime.queue !== undefined)
 
-  async function sendOne(entry: ChatOutboxEntry) {
+  async function sendOne(entry: ChatOutboxEntry): Promise<'started' | 'queued' | 'duplicate' | 'failed'> {
     await replaceEntry({ ...entry, state: 'sending' })
     try {
       const attachments = await Promise.all(
@@ -187,11 +207,51 @@ export function createChatsController(
           return { name: item.name, kind: item.kind, mediaType: sentMediaType(item), dataBase64 }
         })
       )
-      await invoke('send', { conversationId: entry.conversationId, text: entry.text, attachments, clientId: entry.id })
+      let status: 'started' | 'queued' | 'duplicate' = 'started'
+      if (usesHostQueue(entry.conversationId)) {
+        try {
+          const result = await invoke('queueAdd', {
+            conversationId: entry.conversationId,
+            text: entry.text,
+            attachments,
+            clientId: entry.id,
+          })
+          hostQueueSupported = true
+          status = result.status
+        } catch (error) {
+          if (error instanceof MobileBridgeError && error.code === 'unknown-channel') {
+            hostQueueSupported = false
+            if (busy(entry.conversationId)) {
+              const current = state.outbox.find((item) => item.id === entry.id)
+              if (current) await replaceEntry({ ...current, state: 'waiting', error: null })
+              return 'failed'
+            }
+            const legacy = await invoke('send', {
+              conversationId: entry.conversationId,
+              text: entry.text,
+              attachments,
+              clientId: entry.id,
+            })
+            status = legacy.status
+          } else {
+            throw error
+          }
+        }
+      } else {
+        const legacy = await invoke('send', {
+          conversationId: entry.conversationId,
+          text: entry.text,
+          attachments,
+          clientId: entry.id,
+        })
+        status = legacy.status
+      }
       await setOutbox(state.outbox.filter((item) => item.id !== entry.id))
+      return status
     } catch (error) {
       const current = state.outbox.find((item) => item.id === entry.id)
       if (current) await replaceEntry({ ...afterChatSendFailure(current, error), attempts: current.attempts + 1 })
+      return 'failed'
     }
   }
 
@@ -199,12 +259,21 @@ export function createChatsController(
     if (flushing || state.bridge !== 'open') return
     flushing = true
     const tried = new Set<string>()
+    // Legacy hosts without a shared queue report `streaming: true` after a brief debounce; hold back the next
+    // message of a conversation that just started a turn so it does not flash "Sending…" and hit `busy`.
     try {
       for (;;) {
-        const batch = nextChatsToSend(state.outbox, source.serverId, busy).filter((entry) => !tried.has(entry.id))
+        const blocked = (conversationId: string) =>
+          usesHostQueue(conversationId) ? false : busy(conversationId) || turnStarting.has(conversationId)
+        const batch = nextChatsToSend(state.outbox, source.serverId, blocked).filter((entry) => !tried.has(entry.id))
         if (batch.length === 0 || state.bridge !== 'open') break
         for (const entry of batch) tried.add(entry.id)
-        await Promise.all(batch.map(sendOne))
+        await Promise.all(
+          batch.map(async (entry) => {
+            const status = await sendOne(entry)
+            if (status === 'started' && !usesHostQueue(entry.conversationId)) turnStarting.add(entry.conversationId)
+          })
+        )
       }
     } finally {
       flushing = false
@@ -214,6 +283,7 @@ export function createChatsController(
     if (waiting && !retryTimer && state.bridge === 'open')
       retryTimer = setTimeout(() => {
         retryTimer = null
+        turnStarting.clear()
         void flush()
       }, retryMs)
   }
@@ -226,6 +296,7 @@ export function createChatsController(
     const current = connection
     connection = null
     current?.close()
+    turnStarting.clear()
     if (retryTimer) clearTimeout(retryTimer)
     if (listsTimer) clearTimeout(listsTimer)
     retryTimer = listsTimer = null
@@ -336,11 +407,30 @@ export function createChatsController(
     deleteOutbox(id: string) {
       return setOutbox(state.outbox.filter((item) => item.id !== id))
     },
+    editOutbox(id: string, text: string) {
+      return setOutbox(editChatOutboxEntry(state.outbox, id, text))
+    },
+    moveOutbox(id: string, direction: 'up' | 'down') {
+      return setOutbox(moveChatOutboxEntry(state.outbox, id, direction))
+    },
+    editQueued(conversationId: string, itemId: string, text: string) {
+      return invoke('queueEdit', { conversationId, itemId, text })
+    },
+    moveQueued(conversationId: string, itemId: string, direction: 'up' | 'down') {
+      return invoke('queueMove', { conversationId, itemId, direction })
+    },
+    removeQueued(conversationId: string, itemId: string) {
+      return invoke('queueRemove', { conversationId, itemId })
+    },
     /** The person's last message, edited while no turn runs: the chat runs again from it, and the host reloads it. */
     async edit(conversationId: string, itemId: string, text: string) {
       await invoke('edit', { conversationId, itemId, text })
     },
-    stopTurn(conversationId: string) {
+    async stopTurn(conversationId: string) {
+      // Stopping a chat cancels both the running turn and any messages waiting locally for it, matching desktop.
+      turnStarting.delete(conversationId)
+      const kept = state.outbox.filter((item) => !(item.conversationId === conversationId && item.state !== 'failed'))
+      if (kept.length !== state.outbox.length) await setOutbox(kept)
       return invoke('stop', { conversationId })
     },
     respondPermission(conversationId: string, requestId: string, reply: 'once' | 'always' | 'reject') {

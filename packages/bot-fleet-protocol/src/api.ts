@@ -836,6 +836,20 @@ export const fleetEditMessageRequestSchema = z.object({
   attachments: fleetAttachmentListSchema.optional(),
 })
 export type FleetEditMessageRequest = z.infer<typeof fleetEditMessageRequestSchema>
+/**
+ * Feature `queue-manage`: edit the text or move a queued message up/down before its turn starts.
+ * Attachments stay intact when editing text.
+ */
+export const fleetPatchQueuedMessageRequestSchema = z
+  .object({
+    text: z.string().max(FLEET_MESSAGE_TEXT_MAX).optional(),
+    move: z.enum(['up', 'down']).optional(),
+  })
+  .strict()
+  .refine((value) => value.text !== undefined || value.move !== undefined, {
+    message: 'a queued message update needs text or move',
+  })
+export type FleetPatchQueuedMessageRequest = z.infer<typeof fleetPatchQueuedMessageRequestSchema>
 export const fleetInputReceiptSchema = z.object({ inputId: fleetIdSchema, itemId: fleetIdSchema, queued: z.boolean() })
 export type FleetInputReceipt = z.infer<typeof fleetInputReceiptSchema>
 export const fleetTakeoverReleaseRequestSchema = z.object({ note: fleetNoteSchema.nullable(), continue: z.boolean() })
@@ -2222,6 +2236,13 @@ export const FLEET_GATEWAY_ROUTES = {
     response: fleetInputReceiptSchema,
   },
   botMessageDelete: { method: 'DELETE', path: '/v1/bots/:id/messages/:inputId', body: null, response: null },
+  /** Feature `queue-manage`: edit the text or reorder a queued message before its turn starts. */
+  botMessagePatch: {
+    method: 'PATCH',
+    path: '/v1/bots/:id/messages/:inputId',
+    body: fleetPatchQueuedMessageRequestSchema,
+    response: null,
+  },
   /** Feature `message-edit`: the owner's last message only, while the bot is idle with nothing queued. */
   botMessageEdit: {
     method: 'POST',
@@ -3111,6 +3132,13 @@ export const FLEET_INSTANCE_ROUTES = {
   image: { method: 'GET', path: '/v1/images/:imageId', body: null, response: null },
   inputSend: { method: 'POST', path: '/v1/inputs', body: fleetInstanceInputSchema, response: fleetInputReceiptSchema },
   inputDelete: { method: 'DELETE', path: '/v1/inputs/:inputId', body: null, response: null },
+  /** Capability `queue-manage`. */
+  inputPatch: {
+    method: 'PATCH',
+    path: '/v1/inputs/:inputId',
+    body: fleetPatchQueuedMessageRequestSchema,
+    response: null,
+  },
   inputEdit: {
     method: 'POST',
     path: '/v1/inputs/:inputId/edit',
@@ -3302,6 +3330,13 @@ export const FLEET_INSTANCE_ROUTES = {
     response: fleetInputReceiptSchema,
   },
   botInputDelete: { method: 'DELETE', path: '/v1/bots/:botId/inputs/:inputId', body: null, response: null },
+  /** Capability `queue-manage`. */
+  botInputPatch: {
+    method: 'PATCH',
+    path: '/v1/bots/:botId/inputs/:inputId',
+    body: fleetPatchQueuedMessageRequestSchema,
+    response: null,
+  },
   /** Capability `message-edit`. */
   botInputEdit: {
     method: 'POST',

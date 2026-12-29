@@ -451,22 +451,90 @@ test('manual compact queues a following message and dispatches it once after com
     providerId: 'builtin_codex_subscription',
     modelId: 'gpt-6',
   })
-  await app!.evaluate(({ ipcMain }) => {
+  await app!.evaluate(({ BrowserWindow, ipcMain }, convId) => {
     const state = { calls: [] as string[], compactStarted: false, finish: () => {} }
     ;(globalThis as typeof globalThis & { __manualCompactQueue: ManualCompactQueueState }).__manualCompactQueue = state
+    const queued: Array<{
+      id: string
+      text: string
+      attachments: Array<{ name: string; kind: 'image' | 'pdf' | 'audio' | 'video' | 'text'; mediaType: string }>
+      agentMentions: unknown[]
+      createdAt: number
+    }> = []
+    let compacting = false
+    const main = BrowserWindow.getAllWindows()[0]
+    const publishQueue = () => main?.webContents.send(`chat:queue:${convId}`, [...queued])
+
     ipcMain.removeHandler('chat:compact')
     ipcMain.handle('chat:compact', () => {
       state.compactStarted = true
+      compacting = true
       return new Promise((resolve) => {
-        state.finish = () => resolve({ ok: true })
+        state.finish = () => {
+          compacting = false
+          resolve({ ok: true })
+          // Mirrors main chat service: manual compaction completion drains the host queue once.
+          const head = queued.shift()
+          if (head) {
+            publishQueue()
+            state.calls.push(head.text)
+            const stub = (globalThis as typeof globalThis & { __contextProgress: StubState }).__contextProgress
+            const msgId = `queued-user-${state.calls.length}`
+            stub.messages = [
+              ...stub.messages,
+              {
+                id: msgId,
+                conversationId: convId,
+                role: 'user',
+                parts: [{ type: 'text', id: `${msgId}-text`, text: head.text }],
+                createdAt: Date.now(),
+              },
+            ]
+            main?.webContents.send(`chat:delta:${convId}`, { kind: 'user-saved', messageId: msgId })
+          }
+        }
       })
     })
+    ipcMain.removeHandler('chat:queue:enqueue')
+    ipcMain.handle(
+      'chat:queue:enqueue',
+      (
+        _event,
+        payload: {
+          conversationId: string
+          text: string
+          attachments?: Array<{ name: string; kind: 'image' | 'pdf' | 'audio' | 'video' | 'text'; mediaType: string }>
+          agentMentions?: unknown[]
+          id?: string
+          sendIfIdle?: boolean
+        }
+      ) => {
+        if (!compacting && payload.sendIfIdle && queued.length === 0) {
+          state.calls.push(payload.text)
+          return { ok: true, id: payload.id ?? 'sent-1', status: 'started' }
+        }
+        const entry = {
+          id: payload.id ?? `q-${queued.length + 1}`,
+          text: payload.text,
+          attachments: (payload.attachments ?? []).map((a) => ({
+            name: a.name,
+            kind: a.kind,
+            mediaType: a.mediaType,
+          })),
+          agentMentions: payload.agentMentions ?? [],
+          createdAt: Date.now(),
+        }
+        queued.push(entry)
+        publishQueue()
+        return { ok: true, id: entry.id, status: 'queued', entry }
+      }
+    )
     ipcMain.removeHandler('chat:send')
     ipcMain.handle('chat:send', (_event, input: { text: string }) => {
       state.calls.push(input.text)
       return { ok: true }
     })
-  })
+  }, conversationId)
   const composer = page.locator('[role="textbox"][contenteditable="true"]:visible')
   await composer.fill('/compact')
   await page.getByText('Compact the history (summarize to free up context)', { exact: true }).click()

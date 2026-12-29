@@ -12,6 +12,7 @@ import {
   FLEET_GATEWAY_ROUTES,
   FLEET_PHONE_SCREENS_FEATURE,
   FLEET_PEER_CONVERSATIONS_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
   FLEET_ROUTINE_CONVERSATIONS_FEATURE,
   FLEET_TRANSCRIPT_REASONING_FEATURE,
   fleetAttentionKey,
@@ -30,6 +31,7 @@ import {
   type FleetInboxItem,
   type FleetInteractionResolution,
   type FleetPatchBotRequest,
+  type FleetPatchQueuedMessageRequest,
   type FleetPublishedFile,
   type FleetSendMessageRequest,
   type FleetTakeoverReleaseRequest,
@@ -58,6 +60,7 @@ export const DEMO_FEATURES = [
   FLEET_FILES_MANAGE_FEATURE,
   FLEET_PHONE_SCREENS_FEATURE,
   FLEET_ATTENTION_FEATURE,
+  FLEET_QUEUE_MANAGE_FEATURE,
 ]
 
 /** The demo server as a paired server: it never leaves the phone. */
@@ -785,6 +788,57 @@ export function createDemoSource(options: { stepMs?: number; autoplay?: boolean 
       }
       case 'botMessageSend':
         return send(id, body as FleetSendMessageRequest)
+      case 'botMessageDelete': {
+        requireBot(id)
+        const inputId = String(o.params?.inputId ?? '')
+        const waiting = queue.get(id) ?? []
+        const itemId = waiting.find((candidate) => candidate === inputId || candidate === `input:${inputId}` || `in-${candidate}` === inputId)
+        if (!itemId) throw new GatewayError('NOT_FOUND', 404, 'Queued message not found')
+        queue.set(
+          id,
+          waiting.filter((candidate) => candidate !== itemId)
+        )
+        transcripts[id] = transcripts[id].filter((item) => item.id !== itemId)
+        emit({ type: 'transcript.reset', botId: id, at: stamp() })
+        return undefined
+      }
+      case 'botMessagePatch': {
+        requireBot(id)
+        const inputId = String(o.params?.inputId ?? '')
+        const patch = body as FleetPatchQueuedMessageRequest
+        const waiting = [...(queue.get(id) ?? [])]
+        const qIndex = waiting.findIndex((candidate) => candidate === inputId || candidate === `input:${inputId}` || `in-${candidate}` === inputId)
+        if (qIndex < 0) throw new GatewayError('NOT_FOUND', 404, 'Queued message not found')
+        const itemId = waiting[qIndex]
+        const item = transcripts[id].find((entry) => entry.id === itemId)
+        if (item?.kind !== 'user' || !item.queued) throw new GatewayError('CONFLICT', 409, 'Input already started')
+        if (patch.text !== undefined) {
+          if (item.source !== 'owner') throw new GatewayError('CONFLICT', 409, 'Only owner messages can be edited')
+          transcripts[id] = transcripts[id].map((entry) =>
+            entry.id === itemId && entry.kind === 'user' ? { ...entry, text: patch.text! } : entry
+          )
+        }
+        if (patch.move !== undefined) {
+          const target = qIndex + (patch.move === 'up' ? -1 : 1)
+          if (target >= 0 && target < waiting.length) {
+            ;[waiting[qIndex], waiting[target]] = [waiting[target], waiting[qIndex]]
+            queue.set(id, waiting)
+            const queuedEntries = waiting
+              .map((qid) => transcripts[id].find((entry) => entry.id === qid))
+              .filter((entry): entry is FleetTranscriptItem => !!entry)
+            const times = queuedEntries
+              .map((entry) => Date.parse(entry.at))
+              .sort((a, b) => a - b)
+            for (let i = 1; i < times.length; i++) if (times[i] <= times[i - 1]) times[i] = times[i - 1] + 1
+            const newAt = new Map(queuedEntries.map((entry, idx) => [entry.id, new Date(times[idx]).toISOString()]))
+            transcripts[id] = transcripts[id]
+              .map((entry) => (newAt.has(entry.id) ? { ...entry, at: newAt.get(entry.id)! } : entry))
+              .sort(compareFleetTranscriptItems)
+          }
+        }
+        emit({ type: 'transcript.reset', botId: id, at: stamp() })
+        return undefined
+      }
       case 'botInteractionResolve':
         resolve(id, String(o.params?.interactionId), body as FleetInteractionResolution)
         return undefined

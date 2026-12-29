@@ -296,7 +296,11 @@ activity pill stops both the orchestrator and every implementing worker turn.
 
 When two or more messages are waiting above the composer, use the up and down
 arrows to move a message one place at a time. The top message goes next.
-Attachments and mentions move with the message.
+Attachments and mentions move with the message. In a chat, the queue lives on
+the host and stays in sync across desktop windows and paired phones. In a bot
+conversation (including routine runs and peer threads), queued messages can
+also be edited, reordered, or removed before their turn starts when the bot
+server and environment support `queue-manage`.
 
 With an API key, Maestrly also stops a stuck generation after three steps with
 only invalid tool calls, or when the model starts repeating the same text. The
