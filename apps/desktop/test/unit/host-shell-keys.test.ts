@@ -142,7 +142,10 @@ describe('shell keys', () => {
     expect(badge).toContain("api.botSetManagement(rawId(conversation.id), active ? 'paused' : 'active')")
     expect(desktopApp).toContain('<BotManagementControls conversation={hostConversation(active)} />')
     expect(desktopApp).toContain(
-      'botConversation={\n                                  currentConversation.botOrigin ? hostConversation(currentConversation) : undefined\n                                }'
+      'botConversation={\n                                  currentConversation.botOrigin ? listedHostConversation(currentConversation) : undefined\n                                }'
     )
+    // The chat receives the host's own ids, mapped once per listed conversation so it keeps its identity.
+    const listed = desktopApp.slice(desktopApp.indexOf('function listedHostConversation'))
+    expect(listed.slice(0, listed.indexOf('\n}\n'))).toContain('mapped = hostConversation(conversation)')
   })
 })

@@ -7,8 +7,10 @@ import {
 } from './subscription-failover-route'
 import { chatProviderChoices } from './account-pool'
 import {
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -94,6 +96,8 @@ import {
   adoptSavedMessageId,
   boundChatHistoryWindow,
   mergeLiveChatHistory,
+  reuseShownMessages,
+  sameMessageList,
   seedLiveChatHistory,
   withConversationId,
   CHAT_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE,
@@ -225,7 +229,11 @@ function revokeAttachmentPreviews(attachments: readonly UIAttachment[]): void {
   for (const attachment of attachments) revokeAttachmentPreview(attachment)
 }
 
-export function ChatView({
+/**
+ * Memoized: the shell renders every mounted conversation, hidden ones included, whenever any status, list or panel of
+ * the window changes. With stable props from the shell, a conversation renders only for its own changes.
+ */
+export const ChatView = memo(function ChatView({
   botManaged = false,
   botConversation,
   botName,
@@ -534,16 +542,13 @@ export function ChatView({
     // Snapshot the live buffer outside the updater: React may replay updaters, and reading the mutable
     // ref there would mix a newer response with a delta still queued, duplicating that delta.
     const live = liveHistoryRef.current
-    setMessages((prev) =>
-      normalizeHistoryWindow(
-        prev,
-        preserveLive || (workspaceId === null && streamingRef.current)
-          ? mergeLiveChatHistory(hydrated, live)
-          : hydrated,
-        'replace',
-        hydrated.at(-1)?.id
-      )
-    )
+    setMessages((prev) => {
+      const read =
+        preserveLive || (workspaceId === null && streamingRef.current) ? mergeLiveChatHistory(hydrated, live) : hydrated
+      // Messages that did not change keep their identity, so their rows skip rendering when the view is shown again.
+      const next = normalizeHistoryWindow(prev, reuseShownMessages(prev, read), 'replace', hydrated.at(-1)?.id)
+      return sameMessageList(prev, next) ? prev : next
+    })
     setHasMore(page.hasMore)
     earliestSeqRef.current = page.earliestSeq
     anchoredRef.current = false
@@ -962,6 +967,12 @@ export function ChatView({
     },
     [api, conversationId, pushAssistantError, setQueueState]
   )
+  // A message row skips a render only while every callback it receives keeps its identity: an inline function here
+  // rendered every row of the conversation again on each streamed token.
+  const retrySteering = useCallback(
+    (text: string) => enqueueMessage(text, [], [], { sendIfIdle: true }),
+    [enqueueMessage]
+  )
   const moveQueuedMessage = useCallback(
     (id: string, offset: -1 | 1) => {
       setQueueState((current) => {
@@ -1211,10 +1222,11 @@ export function ChatView({
       // The turn ended: drop every live capability before any further action can be routed.
       setMidTurnSteering(false)
       setLiveReasoningUpdate(false)
-      setLiveReasoningEfforts([])
+      // Lists already empty keep their identity, so a hidden view with nothing left to drop does not render.
+      setLiveReasoningEfforts((current) => (current.length === 0 ? current : []))
       setLiveReasoningReset(false)
       runtimeQuestionRevisionRef.current += 1
-      setRuntimeQuestionState([])
+      setRuntimeQuestionState((current) => (current.length === 0 ? current : []))
       finishTurn(hidden)
       if (hidden) return
       refreshStats()
@@ -1288,7 +1300,12 @@ export function ChatView({
     }
     if (event.kind === 'tool-state' && event.state.status !== 'pending' && event.state.status !== 'running') {
       runtimeQuestionRevisionRef.current += 1
-      setRuntimeQuestionState((current) => current.filter((question) => question.toolCallId !== event.toolCallId))
+      // Every finished tool lands here, hidden views included: only a question it answers changes the list.
+      setRuntimeQuestionState((current) =>
+        current.some((question) => question.toolCallId === event.toolCallId)
+          ? current.filter((question) => question.toolCallId !== event.toolCallId)
+          : current
+      )
     }
 
     if (hidden) {
@@ -1731,7 +1748,13 @@ export function ChatView({
       if (convIdRef.current === conversationId) setSubagents(catalog.agents)
     })
   }, [api, conversationId, isMaestro])
+  // Reload on mount, when the conversation's catalog changes, and each time the view is shown, since the subscription
+  // below runs only on screen. Hiding needs no reload: clearing the catalog rendered the hidden conversation twice on
+  // every switch to another one.
+  const loadedSubagentsRef = useRef<typeof reloadSubagents | null>(null)
   useEffect(() => {
+    if (!visible && loadedSubagentsRef.current === reloadSubagents) return
+    loadedSubagentsRef.current = reloadSubagents
     reloadSubagents()
   }, [reloadSubagents, visible])
   useEffect(() => {
@@ -2084,6 +2107,19 @@ export function ChatView({
     },
     [api, conversationId, pushAssistantError, subagents]
   )
+  // Every message row receives these. They follow the agent catalog, which empties and loads again each time the
+  // conversation is shown; the rows get callbacks that keep their identity and run the version React last committed,
+  // never one of a render it abandoned.
+  const rowActionsRef = useRef({ submitEdit, sendUiMessage })
+  useLayoutEffect(() => {
+    rowActionsRef.current = { submitEdit, sendUiMessage }
+  }, [submitEdit, sendUiMessage])
+  const submitRowEdit = useCallback(
+    (id: string, payload: { text: string; agentMentions: StructuredAgentMentionDraft[] }) =>
+      rowActionsRef.current.submitEdit(id, payload),
+    []
+  )
+  const sendRowUiMessage = useCallback((text: string) => rowActionsRef.current.sendUiMessage(text), [])
 
   const contextAccountProviderIds = chatAccountPools?.find(
     (pool) => pool.providerId === selectedContextModel?.providerId
@@ -2285,12 +2321,12 @@ export function ChatView({
                     editingId={editingId}
                     onStartEdit={startEdit}
                     onCancelEdit={cancelEdit}
-                    onSubmitEdit={submitEdit}
-                    onRetrySteering={(text) => enqueueMessage(text, [], [], { sendIfIdle: true })}
+                    onSubmitEdit={submitRowEdit}
+                    onRetrySteering={retrySteering}
                     reviewReceipt={reviewReceipt}
                     turnChanges={turnChanges}
                     onOpenMention={openMention}
-                    onUiSend={sendUiMessage}
+                    onUiSend={sendRowUiMessage}
                     scrollContainerRef={scrollRef}
                     onLoadOlder={loadOlder}
                     hasMore={hasMore}
@@ -2739,4 +2775,4 @@ export function ChatView({
       </SubagentSessionsContext.Provider>
     </SubagentSessionContext.Provider>
   )
-}
+})
