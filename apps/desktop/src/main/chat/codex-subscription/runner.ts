@@ -165,6 +165,8 @@ import {
   normalizeGeneratedImageUsage,
 } from '../image-gen'
 import type { CodexAppServerClient } from './client'
+import { CodexVideoSession, videoAttachmentPrompt, withVideoReader } from './video'
+import { videoUploadApproval } from './video-upload'
 import {
   nativeToolConfig,
   supportsIncrementalExecTools,
@@ -201,6 +203,7 @@ import {
 import {
   codexApplicationContext,
   codexModelSupportsAudio,
+  codexVideoCandidate,
   codexTextInput,
   codexTurnSettings,
   type CodexNotification,
@@ -982,7 +985,7 @@ export function currentUserInputs(
   message: ChatMessage,
   seedTranscript: string,
   dropImages = false,
-  options: { supportsAudio?: boolean } = {}
+  options: { supportsAudio?: boolean; supportsVideo?: boolean } = {}
 ): CodexUserInput[] {
   const inputs: CodexUserInput[] = []
   const text: string[] = []
@@ -1018,8 +1021,8 @@ export function currentUserInputs(
         }
       }
     } else if (part.kind === 'video') {
-      // Codex app-server has no native video input; emit interpreter description or omission note.
-      text.push(droppedMediaText(part))
+      const prompt = options.supportsVideo && !dropImages ? videoAttachmentPrompt(message.id, part) : null
+      text.push(prompt ?? droppedMediaText(part))
     } else if (part.kind === 'pdf') {
       // The Codex app-server accepts text, image, and (on audio-capable models) audio inputs.
       text.push(pdfFallbackText(part))
@@ -1206,6 +1209,7 @@ interface RequestRoute {
   signal: AbortSignal
   mode: ChatBehavior
   subagentRuns: Map<string, SubagentRunMeta>
+  videoSession?: () => CodexVideoSession | undefined
   imageProjection?: {
     dropImages: () => boolean
     supportsAudio?: () => boolean
@@ -1472,6 +1476,15 @@ async function runRoutedTool(args: {
         : {}),
       ...(raw.error ? { error: clipPersistedToolOutput(raw.error) } : {}),
     }
+    const video =
+      !result.error && threadId === route.rootThreadId && toolName === 'read_media'
+        ? toolOutputMedia(result.toolOutput).find((item) => item.kind === 'video')
+        : undefined
+    const frames = video
+      ? await route
+          .videoSession?.()
+          ?.view(video, isRecord(args.input) ? args.input.video : undefined, pendingRequest.signal)
+      : undefined
     const sub = result.sub ?? latestSub
     if (sub) {
       route.subagentRuns.set(visibleCallId, sub)
@@ -1488,6 +1501,7 @@ async function runRoutedTool(args: {
       },
       true
     )
+    if (frames) return { contentItems: clipCodexContentItems(frames), success: true }
     const dropImages = route.imageProjection?.dropImages() === true
     const supportsAudio = route.imageProjection?.supportsAudio?.() === true
     const hasToolMedia = Boolean(result.toolOutput && toolOutputMedia(result.toolOutput).length > 0)
@@ -1530,6 +1544,7 @@ async function runRoutedTool(args: {
 async function handleServerRequest(client: CodexAppServerClient, request: CodexServerRequest): Promise<unknown> {
   const params = isRecord(request.params) ? request.params : {}
   const threadId = typeof params.threadId === 'string' ? params.threadId : ''
+  if (request.method === 'mcpServer/elicitation/request') return videoUploadApproval(client, params)
   const route = requestRoutes.get(client)?.get(threadId)
   if (!route) throw new Error(`No active Maestrly turn for Codex thread ${threadId || '(unknown)'}`)
   const itemId = typeof params.itemId === 'string' ? params.itemId : `codex_${String(request.id)}`
@@ -1873,6 +1888,8 @@ export function registerCodexSubagentRequestRoute(args: {
 async function buildDynamicTools(
   args: RunCodexSubscriptionChatArgs,
   state: CodexRunnerState,
+  activeHistory: () => readonly StoredChatMessage[],
+  videoReader: boolean,
   {
     pluginToolHooks,
     nativeSearch,
@@ -2126,11 +2143,13 @@ async function buildDynamicTools(
       }),
     }
     const rawTools: ToolSet = { ...hostTools.tools, ...(skills.length ? skillTools : {}) }
+    const rootTools = videoReader ? withVideoReader(rawTools, args.conversationId, activeHistory) : rawTools
     const adaptedHostTools = adaptToolSetForModel({
-      tools: wrapToolSetWithHooks(rawTools, runnerHookContext(args)),
+      tools: wrapToolSetWithHooks(rootTools, runnerHookContext(args)),
       supportsImages: !args.dropImages,
       supportsAudio: codexModelSupportsAudio(args.runtimeModel),
-      supportsVideo: false,
+      // Wait until runRoutedTool to choose the current account and fall back if the connector is unavailable.
+      supportsVideo: videoReader,
       codexAudioOnly: true,
       describeImage: (image) =>
         describeEphemeralToolImage({ image, conversationId: args.conversationId, cwd: args.cwd, signal: args.signal }),
@@ -2145,6 +2164,11 @@ async function buildDynamicTools(
     const declarations = (
       await toolSetRuntimes({ ...catalog.tools, ...skillTools, ...supervisionTools }, catalog.deferredToolNames)
     ).map((runtime) => runtime.spec)
+    if (videoReader) {
+      const reader = runtimes.find(({ spec }) => spec.name === 'read_media')
+      const index = declarations.findIndex((spec) => spec.name === 'read_media')
+      if (reader && index >= 0) declarations[index] = reader.spec
+    }
     declarations.push(...appCatalog)
     if (agents.length) runtimes.push(...(await toolSetRuntimes(supervisionTools)))
     const taskRuntime: DynamicToolRuntime = {
@@ -2434,6 +2458,12 @@ export async function runCodexSubscriptionChat(
   let currentServiceTier = args.serviceTier ?? null
   let currentDropImages = args.dropImages === true
   let currentSupportsAudio = codexModelSupportsAudio(args.runtimeModel)
+  const videoReader =
+    args.eligibleChatGptSession === true && codexVideoCandidate(args.runtimeModel) && !currentDropImages
+  let currentSupportsVideo = videoReader
+  let videoSession: CodexVideoSession | undefined
+  const renderSeed = (messages: readonly ChatMessage[]) =>
+    renderNativeSeedTranscript(messages, currentSupportsVideo ? { videoText: videoAttachmentPrompt } : {})
   let currentReasoningEffort = args.reasoningEffort
   let currentModelId = args.selection.modelId
   let currentLease = args.availabilityLease
@@ -2800,7 +2830,7 @@ export async function runCodexSubscriptionChat(
   // and code-mode models receive screenshot images as MCP content items.
   let hostMcpConfig: Record<string, unknown> | null = null
   try {
-    dynamic = await buildDynamicTools(args, state, nativeSettings)
+    dynamic = await buildDynamicTools(args, state, () => history, videoReader, nativeSettings)
     const hostedSpecs = dynamic.declarations.filter((spec) => CODEX_HOST_MCP_TOOL_NAMES.has(spec.name))
     if (hostedSpecs.length) {
       try {
@@ -2915,7 +2945,8 @@ export async function runCodexSubscriptionChat(
     projectContext +
     (autonomousPolicy(args.conversationId) ? '\n\n' + AUTONOMOUS_INSTRUCTIONS : '')
   const nativeEnvironment = capabilityMode === 'agent' && !pluginToolHooks
-  const nativeTools = JSON.stringify(nativeConfig)
+  // A loaded MCP catalog survives resume. Refresh it when switching to or from the video reader.
+  const nativeTools = JSON.stringify({ ...nativeConfig, videoReader: currentSupportsVideo })
   const turnContextFor = (profile: CodexThreadHarness) =>
     codexApplicationContext({
       ...turnSections(hostInput(profile), dynamic.skills, dynamic.agents, args.maestro),
@@ -3060,6 +3091,8 @@ export async function runCodexSubscriptionChat(
   }
   const applyTarget = async (next: CodexFailoverRuntimeTarget): Promise<void> => {
     args.onTurnControl?.(null)
+    await videoSession?.close()
+    videoSession = undefined
     releaseCurrentClient()
     currentClient = next.client
     releaseCurrentClient = currentClient.retain?.() ?? (() => {})
@@ -3068,6 +3101,11 @@ export async function runCodexSubscriptionChat(
     currentServiceTier = next.serviceTier
     currentDropImages = next.dropImages
     currentSupportsAudio = codexModelSupportsAudio(next.model)
+    currentSupportsVideo =
+      videoReader &&
+      next.manager?.getStatusSnapshot?.()?.account?.type === 'chatgpt' &&
+      codexVideoCandidate(next.model) &&
+      !currentDropImages
     currentReasoningEffort = next.reasoningEffort
     currentModelId = next.runtimeModelId
     currentLease = next.availabilityLease
@@ -3134,6 +3172,15 @@ export async function runCodexSubscriptionChat(
     signal: args.signal,
     mode: args.mode,
     subagentRuns: new Map(),
+    videoSession: () => {
+      if (!currentSupportsVideo) return undefined
+      return (videoSession ??= new CodexVideoSession({
+        client: currentClient,
+        modelId: currentModelId,
+        providerId: currentProviderId,
+        conversationId: args.conversationId,
+      }))
+    },
     imageProjection: {
       dropImages: () => currentDropImages,
       supportsAudio: () => currentSupportsAudio,
@@ -5229,6 +5276,19 @@ export async function runCodexSubscriptionChat(
         }
         const tool = itemTool(item)
         if (!tool) return
+        // The host already stored the video handle. The MCP echo is a model-only projection
+        // containing potentially many frames and audio chunks, not the original tool output.
+        if (
+          hostMcpToolName(item) === 'read_media' &&
+          messages[0].parts.some(
+            (part) =>
+              part.type === 'tool' &&
+              part.toolCallId === item.id &&
+              part.state.status === 'completed' &&
+              toolOutputMedia(part.state.output).some((media) => media.kind === 'video')
+          )
+        )
+          return
         const output = itemOutput(item, progress.get(item.id) ?? '')
         // This is the FINAL state persisted in parts_json. An uncapped exec here (1 MB of pytest output)
         // previously made future transcript reseeding impossible due to the API character limit.
@@ -5331,9 +5391,10 @@ export async function runCodexSubscriptionChat(
     args.signal.addEventListener('abort', onAbort, { once: true })
     try {
       // Preserve the full portable history; transport limits are checked without clipping below.
-      const seedTranscript = seeded ? renderNativeSeedTranscript(history.slice(0, -1)) : ''
+      const seedTranscript = seeded ? renderSeed(history.slice(0, -1)) : ''
       let input = currentUserInputs(currentUser, seedTranscript, currentDropImages, {
         supportsAudio: currentSupportsAudio,
+        supportsVideo: currentSupportsVideo,
       })
       if (!input.length) input.push(codexTextInput('(continue)'))
       let clientUserMessageId = currentUser.id
@@ -5438,15 +5499,13 @@ export async function runCodexSubscriptionChat(
         let seedTranscript = ''
         let continuationTranscript = ''
         if (!useOriginalInput) {
-          continuationTranscript = renderNativeSeedTranscript(liveHistory())
+          continuationTranscript = renderSeed(liveHistory())
         } else {
           // A failover always creates a fresh thread. Even when the original attempt resumed a native thread,
           // the fallback account cannot see that server-side history and must receive the portable seed.
-          seedTranscript = renderNativeSeedTranscript(history.slice(0, -1))
+          seedTranscript = renderSeed(history.slice(0, -1))
         }
-        const pendingReplayText = useOriginalInput
-          ? renderNativeSeedTranscript([currentUser])
-          : PORTABLE_CONTINUE_PROMPT
+        const pendingReplayText = useOriginalInput ? renderSeed([currentUser]) : PORTABLE_CONTINUE_PROMPT
         const replayNeedsCompaction =
           failoverContextWindow != null &&
           !replayFitsContextWindow(
@@ -5497,11 +5556,9 @@ export async function runCodexSubscriptionChat(
               )
             }
             if (useOriginalInput) {
-              seedTranscript = renderNativeSeedTranscript(
-                liveHistory().filter((message) => message.id !== currentUser.id)
-              )
+              seedTranscript = renderSeed(liveHistory().filter((message) => message.id !== currentUser.id))
             } else {
-              continuationTranscript = renderNativeSeedTranscript(liveHistory())
+              continuationTranscript = renderSeed(liveHistory())
             }
             if (
               replayNeedsCompaction &&
@@ -5535,6 +5592,7 @@ export async function runCodexSubscriptionChat(
         } else {
           input = currentUserInputs(currentUser, seedTranscript, currentDropImages, {
             supportsAudio: currentSupportsAudio,
+            supportsVideo: currentSupportsVideo,
           })
           if (!input.length) input.push(codexTextInput('(continue)'))
           clientUserMessageId = currentUser.id
@@ -5892,7 +5950,7 @@ export async function runCodexSubscriptionChat(
           conv: args.conversationId,
         })
 
-        const continuationTranscript = renderNativeSeedTranscript(liveHistory())
+        const continuationTranscript = renderSeed(liveHistory())
         const continueMessage: ChatMessage = {
           id: randomUUID(),
           conversationId: args.conversationId,
@@ -6181,6 +6239,7 @@ export async function runCodexSubscriptionChat(
     args.signal.removeEventListener('abort', onStartupAbort)
     if (rootAbortTimer) clearTimeout(rootAbortTimer)
     routeRegistration.remove()
+    await videoSession?.close()
     if (dirty) persistNow()
     coalescer.flush()
     coalescer.dispose()

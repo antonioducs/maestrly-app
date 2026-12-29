@@ -239,6 +239,19 @@ export function codexModelSupportsAudio(model: { inputModalities?: readonly stri
   return Array.isArray(model?.inputModalities) && model.inputModalities.includes('audio')
 }
 
+// The catalog advertises the modalities returned by Video Understanding, not a video input.
+// The account's connector is checked separately on demand for each upload.
+export function codexVideoCandidate(
+  model: { id: string; model: string; inputModalities?: readonly string[] } | null | undefined
+): boolean {
+  return (
+    !!model &&
+    (model.id === 'gpt-6.3-astra' || model.model === 'gpt-6.3-astra') &&
+    codexModelSupportsAudio(model) &&
+    model.inputModalities?.includes('image') === true
+  )
+}
+
 export interface CodexTurnStartParams {
   threadId: string
   environments?: readonly { environmentId: string; cwd: string }[]

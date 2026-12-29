@@ -579,7 +579,7 @@ import {
 } from './image-interpreter'
 import { describeConversationMedia, hasMediaToDescribe } from './media-interpreter'
 import { antigravitySupportsNativeAudio, antigravitySupportsNativeVideo } from './antigravity-subscription/models'
-import { codexModelSupportsAudio } from './codex-subscription/protocol'
+import { codexModelSupportsAudio, codexVideoCandidate } from './codex-subscription/protocol'
 import {
   previewPreparedActivation,
   commitPreparedActivation,
@@ -4747,6 +4747,7 @@ async function startSendAttempt(
       let modelSeesAudio = false
       let modelSeesVideo = false
       let codexAudioOnly = false
+      let codexVideo = false
       if (useAntigravitySubscription) {
         const agyManager = getAntigravitySubscriptionManager(selectionAccountId)
         let caps = agyManager.promptCapabilities()
@@ -4760,19 +4761,20 @@ async function startSendAttempt(
         modelSeesAudio = antigravitySupportsNativeAudio(caps ?? undefined)
         modelSeesVideo = antigravitySupportsNativeVideo(caps ?? undefined)
       } else if (useCodexSubscription) {
-        const codexModels = await getCodexSubscriptionManager(selectionAccountId)
-          .listModels()
-          .catch(() => [])
+        const codexManager = getCodexSubscriptionManager(selectionAccountId)
+        const codexModels = await codexManager.listModels().catch(() => [])
         const codexModel = codexModels.find(
           (model) => model.id === selection!.modelId || model.model === selection!.modelId
         )
         modelSeesAudio = codexModelSupportsAudio(codexModel)
         codexAudioOnly = modelSeesAudio
+        codexVideo = codexVideoCandidate(codexModel) && codexManager.getStatusSnapshot()?.account?.type === 'chatgpt'
       }
       const needs = {
         describeAudio: !modelSeesAudio,
         describeVideo: !modelSeesVideo,
         codexAudioOnly,
+        codexVideo,
       }
       if (hasMediaToDescribe(conversationId, parts, needs)) {
         const described = await describeConversationMedia({

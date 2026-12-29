@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,10 @@ vi.mock('electron', () => ({
   },
 }))
 
+import type { CodexAppServerClient } from '../../src/main/chat/codex-subscription/client'
+import { CodexVideoSession } from '../../src/main/chat/codex-subscription/video'
+import { videoUploadApproval } from '../../src/main/chat/codex-subscription/video-upload'
+import { cacheEphemeralToolMedia, clearEphemeralToolMedia } from '../../src/main/chat/tool-output'
 import type { ChatMessage } from '../../src/shared/chat'
 import { saveAudioAttachment, saveVideoAttachment } from '../../src/main/chat/attachment-artifacts'
 import {
@@ -60,6 +64,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearEphemeralToolMedia()
   rmSync(h.userData, { recursive: true, force: true })
 })
 
@@ -202,5 +207,82 @@ describe('Codex native audio capability and prompt inputs', () => {
       { type: 'text', text: 'Read audio call.wav' },
       { type: 'audio', mimeType: 'audio/wav', data: WAV_BYTES.toString('base64') },
     ])
+  })
+})
+
+describe('Codex Video Understanding sessions', () => {
+  function videoClient() {
+    return {
+      startThread: vi.fn(async (_params: { cwd: string }) => ({ thread: { id: 'video' }, model: 'gpt-6.3-astra' })),
+      request: vi.fn(async () => ({ data: [] as unknown[] })),
+      onNotification: vi.fn(() => vi.fn()),
+      waitForExit: () => new Promise<never>(() => {}),
+      startTurn: vi.fn(async () => ({ turn: { id: 'upload' } })),
+      interruptTurn: vi.fn(async () => ({})),
+      unsubscribeThread: vi.fn(async () => ({ status: 'unsubscribed' })),
+    }
+  }
+
+  function session(client: ReturnType<typeof videoClient>) {
+    return new CodexVideoSession({
+      client: client as unknown as CodexAppServerClient,
+      modelId: 'gpt-6.3-astra',
+      providerId: 'test',
+      conversationId: 'conv-test',
+    })
+  }
+
+  it('defers to the interpreter without sending bytes when either connector tool is unavailable', async () => {
+    const client = videoClient()
+    const name = 'video_understanding.get_metadata'
+    client.request.mockResolvedValue({
+      data: [
+        { name: 'codex_apps', tools: { [name]: { name, _meta: { connector_id: 'connector_openai_video_tool' } } } },
+      ],
+    })
+    const videos = session(client)
+    const signal = new AbortController().signal
+    const media = cacheEphemeralToolMedia(WEBM_BYTES, 'video', 'video/webm')!
+    expect(await videos.view(media, undefined, signal)).toBeNull()
+    expect(await videos.view(media, undefined, signal)).toBeNull()
+    await videos.close()
+    expect(client.request).toHaveBeenCalledTimes(1)
+    expect(client.startTurn).not.toHaveBeenCalled()
+    expect(client.unsubscribeThread).toHaveBeenCalledOnce()
+  })
+
+  it('interrupts aborted uploads, clears the private copy and revokes the grant', async () => {
+    const client = videoClient()
+    const names = ['video_understanding.get_metadata', 'video_understanding.video_view']
+    const connector = 'connector_openai_video_tool'
+    const tools = Object.fromEntries(names.map((name) => [name, { name, _meta: { connector_id: connector } }]))
+    client.request.mockResolvedValue({ data: [{ name: 'codex_apps', tools }] })
+    const videos = session(client)
+    const controller = new AbortController()
+    const media = cacheEphemeralToolMedia(MP4_BYTES, 'video', 'video/mp4')!
+    const viewing = videos.view(media, undefined, controller.signal)
+    await vi.waitFor(() => expect(client.startTurn).toHaveBeenCalledOnce())
+    const dir = client.startThread.mock.calls[0][0].cwd
+    const clip = path.join(dir, 'clip.mp4')
+    expect(existsSync(clip)).toBe(true)
+    controller.abort()
+    await expect(viewing).rejects.toMatchObject({ name: 'AbortError' })
+    await videos.close()
+    expect(client.interruptTurn).toHaveBeenCalledOnce()
+    expect(client.unsubscribeThread).toHaveBeenCalledOnce()
+    expect(existsSync(dir)).toBe(false)
+    expect(
+      videoUploadApproval(client as unknown as CodexAppServerClient, {
+        threadId: 'video',
+        serverName: 'codex_apps',
+        mode: 'form',
+        _meta: {
+          codex_approval_kind: 'mcp_tool_call',
+          connector_id: connector,
+          tool_name: names[0],
+          tool_params: { path: clip },
+        },
+      })
+    ).toEqual({ action: 'decline' })
   })
 })

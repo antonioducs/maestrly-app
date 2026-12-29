@@ -1116,8 +1116,21 @@ line, scripts and executables, and every component with its support status.
   commands, monitors, LSP servers, `bin/` executables, MCP bundles,
   OpenAI app connectors and `command` plugin sources never run. Each one is
   listed with its reason; nothing is dropped silently. Native Codex apps,
-  plugins, and tool suggestions are disabled on every Codex thread, so a
-  conversation never gains a capability that exists for only one model.
+  plugins, and tool suggestions stay disabled on conversation and subagent
+  threads.
+- **Codex video.** With a ChatGPT subscription and GPT-6.3 Astra, `read_media`
+  can inspect MP4 and WebM files up to 20 MiB, including chat attachments.
+  When the model requests a video, Maestrly sends the entire file to OpenAI,
+  even when the model asks for only a short segment. This uses the selected
+  account's plan, including a separate model call to start the upload.
+  Local files go through the normal read and external directory checks.
+  Attachments must belong to the conversation's active context.
+  An isolated temporary thread allows only the Video Understanding metadata
+  tool to upload a private copy of the approved bytes. The copy is removed
+  after upload. The host requests timestamped frames and audio for the
+  selected intervals. Upload references stay in memory for the turn and are
+  discarded on account changes. If the connector is unavailable, Maestrly
+  uses the configured media interpreter or reports that the video was omitted.
 - **Third-party sources.** Any source can be added, as in Codex and Claude
   Code. Maestrly does not review the plugins of a source other than the two
   suggested ones and marks them as third party. A skill is instructions, so a
