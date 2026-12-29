@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { act, createElement, useMemo, useState, type ReactNode } from 'react'
+import { act, createElement, startTransition, Suspense, useMemo, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyChatEvent, type ChatMessage, type ChatStreamEvent, type MessagePart } from '../../src/shared/chat'
@@ -42,9 +42,18 @@ vi.mock('@/components/chat/ChatComposer', () => ({
 
 import { ChatMessageList } from '../../src/renderer/components/chat/ChatMessageList'
 import { ChatView } from '../../src/renderer/components/chat/ChatView'
-import { reuseShownMessages, sameMessageList } from '../../src/renderer/lib/chat-history-window'
+import {
+  CHAT_MESSAGE_COMPARE_DEPTH,
+  reuseShownMessages,
+  sameMessageList,
+} from '../../src/renderer/lib/chat-history-window'
 import { withStatus } from '../../src/renderer/lib/use-agent-statuses'
-import { createKeyedCallbacks } from '../../src/renderer/lib/keyed-callbacks'
+import {
+  createKeyedCallbacks,
+  KEYED_CALLBACKS_CAPACITY,
+  useKeyedCallbacks,
+  type KeyedCallbacks,
+} from '../../src/renderer/lib/keyed-callbacks'
 
 const CONVERSATION = 'conv-render'
 
@@ -354,6 +363,36 @@ describe('history reads keep the messages already shown', () => {
     // Typed arrays are compared by identity: an equal copy still counts as changed.
     expect(reuseShownMessages(binaryShown, binaryRead)[0]).toBe(binaryRead[0])
   })
+
+  /** An answer whose tool input nests `levels` objects deep, built anew on each call. */
+  const deepAnswer = (levels: number): ChatMessage => {
+    let input: unknown = 'leaf'
+    for (let level = 0; level < levels; level++) input = { child: input }
+    return answer('a1', 'First answer', [
+      { type: 'tool', id: 'deep', toolCallId: 'deep', toolName: 'mcp__x', input, state: { status: 'completed', output: '' } },
+    ])
+  }
+
+  it('keeps equal messages whose data nests within the compared depth', () => {
+    const shown = [deepAnswer(4)]
+    expect(reuseShownMessages(shown, [deepAnswer(4)])[0]).toBe(shown[0])
+  })
+
+  it('takes the message read when its data nests deeper than it compares', () => {
+    const shown = [deepAnswer(CHAT_MESSAGE_COMPARE_DEPTH)]
+    const read = [deepAnswer(CHAT_MESSAGE_COMPARE_DEPTH)]
+    expect(reuseShownMessages(shown, read)[0]).toBe(read[0])
+    expect(sameMessageList(shown, reuseShownMessages(shown, read))).toBe(false)
+  })
+
+  it('compares data nested far beyond the stack without overflowing it', () => {
+    // An unbounded comparison of these recursed 200 000 levels and threw a RangeError.
+    const shown = [user('u1', 'First question'), deepAnswer(200_000)]
+    const read = [user('u1', 'First question'), deepAnswer(200_000)]
+    const next = reuseShownMessages(shown, read)
+    expect(next[0]).toBe(shown[0])
+    expect(next[1]).toBe(read[1])
+  })
 })
 
 describe('the shell keeps the props of mounted conversations', () => {
@@ -382,6 +421,23 @@ describe('the shell keeps the props of mounted conversations', () => {
   it('folds statuses without replacing the map for a repeat', () => {
     expect(source('lib/use-agent-statuses.ts')).toContain('setStatuses((prev) => withStatus(prev, agentId, status as AgentStatus))')
   })
+
+  it('keeps as many handler keys as twice the mounted conversations', () => {
+    expect(desktop).toContain('const mountedChats = mountedConvs.length')
+    const start = desktop.indexOf('const chatOpenPlan = useKeyedCallbacks')
+    const getters = desktop.slice(start, desktop.indexOf('\n  return (\n', start))
+    expect(getters.match(/useKeyedCallbacks\(/g)).toHaveLength(5)
+    expect(getters.match(/mountedChats\n?\s*\)/g)).toHaveLength(5)
+  })
+
+  it('gives message rows the actions of the committed render only', () => {
+    const chatView = source('components/chat/ChatView.tsx')
+    const assignments = chatView.split('rowActionsRef.current = ').length - 1
+    expect(assignments).toBe(1)
+    expect(chatView).toMatch(
+      /useLayoutEffect\(\(\) => \{\n\s*rowActionsRef\.current = \{ submitEdit, sendUiMessage \}\n\s*\}, \[submitEdit, sendUiMessage\]\)/
+    )
+  })
 })
 
 describe('window-wide state keeps its identity when nothing changed', () => {
@@ -403,5 +459,87 @@ describe('window-wide state keeps its identity when nothing changed', () => {
     suffix = 'second'
     forA('y')
     expect(calls).toEqual(['a:x:first', 'a:y:second'])
+  })
+
+  it('keeps only the keys asked for last, up to its capacity', () => {
+    const callbacks = createKeyedCallbacks<[], string>(() => (key) => key)
+    const extra = 36
+    const handed = Array.from({ length: KEYED_CALLBACKS_CAPACITY + extra }, (_, index) => callbacks(`k${index}`))
+    // The last ones asked for keep their identity (asking again touches no other key)...
+    for (let index = extra; index < handed.length; index++) expect(callbacks(`k${index}`)).toBe(handed[index])
+    // ...and the oldest were dropped: asking again hands out a new callback.
+    expect(callbacks('k0')).not.toBe(handed[0])
+  })
+
+  it('keeps a key asked for on every render, and dropped callbacks keep working', () => {
+    let suffix = 'first'
+    const callbacks = createKeyedCallbacks<[], string>(
+      () => (key) => `${key}:${suffix}`,
+      () => 3
+    )
+    const frequent = callbacks('frequent')
+    const dropped = callbacks('b')
+    callbacks('c')
+    // Each "render" asks for the frequent key again, then for a new one.
+    for (const key of ['d', 'e', 'f', 'g']) {
+      expect(callbacks('frequent')).toBe(frequent)
+      callbacks(key)
+    }
+    expect(callbacks('frequent')).toBe(frequent)
+    const again = callbacks('b')
+    expect(again).not.toBe(dropped)
+    suffix = 'second'
+    // A child still holding the dropped callback calls the current implementation, as the new one does.
+    expect(dropped()).toBe('b:second')
+    expect(again()).toBe('b:second')
+  })
+
+  it('grows its capacity with the items a component lists', async () => {
+    let getter: KeyedCallbacks<[], string> | null = null
+    const keys = Array.from({ length: KEYED_CALLBACKS_CAPACITY * 2 }, (_, index) => `k${index}`)
+    let handed: Array<() => string> = []
+    function Probe({ tick }: { tick: number }) {
+      getter = useKeyedCallbacks<[], string>((key) => `${key}:${tick}`, keys.length)
+      handed = keys.map((key) => getter!(key))
+      return null
+    }
+    await render(createElement(Probe, { tick: 1 }))
+    const first = handed
+    await render(createElement(Probe, { tick: 2 }))
+    expect(handed.every((callback, index) => callback === first[index])).toBe(true)
+    expect(first[0]!()).toBe('k0:2')
+  })
+
+  it('publishes an implementation only once React commits its render', async () => {
+    let getter: KeyedCallbacks<[], string> | null = null
+    let released = false
+    let release: () => void = () => undefined
+    const pending = new Promise<void>((resolve) => (release = resolve))
+    function Probe({ version, hold }: { version: string; hold: boolean }) {
+      getter = useKeyedCallbacks<[], string>((key) => `${version}:${key}`)
+      if (hold && !released) throw pending
+      return null
+    }
+    let update: (props: { version: string; hold: boolean }) => void = () => undefined
+    function Harness() {
+      const [props, setProps] = useState({ version: 'v1', hold: false })
+      update = setProps
+      return createElement(Suspense, { fallback: null }, createElement(Probe, props))
+    }
+    await render(createElement(Harness))
+    const forA = getter!('a')
+    expect(forA()).toBe('v1:a')
+
+    // A transition whose render suspends is abandoned: what is shown, and its handlers, stay as they were.
+    await act(async () => startTransition(() => update({ version: 'v2', hold: true })))
+    expect(forA()).toBe('v1:a')
+
+    await act(async () => {
+      released = true
+      release()
+      await pending
+    })
+    expect(forA()).toBe('v2:a')
+    expect(getter!('a')).toBe(forA)
   })
 })

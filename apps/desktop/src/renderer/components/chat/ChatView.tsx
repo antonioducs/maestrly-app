@@ -10,6 +10,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -2107,9 +2108,12 @@ export const ChatView = memo(function ChatView({
     [api, conversationId, pushAssistantError, subagents]
   )
   // Every message row receives these. They follow the agent catalog, which empties and loads again each time the
-  // conversation is shown; the rows get callbacks that keep their identity and run the latest version.
+  // conversation is shown; the rows get callbacks that keep their identity and run the version React last committed,
+  // never one of a render it abandoned.
   const rowActionsRef = useRef({ submitEdit, sendUiMessage })
-  rowActionsRef.current = { submitEdit, sendUiMessage }
+  useLayoutEffect(() => {
+    rowActionsRef.current = { submitEdit, sendUiMessage }
+  }, [submitEdit, sendUiMessage])
   const submitRowEdit = useCallback(
     (id: string, payload: { text: string; agentMentions: StructuredAgentMentionDraft[] }) =>
       rowActionsRef.current.submitEdit(id, payload),

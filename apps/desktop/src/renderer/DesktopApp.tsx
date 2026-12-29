@@ -1263,26 +1263,30 @@ function DesktopShell({
 
   // Every mounted conversation gets the same handlers on every render of the shell, so its memoized chat renders only
   // for its own changes: inline arrows here rendered every mounted chat, hidden ones included, on each status change.
+  // Each mounted conversation asks for at most one key of each (its own, its routine's, its host's).
+  const mountedChats = mountedConvs.length
   const chatOpenPlan = useKeyedCallbacks((conversationKey) => {
     openDrawerTab(conversationKey, 'plan')
     setDrawerOpenByConv((current) => ({ ...current, [conversationKey]: true }))
-  })
+  }, mountedChats)
   const chatEditRoutineModel = useKeyedCallbacks((routineId) => {
     const routine = routinesCtrl.routines.find((r) => r.id === routineId)
     if (routine) setRoutineEditorTarget({ kind: 'edit', routine, originTitle: routine.origin?.title })
-  })
+  }, mountedChats)
   const chatRunRoutineAgain = useKeyedCallbacks((routineId) => {
     void routinesCtrl.runNow(routineId).then((started) => {
       if (started) openRoutineRun(routineId, started.id)
     })
-  })
+  }, mountedChats)
   // A remote host's chat names conversations by that host's own ids; the window keys them by host.
   const remoteChatExperienceChange = useKeyedCallbacks(
     (chatHostId, id: string, experience: Conversation['experience']) =>
-      handleConversationExperienceChange(hostKey(chatHostId, id), experience)
+      handleConversationExperienceChange(hostKey(chatHostId, id), experience),
+    mountedChats
   )
-  const remoteChatEvictionSafetyChange = useKeyedCallbacks((chatHostId, id: string, safe: boolean) =>
-    onChatEvictionSafetyChange(hostKey(chatHostId, id), safe)
+  const remoteChatEvictionSafetyChange = useKeyedCallbacks(
+    (chatHostId, id: string, safe: boolean) => onChatEvictionSafetyChange(hostKey(chatHostId, id), safe),
+    mountedChats
   )
 
   return (

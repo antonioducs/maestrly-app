@@ -60,13 +60,23 @@ export function adoptSavedMessageId(
   return messages.map((message, i) => (i === index ? { ...message, id: savedId } : message))
 }
 
-/** Plain data equal in every field; anything but plain objects, arrays and primitives is equal only to itself. */
-function sameValue(a: unknown, b: unknown): boolean {
+/**
+ * Levels of objects and arrays compared under a message: its own fields, its parts and their tool state reach a few;
+ * a tool's input or output can nest without bound. Data nested deeper counts as changed, so the message read wins.
+ */
+export const CHAT_MESSAGE_COMPARE_DEPTH = 16
+
+/**
+ * Plain data equal in every field; anything but plain objects, arrays and primitives is equal only to itself. Objects
+ * nested `CHAT_MESSAGE_COMPARE_DEPTH` levels down are not compared, so deep data never exhausts the stack.
+ */
+function sameValue(a: unknown, b: unknown, depth = 0): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (depth >= CHAT_MESSAGE_COMPARE_DEPTH) return false
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    for (let index = 0; index < a.length; index++) if (!sameValue(a[index], b[index])) return false
+    for (let index = 0; index < a.length; index++) if (!sameValue(a[index], b[index], depth + 1)) return false
     return true
   }
   const prototype = Object.getPrototypeOf(a)
@@ -75,7 +85,7 @@ function sameValue(a: unknown, b: unknown): boolean {
   if (keys.length !== Object.keys(b).length) return false
   for (const key of keys) {
     if (!Object.hasOwn(b, key)) return false
-    if (!sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false
+    if (!sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], depth + 1)) return false
   }
   return true
 }
