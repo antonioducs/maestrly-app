@@ -55,6 +55,8 @@ const PS_MAX_BUFFER = 32 * 1024 * 1024
 /** Two samples closer than this keep the CPU percentage of the one before: the clock ticks are too coarse. */
 const MIN_CPU_WINDOW_MS = 250
 const KILL_POLL_MS = 25
+/** Linux task flag from <linux/sched.h>. */
+const PF_KTHREAD = 0x00200000
 
 /** The page size and the clock ticks per second of this computer, asked once; the usual values when it will not say. */
 let systemConstants: Promise<{ pageSize: number; clockTicks: number }> | null = null
@@ -84,6 +86,8 @@ export function parseProcStat(text: string, pageSize: number, clockTicks: number
   if (open < 1 || close < open) return null
   const pid = Number(text.slice(0, open).trim())
   const fields = text.slice(close + 2).split(' ')
+  // Use flags (field 9) to skip kernel threads. In a PID namespace, PID 2 can be a subreaper adopting job orphans.
+  if ((Number(fields[6]) & PF_KTHREAD) !== 0) return null
   const [state, ppid, pgid] = [fields[0], Number(fields[1]), Number(fields[2])]
   const [utime, stime, start, rss] = [Number(fields[11]), Number(fields[12]), fields[19], Number(fields[21])]
   if (![pid, ppid, pgid, utime, stime, rss].every(Number.isFinite) || !state || !start) return null
@@ -276,12 +280,7 @@ export class JobProcesses {
     const read = this.readEnviron
     if (read) {
       const candidates = rows.filter(
-        (row) =>
-          !this.members.has(identity(row)) &&
-          !this.unmarked.has(identity(row)) &&
-          // Kernel threads have no environment.
-          row.pid > 2 &&
-          row.ppid !== 2
+        (row) => row.pid > 2 && !this.members.has(identity(row)) && !this.unmarked.has(identity(row))
       )
       for (let from = 0; from < candidates.length; from += READ_BATCH)
         await Promise.all(

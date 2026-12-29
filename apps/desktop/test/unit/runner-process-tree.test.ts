@@ -101,6 +101,21 @@ describe('job processes: membership', () => {
     expect((await tree.sample()).processes).toBe(3)
   })
 
+  it('signals only the job’s orphans when a container subreaper has PID 2', async () => {
+    const { tree, state } = setup([row(1, 0, 1), row(2, 1, 2)])
+    // The shell exited before the first sample saw it or its children.
+    expect(await tree.alive()).toBe(0)
+    state.table.push(row(300, 2, 300), row(301, 2, 100), row(302, 2, 302))
+    state.environ.set(300, marker)
+    state.environ.set(301, marker)
+    state.environ.set(302, `${marker}9`)
+    expect(await tree.signal('SIGKILL')).toBe(2)
+    expect(state.kills).toEqual([
+      [-100, 'SIGKILL'],
+      [300, 'SIGKILL'],
+    ])
+  })
+
   it('finds a marked process whose environment ends without a separator', async () => {
     const { tree, state } = setup([row(1, 0, 1), row(100, 1, 100), row(300, 1, 300)])
     state.environ.set(300, `A=1\0${marker}`)
@@ -320,6 +335,8 @@ describe('process tables', () => {
       zombie: false,
     })
     expect(parseProcStat(line.replace(') S ', ') Z '), 4096, 100)?.zombie).toBe(true)
+    // PF_KTHREAD in the flags field, alongside PF_RANDOMIZE.
+    expect(parseProcStat(line.replace('4194560', '6291712'), 4096, 100)).toBeNull()
     expect(parseProcStat('not a stat line', 4096, 100)).toBeNull()
     expect(parseProcStat('1 (short) S 1', 4096, 100)).toBeNull()
   })
