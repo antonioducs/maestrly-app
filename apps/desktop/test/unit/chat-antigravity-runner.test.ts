@@ -4,6 +4,7 @@ import path from 'node:path'
 import { tool } from 'ai'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import type { ActiveSteering } from '../../src/main/chat/active-steering'
 import type { ChatStreamEvent } from '../../src/shared/chat'
 
 const h = vi.hoisted(() => ({
@@ -66,6 +67,9 @@ import { PRELOAD_APP_TOOLS_TIMEOUT_MS, preloadAppToolsRegistry } from '../helper
 import { createFakeAntigravity, type FakeAntigravity, listedToolNames } from '../helpers/antigravity-fake'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
+
+const SMALL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+const LARGE_PNG_A = Buffer.concat([Buffer.from(SMALL_PNG, 'base64'), Buffer.alloc(12_000, 0x41)]).toString('base64')
 
 const echo = tool({
   description: 'Echo text back.',
@@ -457,6 +461,133 @@ describe('Antigravity chat runner', () => {
     expect(ids.size).toBe(1)
     expect(textOf(events)).toBe('tool-result:echo:x')
     expect(events.at(-1)?.kind).toBe('finish')
+  })
+
+  describe('live instructions during an ACP tool call', () => {
+    function steeringTool(
+      execute: (port: ActiveSteering) => Promise<void | ReturnType<typeof mcpResultToChatToolOutput>>
+    ) {
+      const onSteering = vi.fn<(port: ActiveSteering | null) => void>()
+      h.mcpTools = {
+        inspect: tool({
+          description: 'Inspect a sample.',
+          inputSchema: z.object({}),
+          execute: async () => {
+            const port = onSteering.mock.calls.at(-1)?.[0]
+            if (!port) throw new Error('No active steering port')
+            return (await execute(port)) ?? 'inspected'
+          },
+        }),
+      }
+      return onSteering
+    }
+
+    it.each(['live', 'resumed'])('continues the %s session from the latest accepted user row', async (mode) => {
+      const instructions = ['Check the title', 'Also check the date']
+      const onSteering = steeringTool(async (port) => {
+        await Promise.all(
+          instructions.map(async (text, index) => {
+            const id = `instruction-${index}`
+            if ((await port.steer(text, id)) !== 'accepted') throw new Error('Instruction not accepted')
+            // Mirror the service's transcript write after a positive receipt.
+            upsertChatMessage({
+              id,
+              conversationId,
+              role: 'user',
+              parts: [{ type: 'text', id: `${id}-text`, text }],
+              steering: { status: 'queued' },
+              createdAt: Date.now(),
+            })
+          })
+        )
+        return mcpResultToChatToolOutput({
+          content: [{ type: 'image', data: LARGE_PNG_A, mimeType: 'image/png' }],
+        })
+      })
+      const { events, result } = await turn('TOOLUSAGE inspect {}', { onSteering })
+      expect(textOf(events)).toContain(`|steered:image/png:${Buffer.byteLength(LARGE_PNG_A, 'base64')}`)
+      expect(events.at(-1)).toMatchObject({ kind: 'finish', usage: { input: 3000, output: 250, cachedInput: 600 } })
+      expect(kinds(events).filter((kind) => kind === 'message-start')).toHaveLength(1)
+      expect(listChatMessages(conversationId).map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'user'])
+      expect(getAntigravitySessionBinding(conversationId)?.lastMessageId).toBe('instruction-1')
+      expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null]])
+      const port = onSteering.mock.calls[0][0]!
+      expect(await port.steer('After completion', 'late-message')).toBe('target-unavailable')
+      expect(fake.requests('session/cancel')).toHaveLength(0)
+      const prompts = fake.requests('session/prompt')
+      expect(prompts).toHaveLength(4)
+      expect(prompts.slice(1, 3).map((entry) => entry.params)).toEqual(
+        instructions.map((text) => ({ sessionId: result.sessionId, prompt: [{ type: 'text', text }] }))
+      )
+      expect(promptText(prompts[3])).toContain('<maestrly_tool_images')
+      if (mode === 'resumed') await restartServer()
+      const next = await turn('ECHO follow-up')
+      expect(next.result.sessionId).toBe(result.sessionId)
+      expect(resolutions().at(-1)?.outcome).toBe(mode)
+      expectContinuingPrompt(promptText(fake.requests('session/prompt').at(-1)), 'ECHO follow-up', mode === 'resumed')
+    })
+
+    it.each([
+      ['steer-reject', 'target-unavailable'],
+      ['steer-hang', 'uncertain'],
+    ])('handles %s without a duplicate or an incorrect binding', async (scenario, expected) => {
+      fake.env.FAKE_ACP_SCENARIO = scenario
+      const receipts: string[] = []
+      const onSteering = steeringTool(async (port) => {
+        receipts.push(await port.steer('Private instruction', 'instruction'))
+      })
+      await turn('ECHO warm-up')
+      const { events } = await turn('TOOL inspect {}', { onSteering, steerAckTimeoutMs: 100 })
+      expect(receipts).toEqual([expected])
+      expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null]])
+      expect(textOf(events)).toBe('tool-result:inspected')
+      expect(
+        fake
+          .requests('session/prompt')
+          .map(promptText)
+          .filter((text) => text === 'Private instruction')
+      ).toHaveLength(1)
+      expect(JSON.stringify(h.diag)).not.toContain('Private instruction')
+      const reusable = expected === 'target-unavailable'
+      expect(manager.liveSessionCount()).toBe(reusable ? 1 : 0)
+      expect(getAntigravitySessionBinding(conversationId)?.lastMessageId).toBe(
+        reusable ? listChatMessages(conversationId).at(-1)?.id : undefined
+      )
+    })
+
+    it('cancels a hung instruction once and retires the session even when the original RPC acknowledges', async () => {
+      fake.env.FAKE_ACP_SCENARIO = 'steer-hang'
+      const abort = new AbortController()
+      const receipts: string[] = []
+      const onSteering = steeringTool(async (port) => {
+        receipts.push(await port.steer('Check the title', 'instruction'))
+      })
+      const pending = turn('TOOL inspect {}', { onSteering, signal: abort.signal })
+      try {
+        await vi.waitFor(() => expect(fake.requests('session/prompt')).toHaveLength(2), { timeout: 4000 })
+      } finally {
+        abort.abort()
+        await pending
+      }
+      expect((await pending).events.at(-1)?.kind).toBe('aborted')
+      expect(receipts).toEqual(['uncertain'])
+      expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null]])
+      expect(fake.requests('session/cancel')).toHaveLength(1)
+      expect(manager.liveSessionCount()).toBe(0)
+      expect(getAntigravitySessionBinding(conversationId)).toBeUndefined()
+    })
+
+    it('does not send a new instruction after the admitted account becomes unavailable', async () => {
+      const receipts: string[] = []
+      const onSteering = steeringTool(async (port) => {
+        manager.markAuthenticationRequired()
+        receipts.push(await port.steer('Private instruction', 'instruction'))
+      })
+      await turn('TOOL inspect {}', { onSteering })
+      expect(receipts).toEqual(['target-unavailable'])
+      expect(fake.requests('session/prompt')).toHaveLength(1)
+      expect(manager.liveSessionCount()).toBe(0)
+    })
   })
 
   it('reuses the live session on the next turn without resending the catalog', async () => {
@@ -1137,8 +1268,6 @@ describe('Antigravity chat runner', () => {
   })
 
   describe('direct tool image delivery', () => {
-    const SMALL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
-    const LARGE_PNG_A = Buffer.concat([Buffer.from(SMALL_PNG, 'base64'), Buffer.alloc(12_000, 0x41)]).toString('base64')
     const LARGE_PNG_B = Buffer.concat([Buffer.from(SMALL_PNG, 'base64'), Buffer.alloc(13_000, 0x42)]).toString('base64')
     const LARGE_BYTES_A = Buffer.byteLength(LARGE_PNG_A, 'base64')
     const LARGE_BYTES_B = Buffer.byteLength(LARGE_PNG_B, 'base64')

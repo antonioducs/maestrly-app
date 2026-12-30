@@ -6,10 +6,18 @@
  * delivered via Antigravity's native mid-turn steering: sending a concurrent `session/prompt` with the full-resolution
  * image blocks queues them for the next model invocation without cancelling the active tool call, consumes the
  * previous prompt's accumulated usage (`FinishSteer`), resolves the previous RPC with `end_turn`, and transfers turn
- * ownership to the new RPC.
+ * ownership to the new RPC. Live text instructions share this chain so only one handoff is ever pending.
  */
-import type { AcpClient } from '../acp/client'
-import type { AcpContentBlock, AcpPromptResult, AcpPromptUsage } from '../acp/protocol'
+import { type AcpClient, AcpRpcError } from '../acp/client'
+import {
+  ACP_AUTH_REQUIRED_CODE,
+  ACP_INVALID_PARAMS_CODE,
+  ACP_RESOURCE_NOT_FOUND_CODE,
+  type AcpContentBlock,
+  type AcpPromptResult,
+  type AcpPromptUsage,
+} from '../acp/protocol'
+import type { ActiveSteering, SteeringCallbacks } from '../active-steering'
 import { assertAntigravityPromptFits } from './prompt-limit'
 import { antigravityMediaResourceUri } from './session'
 
@@ -50,11 +58,13 @@ export type AntigravitySteerFallbackReason = 'aborted' | 'finished' | 'error' | 
 export interface AntigravityTurnPromptOutcome {
   /** Final prompt result (usage summed across superseded prompts), or null when cancel grace elapsed. */
   result: AcpPromptResult | null
-  /** True when a steer timed out before superseding the active prompt, so the session must not be reused. */
+  /** An ambiguous handoff makes the session unsafe to reuse. */
   tainted: boolean
 }
 
-export interface CreateAntigravityTurnPromptArgs {
+export interface CreateAntigravityTurnPromptArgs extends Pick<SteeringCallbacks, 'onSteering'> {
+  canSteerText?: () => boolean
+  onTextAccepted?: (text: string, messageId: string) => void
   client: Pick<AcpClient, 'request' | 'notify'>
   sessionId: string
   signal: AbortSignal
@@ -67,6 +77,8 @@ export interface CreateAntigravityTurnPromptArgs {
 }
 
 export interface AntigravityTurnPromptController {
+  /** Usage already reported before a final RPC failed or cancellation grace expired. */
+  readonly supersededUsage: AcpPromptUsage | undefined
   run(initialPrompt: readonly AcpContentBlock[]): Promise<AntigravityTurnPromptOutcome>
   deliverToolImages(payload: AntigravityToolImagePayload): Promise<boolean>
   deliverToolMedia(payload: AntigravityToolMediaPayload): Promise<boolean>
@@ -219,6 +231,21 @@ function trackPrompt(id: number, promise: Promise<AcpPromptResult>): PromptAttem
   return attempt
 }
 
+type SteerReceipt = Awaited<ReturnType<ActiveSteering['steer']>>
+type Steer = { media: AntigravityToolMediaPayload } | { text: string; messageId: string }
+
+// A transport error or generic internal failure may come after delivery. Only a pre-dispatch refusal permits retry.
+function refusedSteer(error: unknown): boolean {
+  return (
+    error instanceof AcpRpcError &&
+    (error.code === ACP_INVALID_PARAMS_CODE ||
+      error.code === ACP_AUTH_REQUIRED_CODE ||
+      error.code === ACP_RESOURCE_NOT_FOUND_CODE ||
+      error.code === -32601 ||
+      (error.code === -32603 && error.message === 'Mid-turn steering is not supported'))
+  )
+}
+
 export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArgs): AntigravityTurnPromptController {
   const cancelGraceMs = args.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS
   const steerAckTimeoutMs = args.steerAckTimeoutMs ?? DEFAULT_ANTIGRAVITY_STEER_ACK_TIMEOUT_MS
@@ -232,23 +259,60 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
   let wakeWaiter: (() => void) | null = null
   let steerChain: Promise<void> = Promise.resolve()
 
-  const deliverOnce = async (payload: AntigravityToolMediaPayload): Promise<boolean> => {
+  const receipts = new Map<string, { text: string; receipt: Promise<SteerReceipt> }>()
+  let published = false
+  const withdraw = () => {
+    if (!published) return
+    published = false
+    args.onSteering?.(null)
+  }
+
+  // Release any outstanding RPC listeners on exit, including a lost steer receipt. Only session/cancel stops work.
+  const pending = new AbortController()
+  const sendPrompt = (prompt: readonly AcpContentBlock[]) =>
+    trackPrompt(
+      nextId++,
+      args.client.request<AcpPromptResult>(
+        'session/prompt',
+        { sessionId: args.sessionId, prompt },
+        { signal: pending.signal }
+      )
+    )
+
+  const deliverOnce = async (steer: Steer): Promise<SteerReceipt> => {
+    const media = 'media' in steer ? steer.media : undefined
+    const fallback = media ? args.onSteerFallback : undefined
     if (args.signal.aborted) {
-      args.onSteerFallback?.('aborted')
-      return false
+      fallback?.('aborted')
+      return 'target-unavailable'
     }
-    const itemCount = (payload.images?.length ?? 0) + (payload.audios?.length ?? 0) + (payload.videos?.length ?? 0)
-    if (tainted) return false
-    if (finished || !active || itemCount === 0) {
-      args.onSteerFallback?.('finished')
-      return false
+    if (tainted) return 'target-unavailable'
+    // A queued steer must never use a natural completion as its handoff acknowledgment.
+    if (
+      finished ||
+      !active ||
+      active.outcome ||
+      (media && !media.images?.length && !media.audios?.length && !media.videos?.length)
+    ) {
+      fallback?.('finished')
+      return 'target-unavailable'
     }
-    const blocks = buildAntigravityToolMediaSteerPrompt(payload)
+    if (!media && (!published || args.canSteerText?.() === false)) {
+      withdraw()
+      return 'target-unavailable'
+    }
+    const blocks: AcpContentBlock[] =
+      'media' in steer ? buildAntigravityToolMediaSteerPrompt(steer.media) : [{ type: 'text', text: steer.text }]
     try {
       assertAntigravityPromptFits(blocks)
     } catch (error) {
-      args.onSteerFallback?.('error', error instanceof Error ? error.message : String(error))
-      return false
+      fallback?.('error', error instanceof Error ? error.message : String(error))
+      return 'target-unavailable'
+    }
+    const uncertain = (): SteerReceipt => {
+      tainted = true
+      withdraw()
+      return 'uncertain'
     }
     const prev = active
     let releaseSteer!: () => void
@@ -259,20 +323,14 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
     let slowTimer: ReturnType<typeof setTimeout> | null = null
     let onAbort: (() => void) | null = null
     try {
-      const next = trackPrompt(
-        nextId++,
-        args.client.request<AcpPromptResult>('session/prompt', {
-          sessionId: args.sessionId,
-          prompt: blocks,
-        })
-      )
+      const next = sendPrompt(blocks)
       const winner = await Promise.race([
         prev.done.then(() => 'prev' as const),
         next.done.then(() => 'next' as const),
         new Promise<'timeout'>((resolve) => {
           // A late end_turn can still transfer ownership. Keep both RPCs in the same
-          // race through the grace period, without resending the media.
-          if (args.onSteerDelayed) {
+          // race through the grace period, without resending the prompt.
+          if (media && args.onSteerDelayed) {
             slowTimer = setTimeout(() => args.onSteerDelayed?.(steerAckTimeoutMs), steerAckTimeoutMs)
             slowTimer.unref?.()
           }
@@ -288,40 +346,41 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
           args.signal.addEventListener('abort', onAbort, { once: true })
         }),
       ])
-      if (winner === 'prev') {
-        if (prev.outcome?.ok && prev.outcome.result.stopReason === 'end_turn') {
-          accumulatedUsage = mergeAcpPromptUsage(accumulatedUsage, prev.outcome.result.usage)
-          active = next
-          wakeWaiter?.()
-          return true
-        }
-        const detail = prev.outcome?.ok
-          ? `stopReason=${prev.outcome.result.stopReason}`
-          : prev.outcome?.error instanceof Error
-            ? prev.outcome.error.message
-            : 'previous prompt failed'
-        args.onSteerFallback?.('error', detail)
-        return false
-      }
       if (winner === 'aborted') {
-        args.onSteerFallback?.('aborted')
-        return false
+        fallback?.('aborted')
+        return uncertain()
       }
       if (winner === 'timeout') {
-        tainted = true
-        args.onSteerFallback?.('timeout', `steer ack timed out after ${steerDeadlineMs}ms`)
-        return false
+        fallback?.('timeout', `steer ack timed out after ${steerDeadlineMs}ms`)
+        return uncertain()
       }
-      // `next` settled before `prev` was superseded: if rejected, the server refused the steer and `prev` continues;
-      // if it unexpectedly resolved, session ordering is uncertain so mark the session non-reusable.
-      if (next.outcome?.ok) {
-        tainted = true
-        args.onSteerFallback?.('error', `steer resolved early (${next.outcome.result.stopReason})`)
-        return false
+      if (next.outcome?.ok === false) {
+        const error = next.outcome.error
+        fallback?.('error', error instanceof Error ? error.message : String(error))
+        if (media || refusedSteer(error)) return 'target-unavailable'
+        return uncertain()
       }
-      const detail = next.outcome?.error instanceof Error ? next.outcome.error.message : String(next.outcome?.error)
-      args.onSteerFallback?.('error', detail)
-      return false
+      if (winner === 'next') {
+        fallback?.('error', `steer resolved early (${next.outcome?.result?.stopReason})`)
+        return uncertain()
+      }
+      if (prev.outcome?.ok && prev.outcome.result?.stopReason === 'end_turn') {
+        accumulatedUsage = mergeAcpPromptUsage(accumulatedUsage, prev.outcome.result.usage)
+        active = next
+        wakeWaiter?.()
+        if ('text' in steer) args.onTextAccepted?.(steer.text, steer.messageId)
+        return 'accepted'
+      }
+      const detail = prev.outcome?.ok
+        ? `stopReason=${prev.outcome.result?.stopReason}`
+        : prev.outcome?.error instanceof Error
+          ? prev.outcome.error.message
+          : 'previous prompt failed'
+      fallback?.('error', detail)
+      return uncertain()
+    } catch (error) {
+      if (media) throw error
+      return uncertain()
     } finally {
       if (ackTimer) clearTimeout(ackTimer)
       if (slowTimer) clearTimeout(slowTimer)
@@ -331,26 +390,44 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
     }
   }
 
-  return {
-    deliverToolImages(payload) {
-      const run = steerChain.then(() => deliverOnce(payload))
-      steerChain = run.then(
-        () => undefined,
-        () => undefined
-      )
-      return run
+  const enqueue = (steer: Steer) => {
+    const run = steerChain.then(() => deliverOnce(steer))
+    steerChain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+  const deliverToolMedia = async (media: AntigravityToolMediaPayload) => (await enqueue({ media })) === 'accepted'
+  const port: ActiveSteering = {
+    steer(text, messageId) {
+      const existing = receipts.get(messageId)
+      // Never apply a receipt to different text or let an id collision trigger an automatic resend.
+      if (existing) return existing.text === text ? existing.receipt : Promise.resolve('uncertain')
+      if (
+        !published ||
+        typeof messageId !== 'string' ||
+        !messageId.trim() ||
+        typeof text !== 'string' ||
+        !text.trim()
+      ) {
+        return Promise.resolve('target-unavailable')
+      }
+      const receipt = enqueue({ text, messageId })
+      receipts.set(messageId, { text, receipt })
+      return receipt
     },
+  }
 
-    deliverToolMedia(payload) {
-      const run = steerChain.then(() => deliverOnce(payload))
-      steerChain = run.then(
-        () => undefined,
-        () => undefined
-      )
-      return run
+  return {
+    get supersededUsage() {
+      return accumulatedUsage
     },
+    deliverToolImages: deliverToolMedia,
+    deliverToolMedia,
 
     async run(initialPrompt) {
+      if (args.signal.aborted) return { result: null, tainted }
       let cancelSent = false
       const sendCancel = () => {
         if (cancelSent) return
@@ -363,6 +440,7 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
         resolveGrace = () => resolve('grace')
       })
       const onAbort = () => {
+        withdraw()
         sendCancel()
         if (cancelGraceMs <= 0) {
           resolveGrace()
@@ -372,16 +450,12 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
         }
       }
       args.signal.addEventListener('abort', onAbort, { once: true })
-      if (args.signal.aborted) onAbort()
-
-      active = trackPrompt(
-        nextId++,
-        args.client.request<AcpPromptResult>('session/prompt', {
-          sessionId: args.sessionId,
-          prompt: [...initialPrompt],
-        })
-      )
       try {
+        active = sendPrompt(initialPrompt)
+        if (args.onSteering && !args.signal.aborted && args.canSteerText?.() !== false) {
+          published = true
+          args.onSteering(port)
+        }
         while (true) {
           const current: PromptAttempt | null = active
           if (!current) return { result: null, tainted }
@@ -416,6 +490,8 @@ export function createAntigravityTurnPrompt(args: CreateAntigravityTurnPromptArg
         wakeWaiter = null
         args.signal.removeEventListener('abort', onAbort)
         if (graceTimer) clearTimeout(graceTimer)
+        pending.abort()
+        withdraw()
       }
     },
   }
