@@ -16,7 +16,8 @@ const MAX_OPTIONS = 6
 const MAX_STATUS = 6000
 
 /** Redact before clipping, including free text in titles, questions and Maestro notes. */
-function excerpt(value: string, limit: number): string {
+export function voiceExcerpt(value: string, limit: number): string {
+  if (!(limit >= 1)) return ''
   const safe = redactTokens(botPublicText(value.slice(0, 4096)))
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, '[redacted]')
     .replace(
@@ -27,11 +28,11 @@ function excerpt(value: string, limit: number): string {
     .replace(/\b[A-Za-z0-9_+/-]{40,}={0,2}/g, '[redacted]')
     .replace(/[\s\p{Cc}\p{Cf}\p{Cs}]+/gu, ' ')
     .trim()
-  return safe.length > limit ? safe.slice(0, limit) + '…' : safe
+  return safe.length > limit ? safe.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : safe
 }
 
 function prose(value: string, limit: number): string {
-  return excerpt(toSpeakable(value.slice(0, 4096), getMainLocale()), limit)
+  return voiceExcerpt(toSpeakable(value.slice(0, 4096), getMainLocale()), limit)
 }
 
 // Load the chat engine only at call time. Recheck ownership for every lookup, including status reads.
@@ -46,13 +47,11 @@ async function localAccess() {
     import('../../conversation-migration/store'),
     import('../../conversation-move/endpoint-store'),
   ])
-  const assistantId = store.getAppSetting(ASSISTANT_CONVERSATION_SETTING)
-  function allowed(c: Conversation | undefined): c is Conversation {
+  function available(c: Conversation | undefined): c is Conversation {
     return (
       !!c &&
       !fleet.isBotMode() &&
       !c.archived &&
-      c.id !== assistantId &&
       !(c.scope === 'standalone' && (c.routineId || c.routineRunId)) &&
       !(c.botOrigin && bot.botBlocksManualSend(c.id)) &&
       !autonomous.autonomousPolicy(c.id) &&
@@ -62,7 +61,11 @@ async function localAccess() {
       !move.activeMoveEndpointForConversation(c.id)
     )
   }
-  return { store, chat, allowed }
+  const assistantId = store.getAppSetting(ASSISTANT_CONVERSATION_SETTING)
+  function allowed(c: Conversation | undefined): c is Conversation {
+    return available(c) && c.id !== assistantId
+  }
+  return { store, chat, available, allowed }
 }
 
 const fold = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ')
@@ -70,8 +73,8 @@ const fold = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').to
 function targetFor(conversation: Conversation, workspaceName: string | null): VoiceTarget {
   return {
     conversationId: conversation.id,
-    name: excerpt(conversation.name, 120),
-    workspaceName: workspaceName === null ? null : excerpt(workspaceName, 100),
+    name: voiceExcerpt(conversation.name, 120),
+    workspaceName: workspaceName === null ? null : voiceExcerpt(workspaceName, 100),
     maestro: conversation.experience === 'maestro',
   }
 }
@@ -103,7 +106,7 @@ export async function resolveVoiceTarget(
   let hasExactMatch = false
   function consider(c: Conversation, workspaceName: string | null) {
     const fields = [c.name, workspaceName, c.branch].filter((s): s is string => !!s)
-    const label = fields.map((s) => excerpt(s, 100)).join(' — ')
+    const label = fields.map((s) => voiceExcerpt(s, 100)).join(' — ')
     // A spoken branch such as "voice chat" may be written as feat/voice-chat.
     const terms = [...fields, fields.join(' ')].map(fold)
     terms.push(normalizeSpeech(fields.join(' ')).join(' '))
@@ -154,23 +157,57 @@ function taskStatus(task: MaestroSwarmTask, access: Access, getPending: PendingP
     // A worker's transcript, permission details and question text belong to its own route.
     const { questions, permissions } = chat.chatPendingInteractions(worker.id)
     workerStatus = {
-      name: excerpt(worker.name, 80),
+      name: voiceExcerpt(worker.name, 80),
       status: worker.status,
       running: chat.isChatConversationRunning(worker.id),
       pending: needs(worker.id, questions.length, permissions.length, getPending),
     }
   }
   return {
-    key: excerpt(task.key, 64),
-    title: excerpt(task.title, 100),
+    key: voiceExcerpt(task.key, 64),
+    title: voiceExcerpt(task.title, 100),
     phase: task.phase,
-    agent: task.resourceId ? excerpt(task.resourceId, 64) : null,
+    agent: task.resourceId ? voiceExcerpt(task.resourceId, 64) : null,
     worker: workerStatus,
     note: task.note ? prose(task.note, 160) : null,
     changesReason: task.changesReason,
-    dependsOn: task.dependsOn.slice(0, 6).map((key) => excerpt(key, 64)),
+    dependsOn: task.dependsOn.slice(0, 6).map((key) => voiceExcerpt(key, 64)),
     ...(task.dependsOn.length > 6 ? { dependencyCount: task.dependsOn.length } : {}),
   }
+}
+
+function recentChat(history: typeof import('../../chat/chat-store'), id: string) {
+  const through = history.latestVisibleConversationSeq(id)
+  const messages = history.listVisibleConversationMessagePage(id, through - 20, through, 20)
+  const recent = messages.flatMap(({ message }) => {
+    const text = prose(
+      message.parts
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('\n'),
+      600
+    )
+    return text ? [{ role: message.role, text }] : []
+  })
+  const lastAnswer = recent.filter((entry) => entry.role === 'assistant').at(-1)
+  return {
+    recent: recent
+      .filter((entry) => entry !== lastAnswer)
+      .slice(-3)
+      .map(({ role, text }) => ({ role, text: voiceExcerpt(text, 180) })),
+    lastAnswer: lastAnswer?.text ?? null,
+  }
+}
+
+/** The assistant can recall its own recent exchange without opening another chat or querying memory. */
+export async function voiceAssistantStatus(assistantId: string): Promise<string> {
+  const [{ store, available }, history] = await Promise.all([localAccess(), import('../../chat/chat-store')])
+  if (!assistantId || store.getAppSetting(ASSISTANT_CONVERSATION_SETTING) !== assistantId)
+    return JSON.stringify({ error: UNAVAILABLE })
+  const c = store.getConversation(assistantId)
+  if (!available(c) || c.scope !== 'standalone' || c.botOrigin || c.folderOwnerId)
+    return JSON.stringify({ error: UNAVAILABLE })
+  return JSON.stringify(recentChat(history, c.id))
 }
 
 /** Only the local route's public prose and card summaries, never tool results, queue bodies or plan contents. */
@@ -188,22 +225,9 @@ export async function voiceConversationStatus(target: VoiceTarget): Promise<stri
   const workspace = c.scope === 'project' ? store.getWorkspace(c.workspaceId) : null
   if (workspace === undefined) return JSON.stringify({ error: UNAVAILABLE })
   const runtime = chat.chatRuntimeState(id)
-  const through = history.latestVisibleConversationSeq(id)
-  const messages = history.listVisibleConversationMessagePage(id, through - 20, through, 20)
-  const recent = messages.flatMap(({ message }) => {
-    const text = prose(
-      message.parts
-        .filter((part) => part.type === 'text')
-        .map((part) => part.text)
-        .join('\n'),
-      600
-    )
-    return text ? [{ role: message.role, text }] : []
-  })
-  const lastAnswer = recent.filter((entry) => entry.role === 'assistant').at(-1)
   const summary = {
-    name: excerpt(c.name, 120),
-    workspace: workspace ? excerpt(workspace.name, 100) : null,
+    name: voiceExcerpt(c.name, 120),
+    workspace: workspace ? voiceExcerpt(workspace.name, 100) : null,
     mode: resolveChatBehavior(c.experience, normalizeChatMode(c.uiPrefs?.chat?.mode)),
     status: c.status,
     running: runtime.streaming,
@@ -216,11 +240,7 @@ export async function voiceConversationStatus(target: VoiceTarget): Promise<stri
         .slice(0, 2)
         .map((question) => prose(question.question, 160)),
     },
-    recent: recent
-      .filter((entry) => entry !== lastAnswer)
-      .slice(-3)
-      .map(({ role, text }) => ({ role, text: excerpt(text, 180) })),
-    lastAnswer: lastAnswer?.text ?? null,
+    ...recentChat(history, id),
   }
   if (c.experience !== 'maestro') return JSON.stringify(summary)
 

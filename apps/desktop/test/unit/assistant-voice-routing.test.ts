@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveVoiceTarget, voiceConversationStatus } from '../../src/main/assistant/realtime/voice-routing'
+import {
+  resolveVoiceTarget,
+  voiceAssistantStatus,
+  voiceConversationStatus,
+  voiceExcerpt,
+} from '../../src/main/assistant/realtime/voice-routing'
 import { setBotManualChatEnabled } from '../../src/main/bot/store'
 import { registerAutonomousConversation } from '../../src/main/chat/autonomous'
 import { upsertChatMessage } from '../../src/main/chat/chat-store'
@@ -115,6 +120,11 @@ describe('local voice transfers', () => {
         expect(await byId(c.id)).toHaveProperty('error')
         expect(await byName(c.name)).toHaveProperty('error')
       }
+      for (const c of [executor, remote, review]) {
+        setAppSetting(ASSISTANT_CONVERSATION_SETTING, c.id)
+        expect(JSON.parse(await voiceAssistantStatus(c.id))).toHaveProperty('error')
+      }
+      setAppSetting(ASSISTANT_CONVERSATION_SETTING, current.id)
       setBotManualChatEnabled(locked.id, true)
       const released = await targetFor(locked.id)
       setBotManualChatEnabled(locked.id, false)
@@ -277,5 +287,93 @@ describe('focused voice status', () => {
     })
     expect(h.pending).toHaveBeenCalledWith(worker.id)
     expect(h.runtime).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('global assistant recall', () => {
+  it('reads only the current assistant’s bounded recent exchange without tool, memory or other chat content', async () => {
+    const assistant = makeStandaloneConversation()
+    const other = makeStandaloneConversation()
+    setAppSetting(ASSISTANT_CONVERSATION_SETTING, assistant.id)
+    for (const [index, text] of ['private old turn', 'Use A4', 'Create a PDF', 'Open it'].entries()) {
+      upsertChatMessage({
+        id: `u-${index}`,
+        conversationId: assistant.id,
+        role: 'user',
+        createdAt: index,
+        parts: [{ type: 'text', id: 'u', text }],
+      })
+    }
+    upsertChatMessage({
+      id: 'answer',
+      conversationId: assistant.id,
+      role: 'assistant',
+      createdAt: 5,
+      parts: [
+        { type: 'reasoning', id: 'r', text: 'private thought' },
+        {
+          type: 'tool',
+          id: 't',
+          toolCallId: 't',
+          toolName: 'memory_read',
+          input: 'private memory',
+          state: { status: 'pending' },
+        },
+        { type: 'text', id: 'a', text: 'Opened report.pdf. Bearer private ' + 'details '.repeat(500) },
+      ],
+    })
+    upsertChatMessage({
+      id: 'hidden',
+      conversationId: assistant.id,
+      role: 'assistant',
+      createdAt: 6,
+      internal: true,
+      parts: [{ type: 'text', id: 'h', text: 'private orchestration' }],
+    })
+    upsertChatMessage({
+      id: 'unrelated',
+      conversationId: other.id,
+      role: 'assistant',
+      createdAt: 7,
+      parts: [{ type: 'text', id: 'o', text: 'private chat' }],
+    })
+    const raw = await voiceAssistantStatus(assistant.id)
+    const status = JSON.parse(raw)
+    expect(status).toEqual({
+      recent: ['Use A4', 'Create a PDF', 'Open it'].map((text) => ({ role: 'user', text })),
+      lastAnswer: expect.stringContaining('Opened report.pdf.'),
+    })
+    expect(status.lastAnswer.length).toBeLessThanOrEqual(600)
+    expect(raw).not.toContain('private')
+    expect(h.runtime).not.toHaveBeenCalled()
+    expect(h.pending).not.toHaveBeenCalled()
+    expect(h.plan).not.toHaveBeenCalled()
+    setAppSetting(ASSISTANT_CONVERSATION_SETTING, other.id)
+    expect(JSON.parse(await voiceAssistantStatus(assistant.id))).toHaveProperty('error')
+  })
+
+  it('refuses unset, missing, archived, project, routine and bot destinations even with a stale or invalid setting', async () => {
+    const ordinary = makeStandaloneConversation()
+    expect(JSON.parse(await voiceAssistantStatus(ordinary.id))).toHaveProperty('error')
+    const bot = makeStandaloneConversation({ botOrigin: { kind: 'bot', connectionId: 'test', botName: 'Bot' } })
+    setBotManualChatEnabled(bot.id, true)
+    for (const id of [
+      'missing',
+      makeStandaloneConversation({ archived: 1 }).id,
+      makeConversation(makeWorkspace().id).id,
+      makeStandaloneConversation({ routineId: 'routine' }).id,
+      bot.id,
+    ]) {
+      setAppSetting(ASSISTANT_CONVERSATION_SETTING, id)
+      expect(JSON.parse(await voiceAssistantStatus(id))).toHaveProperty('error')
+    }
+  })
+
+  it('redacts credentials and bounds live notice text including the ellipsis', () => {
+    const safe = voiceExcerpt('Ready.\nBearer private sk-private password=private', 120)
+    expect(safe).toContain('Ready.')
+    expect(safe).not.toMatch(/private|\n/)
+    expect(voiceExcerpt('Ready for review', 6)).toBe('Ready…')
+    expect(voiceExcerpt('Ready', 0)).toBe('')
   })
 })

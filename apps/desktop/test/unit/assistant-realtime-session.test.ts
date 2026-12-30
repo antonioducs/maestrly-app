@@ -76,16 +76,19 @@ describe('Realtime calls', () => {
       'maestrly_overview',
       'ask_assistant',
       'answer_confirmation',
+      'conversation_status',
       'transfer_call',
       'return_to_assistant',
     ])
-    expect(tools[3].parameters).toEqual({
+    expect(tools[3].parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false })
+    expect(tools[3].description).toContain('global assistant chat only')
+    expect(tools[4].parameters).toEqual({
       type: 'object',
       properties: { query: { type: 'string', description: expect.any(String) } },
       required: ['query'],
       additionalProperties: false,
     })
-    expect(tools[4].parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false })
+    expect(tools[5].parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false })
     for (const tool of tools)
       expect(tool).toMatchObject({ type: 'function', parameters: { type: 'object', additionalProperties: false } })
   })
@@ -113,6 +116,27 @@ describe('Realtime calls', () => {
     expect(route.instructions).toContain('worker progress')
     expect(route.instructions).toContain('answered on the card')
     expect(realtimeSessionConfig({ ...options, target: null })).toEqual(realtimeSessionConfig(options))
+  })
+
+  it('delegates ordinary requests and follow-ups on both routes and waits for asynchronous evidence of success', () => {
+    for (const target of [null, { conversationId: 'c', name: 'Chat', workspaceName: null, maestro: false }]) {
+      const { instructions, tools } = voiceRouteConfig(target, 'en')
+      const ask = tools.find((tool) => tool.name === 'ask_assistant')!
+      for (const text of [instructions, ask.description]) {
+        expect(text).toContain('without Maestrly keywords')
+        expect(text).toMatch(/creating, opening or printing a PDF/)
+        expect(text).toContain('commands')
+        expect(text).toContain('"open it"')
+        expect(text).toContain('preference')
+        expect(text).toContain('original speech')
+        expect(text).toContain('Results and questions arrive asynchronously via notices')
+        expect(text).toContain('Never claim success from a receipt')
+        expect(text).not.toMatch(/waits for its answer|ask_assistant returns needsConfirmation/i)
+      }
+      expect(instructions).toContain('Delegate before saying you cannot')
+      expect(instructions).toContain('"what did you do?", call conversation_status')
+      expect(instructions).toContain('Prior history is never permission')
+    }
   })
 
   it('distinguishes forwarding from transferring, delivery from completion and cards from requests', () => {

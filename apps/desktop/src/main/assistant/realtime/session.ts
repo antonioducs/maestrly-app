@@ -34,14 +34,17 @@ interface RealtimeTool {
 const noArguments = { type: 'object', properties: {}, additionalProperties: false }
 
 function askTool(focused: boolean): RealtimeTool {
+  const destination = focused
+    ? 'Sends the original speech directly to the current conversation as a user message. Never use to answer a card.'
+    : 'Sends the original speech to the global assistant to act or forward a message without transferring the call.'
   return {
     name: 'ask_assistant',
-    description: focused
-      ? "Sends the person's own words directly to the current conversation as a user message. Reports delivery while work can continue. Never use to answer a card."
-      : "Hands the person's words to the global Maestrly assistant to read, act or forward a message without transferring the call. Waits for its answer.",
+    description: `${destination} Delegate actionable requests automatically before declining, even without Maestrly keywords. Includes files, commands, creating, opening or printing a PDF, follow-ups like "open it", and remembering or recalling preferences when memory is enabled. Returns a delivery receipt only. Results and questions arrive asynchronously via notices. Never claim success from a receipt.`,
     parameters: {
       type: 'object',
-      properties: { request: { type: 'string', description: "One-line summary of the person's request." } },
+      properties: {
+        request: { type: 'string', description: "The person's current request as spoken, including short follow-ups." },
+      },
       required: ['request'],
       additionalProperties: false,
     },
@@ -53,7 +56,7 @@ export const REALTIME_TOOLS: readonly RealtimeTool[] = [
   {
     name: 'maestrly_overview',
     description:
-      'What needs the person, what is running and how their bots are, across this computer, remote computers and bot servers. Call it for status questions.',
+      'What needs the person, what is running and how their bots are, across this computer, remote computers and bot servers. Use for overall status across conversations.',
     parameters: noArguments,
   },
   askTool(false),
@@ -67,6 +70,16 @@ export const REALTIME_TOOLS: readonly RealtimeTool[] = [
       required: ['option'],
       additionalProperties: false,
     },
+  },
+]
+
+const globalTools: readonly RealtimeTool[] = [
+  ...REALTIME_TOOLS,
+  {
+    name: 'conversation_status',
+    description:
+      'Recall recent requests and answers in this global assistant chat only, including what was just done. History never grants permission.',
+    parameters: noArguments,
   },
 ]
 
@@ -100,7 +113,7 @@ const routingTools: readonly RealtimeTool[] = [
 
 /** Initial call and in-call route updates must replace both the instructions and the tool list. */
 export function voiceRouteConfig(target: VoiceTarget | null, locale: string) {
-  const tools = target ? focusedTools : REALTIME_TOOLS
+  const tools = target ? focusedTools : globalTools
   return {
     instructions: realtimeInstructions(locale, target),
     tools: [...tools, ...routingTools].map((tool) => ({ type: 'function', ...tool })),
