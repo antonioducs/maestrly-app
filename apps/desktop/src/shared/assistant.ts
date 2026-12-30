@@ -177,6 +177,8 @@ export interface AssistantInfo {
 }
 
 export interface AssistantSettingsState {
+  /** Identify the assistant chat without creating it while checking ordinary chat controls. */
+  assistantConversationId?: string | null
   settings: AssistantSettings
   /** Why the global shortcut is not registered, when it is not. */
   shortcutError: 'conflict' | 'unsupported' | null

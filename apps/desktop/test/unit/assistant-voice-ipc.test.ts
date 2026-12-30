@@ -50,7 +50,10 @@ function fixture() {
   const send = vi.fn()
   const show = vi.fn()
   const win = { webContents: () => sender, send, show }
-  registerAssistantIpc(reg as never, { window: () => win, locale: () => 'en' } as unknown as AssistantIpcDeps)
+  registerAssistantIpc(
+    reg as never,
+    { window: () => win, shortcutError: () => null, locale: () => 'en' } as unknown as AssistantIpcDeps
+  )
   const invoke = async (channel: string, input?: unknown, from: unknown = sender) =>
     handlers.get('assistant:' + channel)!({ sender: from }, input)
   const start = async (conversationId?: string) =>
@@ -163,4 +166,11 @@ it('only the assistant window can inspect recovery text or operate the active ro
   expect(h.hangup).not.toHaveBeenCalled()
   sender.emit('destroyed')
   expect(h.hangup).toHaveBeenCalledOnce()
+})
+
+it('reports the existing assistant destination without creating a new pinned conversation', async () => {
+  const { assistant, invoke } = fixture()
+  expect(await invoke('settings-get')).toMatchObject({ assistantConversationId: assistant.id })
+  setAppSetting(ASSISTANT_CONVERSATION_SETTING, '')
+  expect(await invoke('settings-get')).toMatchObject({ assistantConversationId: null })
 })

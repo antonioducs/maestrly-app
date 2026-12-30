@@ -9,7 +9,11 @@ import {
   assistantVoiceSchema,
 } from '../../shared/assistant'
 import type { IpcRegistrar } from '../ipc-registrar'
-import { ensureAssistantConversation, startNewAssistantSession } from './assistant-conversation'
+import {
+  ensureAssistantConversation,
+  getAssistantConversationId,
+  startNewAssistantSession,
+} from './assistant-conversation'
 import { getAssistantSettings, setAssistantSettings } from './assistant-settings'
 import type { AssistantWindow } from './assistant-window'
 import { registerVoiceIpc } from './realtime/voice-ipc'
@@ -56,6 +60,7 @@ async function info(): Promise<AssistantInfo> {
 export function registerAssistantIpc(reg: IpcRegistrar, deps: AssistantIpcDeps): void {
   const state = (settings: AssistantSettings = getAssistantSettings()): AssistantSettingsState => ({
     settings,
+    assistantConversationId: getAssistantConversationId(),
     shortcutError: deps.shortcutError(),
     wayland: deps.wayland,
   })
