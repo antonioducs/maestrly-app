@@ -229,6 +229,7 @@ import {
 } from './chat/service'
 import { setConversationMaestroConfig } from './chat/maestro-config'
 import { setMaestroSwarmListener } from './chat/maestro-swarm'
+import { emitChatHost } from './chat/host-events'
 import { registerMaestroSwarmIpc } from './chat/maestro-swarm-ipc'
 import { resolveMaestroStrategyProfile, setLastUsedMaestroStrategyProfile } from './chat/maestro-strategy-profiles'
 import { registerUsageIpc } from './usage/usage-service'
@@ -1188,7 +1189,10 @@ function registerIpc(): void {
     },
   })
   registerMaestroSwarmIpc(reg, { stopChat })
-  setMaestroSwarmListener((conversationId) => broadcast('maestro:swarm-changed', { conversationId }))
+  setMaestroSwarmListener((conversationId) => {
+    broadcast('maestro:swarm-changed', { conversationId })
+    emitChatHost(conversationId, 'maestro:swarm-changed', { conversationId })
+  })
   registerPluginIpc(reg)
   registerMcpOAuthIpc(reg, {
     // Sign-in for a remote host's server: this computer runs the browser part and the host keeps the result.

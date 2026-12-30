@@ -158,7 +158,7 @@ export class AssistantWindow {
     if (!this.disposed) await this.window()
   }
 
-  async show(opts: { listen?: boolean } = {}): Promise<void> {
+  async show(opts: { listen?: boolean; conversationId?: string } = {}): Promise<void> {
     if (this.disposed) return
     const existed = !!this.win && !this.win.isDestroyed()
     const win = await this.window()
@@ -166,7 +166,10 @@ export class AssistantWindow {
     if (existed && !win.isVisible()) win.setBounds(assistantBounds(this.deps.cursorWorkArea(), win.getBounds()))
     win.show()
     win.focus()
-    this.send('assistant:shown', { listen: opts.listen === true })
+    this.send('assistant:shown', {
+      listen: opts.listen === true,
+      ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
+    })
   }
 
   hide(): void {

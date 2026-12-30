@@ -1,0 +1,200 @@
+import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
+import { z } from 'zod'
+import type { VoiceInstruction, VoiceTarget } from '../../../shared/voice-chat'
+import type { IpcRegistrar } from '../../ipc-registrar'
+import { getMainWebContents } from '../../window-ipc'
+import { isRemoteUiTarget } from '../../remote-ui-targets'
+import type { AssistantIpcDeps } from '../assistant-ipc'
+import { getAssistantSettings } from '../assistant-settings'
+import { ensureAssistantConversation } from '../assistant-conversation'
+import { collectAssistantOverview } from '../assistant-context'
+import { hangUpRealtimeCall, startRealtimeCall } from './session'
+import { VoiceCall } from './voice-call'
+import { VoiceDrafts } from './voice-drafts'
+
+const id = z.string().trim().min(1).max(300)
+const text = z.string().trim().min(1).max(200_000)
+const start = z
+  .object({
+    sdp: z
+      .string()
+      .min(1)
+      .max(64 * 1024),
+    conversationId: id.optional(),
+  })
+  .strict()
+const transcript = z.object({ routeId: id, id, text }).strict()
+const retry = z.object({ id, text, conversationId: id.optional() }).strict()
+const tool = z
+  .object({
+    name: z.enum([
+      'maestrly_overview',
+      'ask_assistant',
+      'answer_confirmation',
+      'conversation_status',
+      'transfer_call',
+      'return_to_assistant',
+    ]),
+    arguments: z.string().max(20_000),
+    heard: z.array(z.string().max(200_000)).max(50),
+    routeId: id.optional(),
+    requestId: id.optional(),
+    transcriptIds: z.array(id).max(50).optional(),
+  })
+  .strict()
+
+export function registerVoiceIpc(
+  reg: IpcRegistrar,
+  deps: AssistantIpcDeps,
+  isAssistantSender: (deps: AssistantIpcDeps, event: IpcMainEvent | IpcMainInvokeEvent) => boolean
+) {
+  const drafts = new VoiceDrafts(() => deps.window()?.send('assistant:voice-drafts-changed'))
+  let session: { call: VoiceCall; callId: string | null; detach: () => void } | null = null
+  let generation = 0
+  let observingQueue = false
+
+  const stop = () => {
+    generation++
+    const old = session
+    session = null
+    if (!old) return
+    old.detach()
+    if (old.callId) void hangUpRealtimeCall(old.callId)
+    old.call.close()
+  }
+
+  async function delivery(sender: WebContents, assistantId: string) {
+    const chat = await import('../../chat/service')
+    if (!observingQueue) {
+      chat.observeVoiceQueue((key, status) => drafts.settle(key, status))
+      observingQueue = true
+    }
+    const deliver = (input: VoiceInstruction) => {
+      // The main chat owns its own stream even if the assistant window closes.
+      const wc = input.conversationId === assistantId ? sender : (getMainWebContents() ?? sender)
+      return chat.deliverVoiceInstruction(wc, input)
+    }
+    return { chat, deliver }
+  }
+
+  reg.mhandle('assistant:call-conversation', async (event, raw: unknown) => {
+    if (isRemoteUiTarget(event.sender) || !getAssistantSettings().enabled) return false
+    const win = deps.window()
+    if (!win) return false
+    const { resolveVoiceTarget } = await import('./voice-routing')
+    const resolved = await resolveVoiceTarget(
+      { conversationId: id.parse(raw) },
+      (await ensureAssistantConversation()).id
+    )
+    if ('error' in resolved) return false
+    await win.show({ listen: true, conversationId: resolved.target.conversationId })
+    return true
+  })
+
+  reg.mhandle('assistant:realtime-start', async (event, raw: unknown) => {
+    if (!isAssistantSender(deps, event)) throw new Error('Only the assistant window starts a voice call')
+    const { sdp, conversationId } = start.parse(raw)
+    stop()
+    const current = generation
+    const { voice, enabled } = getAssistantSettings()
+    if (!enabled) throw new Error('Assistant disabled')
+    let target: VoiceTarget | null = null
+    if (conversationId) {
+      const { resolveVoiceTarget } = await import('./voice-routing')
+      const resolved = await resolveVoiceTarget({ conversationId }, (await ensureAssistantConversation()).id)
+      if ('error' in resolved) throw new Error('Conversation unavailable')
+      target = resolved.target
+    }
+    const locale = deps.locale() === 'pt-BR' ? 'pt-BR' : 'en'
+    if (generation !== current) throw new Error('Voice start superseded')
+    const result = await startRealtimeCall(sdp, {
+      model: voice.realtimeModel,
+      voice: voice.realtimeVoice,
+      speed: voice.speed,
+      locale,
+      target,
+    })
+    if (!result.ok) return result
+    try {
+      const [{ resolveVoiceTarget, voiceConversationStatus }, assistant, { listSwarm }] = await Promise.all([
+        import('./voice-routing'),
+        ensureAssistantConversation(),
+        import('../../chat/maestro-swarm'),
+      ])
+      const { chat, deliver } = await delivery(event.sender, assistant.id)
+      if (generation !== current || !isAssistantSender(deps, event)) throw new Error('Voice start superseded')
+      const call = new VoiceCall(
+        {
+          assistantId: assistant.id,
+          assistantName: assistant.name,
+          locale,
+          drafts,
+          resolve: (input) => resolveVoiceTarget(input, assistant.id),
+          status: voiceConversationStatus,
+          tasks: listSwarm,
+          overview: () => collectAssistantOverview(assistant.id),
+          deliver,
+          notice: (notice) => deps.window()?.send('assistant:voice-notice', notice),
+          pending: () => chat.chatPendingInteractions(assistant.id).questions,
+          answer: (toolCallId, label) => chat.replyChatQuestion(toolCallId, [[label]]),
+        },
+        target
+      )
+      const destroyed = () => {
+        if (session?.call === call) stop()
+      }
+      event.sender.once('destroyed', destroyed)
+      session = { call, callId: result.callId, detach: () => event.sender.removeListener('destroyed', destroyed) }
+      return { ...result, route: call.current }
+    } catch (error) {
+      if (result.callId) void hangUpRealtimeCall(result.callId)
+      throw error
+    }
+  })
+
+  reg.mhandle('assistant:voice-transcript', (event, raw: unknown) => {
+    if (!isAssistantSender(deps, event) || !session) throw new Error('Voice call unavailable')
+    session.call.remember(transcript.parse(raw))
+  })
+  reg.mhandle('assistant:realtime-tool', async (event, raw: unknown) => {
+    if (!isAssistantSender(deps, event)) throw new Error('Only the assistant window calls the voice tools')
+    const input = tool.parse(raw)
+    let args: unknown
+    try {
+      args = JSON.parse(input.arguments || '{}')
+    } catch {
+      return JSON.stringify({ error: 'The arguments are not valid JSON.' })
+    }
+    if (!session) return JSON.stringify({ error: 'The voice call ended.' })
+    return session.call.call(input, args)
+  })
+  reg.mon('assistant:realtime-stop', (event, routeId: unknown) => {
+    if (isAssistantSender(deps, event) && (routeId === session?.call.current.routeId || (!session && !routeId))) stop()
+  })
+  reg.mhandle('assistant:voice-drafts', (event) => {
+    if (!isAssistantSender(deps, event)) throw new Error('Voice drafts unavailable')
+    return drafts.list()
+  })
+  reg.mhandle('assistant:voice-discard', (event, raw: unknown) => {
+    if (!isAssistantSender(deps, event)) throw new Error('Voice drafts unavailable')
+    drafts.discard(id.parse(raw))
+  })
+  reg.mhandle('assistant:voice-retry', async (event, raw: unknown) => {
+    if (!isAssistantSender(deps, event)) throw new Error('Voice drafts unavailable')
+    const input = retry.parse(raw)
+    const original = drafts.get(input.id)
+    if (!original) return { status: 'failed', error: 'draft-unavailable' }
+    const assistant = await ensureAssistantConversation()
+    const conversationId = input.conversationId ?? original.conversationId
+    let targetName = assistant.name
+    if (conversationId !== assistant.id) {
+      const { resolveVoiceTarget } = await import('./voice-routing')
+      const resolved = await resolveVoiceTarget({ conversationId }, assistant.id)
+      if ('error' in resolved) return { status: 'failed', error: 'target-unavailable' }
+      targetName = resolved.target.name
+    }
+    const { deliver } = await delivery(event.sender, assistant.id)
+    return drafts.submit([input.id], { conversationId, targetName }, input.text, deliver, true)
+  })
+  return stop
+}

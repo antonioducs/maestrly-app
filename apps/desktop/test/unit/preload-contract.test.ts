@@ -482,7 +482,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(756)
+    expect(keys).toHaveLength(763)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -618,6 +618,21 @@ describe('preload API — exposure', () => {
     expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voices')
     await api.assistantRealtimeStart('v=0')
     expect(invokeSpy).toHaveBeenLastCalledWith('assistant:realtime-start', { sdp: 'v=0' })
+    await api.assistantCallConversation('chat')
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:call-conversation', 'chat')
+    await api.assistantRealtimeStart('offer', 'chat')
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:realtime-start', { sdp: 'offer', conversationId: 'chat' })
+    const speech = { id: 'speech', routeId: 'route', text: 'Run the tests' }
+    await api.assistantVoiceTranscript(speech)
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-transcript', speech)
+    await api.assistantVoiceDrafts()
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-drafts')
+    await api.assistantVoiceRetry('draft', 'Revised', 'chat')
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-retry', { id: 'draft', text: 'Revised', conversationId: 'chat' })
+    await api.assistantVoiceDiscard('draft')
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-discard', 'draft')
+    api.assistantRealtimeStop('route')
+    expect(sendSpy).toHaveBeenLastCalledWith('assistant:realtime-stop', 'route')
     api.assistantRealtimeStop()
     expect(sendSpy).toHaveBeenLastCalledWith('assistant:realtime-stop')
     await api.assistantRealtimeTool({ name: 'maestrly_overview', arguments: '{}', heard: [] })

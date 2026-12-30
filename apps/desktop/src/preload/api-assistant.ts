@@ -1,5 +1,12 @@
 import { ipcRenderer } from 'electron'
-import type { VoiceDraft, VoiceNotice, VoiceReceipt, VoiceRoute, VoiceToolInput, VoiceTranscript } from '../shared/voice-chat'
+import type {
+  VoiceDraft,
+  VoiceNotice,
+  VoiceReceipt,
+  VoiceRoute,
+  VoiceToolInput,
+  VoiceTranscript,
+} from '../shared/voice-chat'
 import type {
   AssistantHoldReason,
   AssistantOpenAiVoice,
@@ -45,9 +52,15 @@ export const assistantApi = {
   assistantTts: (text: string): Promise<AssistantTtsResult> => ipcRenderer.invoke('assistant:tts', { text }),
   assistantTtsCancel: (): void => ipcRenderer.send('assistant:tts-cancel'),
   /** Realtime voice: trades the window's SDP offer for OpenAI's answer; the key stays in main. */
-  assistantRealtimeStart: (sdp: string, conversationId?: string): Promise<AssistantRealtimeStart & { route?: VoiceRoute }> =>
+  assistantRealtimeStart: (
+    sdp: string,
+    conversationId?: string
+  ): Promise<AssistantRealtimeStart & { route?: VoiceRoute }> =>
     ipcRenderer.invoke('assistant:realtime-start', { sdp, ...(conversationId ? { conversationId } : {}) }),
-  assistantRealtimeStop: (routeId?: string): void => ipcRenderer.send('assistant:realtime-stop', routeId),
+  assistantRealtimeStop: (routeId?: string): void => {
+    if (routeId) ipcRenderer.send('assistant:realtime-stop', routeId)
+    else ipcRenderer.send('assistant:realtime-stop')
+  },
   /** Runs a Realtime tool call; `heard` is what the person said since the last request, as transcribed. */
   assistantRealtimeTool: (input: VoiceToolInput): Promise<string> =>
     ipcRenderer.invoke('assistant:realtime-tool', input),

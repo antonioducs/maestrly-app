@@ -428,8 +428,8 @@ listens or reads stops it. Choose the voice in **Settings → Assistant → Voic
   the system voice's goes up to 2×.
 - **Realtime (OpenAI API)** is a full-duplex voice call: an OpenAI Realtime
   model (`gpt-realtime-2.1-mini`, or `gpt-realtime-2.1`) talks with you and
-  hands what you ask to the assistant conversation as your own words, so the
-  same rules apply. The microphone stays open during the call so you can pause
+  hands what you ask to the current conversation as your own words, under
+  that conversation’s mode and permissions. The microphone stays open during the call so you can pause
   mid-sentence or interrupt the voice by speaking; tap the microphone button to
   mute or unmute, and use the hang-up button or `Esc` to end the call. It is
   billed to your OpenAI key for what you say and what it answers (silence is not
@@ -464,6 +464,34 @@ the header (or `C`) opens it while the voice goes on in a bar above it, with its
 own microphone and hang-up buttons. When a Realtime call ends, the screen shows
 how long it lasted, what was done and, when it dropped or could not start, why,
 with **Call again**.
+
+#### Call a conversation
+
+On desktop, start a Realtime call from a local Agent, Ask, Plan, Design or
+Maestro conversation. This opens the assistant window with that conversation
+as the destination. It uses your OpenAI API key, even if your usual assistant
+voice uses system speech. Dictation remains separate.
+
+While talking to the global assistant, say “tell Checkout to check the tests”
+to leave a message, or “transfer me to Checkout” to direct the next requests
+there. Give the workspace or branch if several names match. Check the
+destination shown in the window. Say “return to the assistant” to resume
+global commands. Transfers are between local conversations. The global
+assistant can still relay messages to remote computers and bots.
+
+In a Maestro call, ask which tasks are blocked or ask the orchestrator to
+change priorities. A receipt means the instruction reached the conversation
+or its queue. It does not mean every worker has acted on it. When a running
+agent can take another instruction, it may read it at its next step. Other
+requests wait for the next turn. Speaking over the voice stops playback.
+Hanging up leaves the work running.
+
+The assistant keeps recoverable transcripts on this computer. If sending
+fails, review, edit, resend or discard the text in the assistant. When
+delivery is uncertain, check the destination before retrying. A retry is a
+new request. After a restart, a queued request without a matching saved
+message requires review rather than automatic delivery. Deleting a
+conversation removes its recovery drafts.
 
 #### Open by voice
 
