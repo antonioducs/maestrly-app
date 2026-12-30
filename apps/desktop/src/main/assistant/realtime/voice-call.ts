@@ -149,16 +149,14 @@ export class VoiceCall {
               ['blocked', 'failed', 'merged', 'plan_review', 'delivered'].includes(task.phase)
           )
           this.phases = new Map(tasks.map((task) => [task.key, task.phase]))
-          if (updates.length)
-            notify(
-              'progress',
-              json({
-                count: updates.length,
-                tasks: updates
-                  .slice(0, 5)
-                  .map((task) => ({ title: this.deps.excerpt(task.title, 120), phase: task.phase })),
-              })
-            )
+          if (updates.length) {
+            const chat = tFor(this.deps.locale, 'chat')
+            const labels = updates.slice(0, 5).map((task) => {
+              const title = this.deps.excerpt(task.title, 75)
+              return `${title} — ${chat(`maestro.swarm.phase.${task.phase}`)}`
+            })
+            notify('progress', labels.join(' · '))
+          }
         }, 750)
       return
     }

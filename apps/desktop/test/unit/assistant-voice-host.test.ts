@@ -186,7 +186,7 @@ it('announces changed Maestro results once per batch and detaches on transfer', 
     notify()
     await vi.advanceTimersByTimeAsync(800)
     expect(notice).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ kind: 'progress', text: expect.stringContaining('Checkout API') })
+      expect.objectContaining({ kind: 'progress', text: 'Checkout API — blocked' })
     )
     notify()
     await vi.advanceTimersByTimeAsync(800)
