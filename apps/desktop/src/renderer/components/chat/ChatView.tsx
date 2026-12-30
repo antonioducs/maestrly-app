@@ -1253,9 +1253,16 @@ export function ChatView({
       return
     }
     if (event.kind === 'steering-accepted') {
-      steeredIdsRef.current.add(event.message.id)
-      setSteers((current) => current.filter((steer) => steer.id !== event.message.id))
-      if (!hidden) {
+      const { id, steering } = event.message
+      // The same event reports an instruction the turn did not take, or whose delivery nobody can confirm.
+      const failed = steering?.status === 'failed'
+      if (!failed) {
+        steeredIdsRef.current.add(id)
+        setSteers((current) => current.filter((steer) => steer.id !== id))
+      }
+      // One still without a receipt stays in its warning: a message saying it was not applied could be wrong.
+      const unconfirmed = failed && steers.some((steer) => steer.id === id)
+      if (!hidden && !unconfirmed) {
         setMessages((prev) => normalizeHistoryWindow(prev, applyChatEvent(prev, event), 'replace', event.message.id))
       }
       return
