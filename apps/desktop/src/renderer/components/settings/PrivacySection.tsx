@@ -3,22 +3,27 @@ import { useState } from 'react'
 import { RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { TFn } from './shared'
-import type { PerformanceDiagnostics } from '../../../preload'
+import { aggregateWorkingSetBytes, type PerformanceDiagnostics } from '../../../shared/performance'
+import { rendererTimings, resetRendererTimings } from '@/lib/performance-latency'
 import { useMemoryAutoReclaim } from '@/lib/use-memory-auto-reclaim'
 
 export function PrivacySection({ t }: { t: TFn }) {
   const [performance, setPerformance] = useState<PerformanceDiagnostics | null>(null)
   const [loadingPerformance, setLoadingPerformance] = useState(false)
+  const [resetting, setResetting] = useState(false)
   const autoReclaim = useMemoryAutoReclaim()
   const [reclaiming, setReclaiming] = useState(false)
   const [performanceError, setPerformanceError] = useState('')
   const [reclaimResult, setReclaimResult] = useState('')
 
+  const busy = loadingPerformance || resetting || reclaiming
+
   const collectPerformance = async () => {
     setLoadingPerformance(true)
     setPerformanceError('')
     try {
-      setPerformance(await window.api.getPerformanceDiagnostics())
+      const snapshot = await window.api.getPerformanceDiagnostics()
+      setPerformance({ ...snapshot, timings: { ...snapshot.timings, ...rendererTimings() } })
     } catch {
       setPerformanceError(t('settings.performance.error'))
     } finally {
@@ -27,8 +32,17 @@ export function PrivacySection({ t }: { t: TFn }) {
   }
 
   const resetPerformance = async () => {
-    await window.api.resetPerformanceCounters()
-    setPerformance(null)
+    setResetting(true)
+    setPerformanceError('')
+    try {
+      await window.api.resetPerformanceCounters()
+      resetRendererTimings()
+      setPerformance(null)
+    } catch {
+      setPerformanceError(t('settings.performance.error'))
+    } finally {
+      setResetting(false)
+    }
   }
 
   return (
@@ -52,7 +66,7 @@ export function PrivacySection({ t }: { t: TFn }) {
           </button>
           <button
             type="button"
-            disabled={reclaiming}
+            disabled={busy}
             onClick={() => {
               setReclaiming(true)
               void window.api
@@ -70,7 +84,7 @@ export function PrivacySection({ t }: { t: TFn }) {
           <button
             type="button"
             onClick={() => void collectPerformance()}
-            disabled={loadingPerformance}
+            disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-white/[0.04] disabled:opacity-50"
           >
             <RefreshCw className={cn('size-3.5', loadingPerformance && 'animate-spin')} />
@@ -78,8 +92,9 @@ export function PrivacySection({ t }: { t: TFn }) {
           </button>
           <button
             type="button"
+            disabled={busy}
             onClick={() => void resetPerformance()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-white/[0.04]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-white/[0.04] disabled:opacity-50"
           >
             <RotateCcw className="size-3.5" /> {t('settings.performance.reset')}
           </button>
@@ -90,13 +105,7 @@ export function PrivacySection({ t }: { t: TFn }) {
               {t('settings.performance.pressure')}: {performance.reclaimer.pressure}
             </span>
             <span>
-              {t('settings.performance.total')}:{' '}
-              {Math.round(
-                (performance.totals.workingSetTotal +
-                  (performance.totals.externalRssTotal ?? 0) +
-                  performance.totals.cacheBytesTotal) /
-                  1048576
-              )}{' '}
+              {t('settings.performance.total')}: {Math.round(aggregateWorkingSetBytes(performance.totals) / 1048576)}{' '}
               MiB
             </span>
             <span>

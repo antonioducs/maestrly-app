@@ -1,4 +1,6 @@
 import { app, type WebContents } from 'electron'
+import { aggregateWorkingSetBytes } from '../../shared/performance'
+import { mainTimings, resetMainTimings } from './latency'
 import { getResourceGovernorDiagnostics } from './resource-governor'
 import { collectOwnedProcessSnapshots, ownedProcessRegistryFingerprint } from './owned-processes'
 import { EXTERNAL_RSS_SAMPLE_INTERVAL_MS } from './policy'
@@ -180,14 +182,6 @@ function processMetricsFromApp(collectedAt: number): PerformanceProcessMetric[] 
   }))
 }
 
-/**
- * Pressure equals Electron working set plus deduplicated external RSS. Do not add cacheBytesTotal
- * because caches already reside in main's working set; expose that breakdown only for attribution.
- */
-function aggregateWorkingSetBytes(totals: PerformanceTotals): number {
-  return totals.workingSetTotal + (typeof totals.externalRssTotal === 'number' ? totals.externalRssTotal : 0)
-}
-
 // Cache last-known external RSS to avoid spawning ps/PowerShell every pressure tick. Manual snapshots
 // refresh it; slow cadence resamples otherwise. Root identity changes invalidate immediately, while
 // descendants update on the next tree enumeration. Ordinary ticks stay in-process.
@@ -255,6 +249,7 @@ export async function getPerformanceDiagnostics(): Promise<PerformanceDiagnostic
     appUptimeMs: Math.max(0, collectedAt - snapshotStartedAt),
     counters: { ...counters },
     rates: ratesSince(collectedAt - countersSince),
+    timings: mainTimings(),
     totals,
     processMetrics,
     governor: getResourceGovernorDiagnostics(),
@@ -273,5 +268,6 @@ export async function getPerformanceDiagnostics(): Promise<PerformanceDiagnostic
 
 export function resetPerformanceCounters(): void {
   for (const name of Object.keys(counters) as PerformanceCounterName[]) counters[name] = 0
+  resetMainTimings()
   countersSince = Date.now()
 }

@@ -15,6 +15,7 @@ export default defineConfig({
 
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
+          'browser-screenshot-worker': resolve(__dirname, 'src/main/browser-screenshot-worker.ts'),
           'ml-worker': resolve(__dirname, 'src/main/ml-worker.ts'),
           'asr-worker': resolve(__dirname, 'src/main/asr-worker.ts'),
           'wake-worker': resolve(__dirname, 'src/main/wake-worker.ts'),

@@ -50,6 +50,33 @@ export interface BashResult {
   background?: boolean
 }
 
+// Grow geometrically so tiny writes neither recopy the entire prefix on each read nor
+// retain an array of up to a million chunks. Decode once, including any split UTF-8.
+class OutputCapture {
+  private buffer = Buffer.alloc(0)
+  private length = 0
+  truncated = false
+
+  append(chunk: Buffer): void {
+    const size = Math.min(chunk.length, MAX_CAPTURE_BYTES - this.length)
+    if (size < chunk.length) this.truncated = true
+    if (!size) return
+    const required = this.length + size
+    if (required > this.buffer.length) {
+      const capacity = Math.min(MAX_CAPTURE_BYTES, Math.max(required, this.buffer.length * 2))
+      const next = Buffer.alloc(capacity)
+      this.buffer.copy(next, 0, 0, this.length)
+      this.buffer = next
+    }
+    chunk.copy(this.buffer, this.length, 0, size)
+    this.length = required
+  }
+
+  text(): string {
+    return this.buffer.toString('utf8', 0, this.length)
+  }
+}
+
 function compact(stdout: string, stderr: string): string {
   if (stdout && stderr) return `${stdout}\n\nstderr:\n${stderr}`
   if (stderr) return `stderr:\n${stderr}`
@@ -154,25 +181,10 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext, shell: Comman
     // `server &` returns at once and leaves the server in this group; it is ended with the conversation. Windows has
     // no process group to follow, so what a command leaves running there is not tracked.
     if (!isWin) trackCommandGroup(ctx.conversationId, child)
-    let out: Buffer<ArrayBufferLike> = Buffer.alloc(0)
-    let err: Buffer<ArrayBufferLike> = Buffer.alloc(0)
-    let outTrunc = false
-    let errTrunc = false
+    const out = new OutputCapture()
+    const err = new OutputCapture()
     let timedOut = false
     let done = false
-
-    const cap = (buf: Buffer<ArrayBufferLike>, chunk: Buffer, mark: () => void): Buffer<ArrayBufferLike> => {
-      if (buf.length >= MAX_CAPTURE_BYTES) {
-        mark()
-        return buf
-      }
-      const room = MAX_CAPTURE_BYTES - buf.length
-      if (chunk.length > room) {
-        mark()
-        return Buffer.concat([buf, chunk.subarray(0, room)])
-      }
-      return Buffer.concat([buf, chunk])
-    }
 
     const kill = () => {
       try {
@@ -202,10 +214,10 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext, shell: Comman
 
     // Read until the pipes close even after the result is out, so that a program left writing never blocks on them.
     child.stdout?.on('data', (c: Buffer) => {
-      if (!done) out = cap(out, c, () => (outTrunc = true))
+      if (!done) out.append(c)
     })
     child.stderr?.on('data', (c: Buffer) => {
-      if (!done) err = cap(err, c, () => (errTrunc = true))
+      if (!done) err.append(c)
     })
     const finish = (code: number | null, background: boolean) => {
       if (done) return
@@ -227,8 +239,8 @@ async function run(args: z.infer<typeof params>, ctx: ToolContext, shell: Comman
         command: args.command,
         cwd,
         exitCode: code ?? undefined,
-        output: compact(out.toString('utf8'), err.toString('utf8')),
-        truncated: outTrunc || errTrunc,
+        output: compact(out.text(), err.text()),
+        truncated: out.truncated || err.truncated,
         ...(background ? { background: true } : {}),
       })
     }

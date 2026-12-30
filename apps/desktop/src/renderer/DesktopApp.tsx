@@ -78,6 +78,7 @@ import { ConversationMoveRecoveryGate } from '@/components/conversation-move/Con
 import { hostName } from '@/components/sidebar/HostSection'
 import { CHAT_VIEW_COLD_TTL_MS, pruneMountedChatViews } from '@/lib/conversation-mount-lru'
 import { useMemoryAutoReclaim } from '@/lib/use-memory-auto-reclaim'
+import { useKeyedCallbacks } from '@/lib/keyed-callbacks'
 import { hostApi, HostProvider } from '@/lib/hosts/host-context'
 import { ReviewHeaderButton } from '@/components/chat/review/ReviewHeaderButton'
 import { openConversationById } from '@/components/chat/ConversationDispatchCard'
@@ -104,6 +105,18 @@ import type { HostView } from '../shared/hosts'
 
 /** The server the Bots tab shows, as this computer last chose it. */
 const BOTS_SERVER_KEY = 'fleet.server'
+
+const hostConversations = new WeakMap<Conversation, Conversation>()
+
+/** A remote host's conversation under its own ids, one object per listed conversation, so its chat can skip renders. */
+function listedHostConversation(conversation: Conversation): Conversation {
+  let mapped = hostConversations.get(conversation)
+  if (!mapped) {
+    mapped = hostConversation(conversation)
+    hostConversations.set(conversation, mapped)
+  }
+  return mapped
+}
 
 export function DesktopApp() {
   const fleets = useFleets()
@@ -1248,6 +1261,34 @@ function DesktopShell({
   const dialogHostId = dialogWs ? hostOfKey(dialogWs) : LOCAL_HOST_ID
   const branchDialogWorkspace = allWorkspaces.find((w) => w.id === branchDialogWs)
 
+  // Every mounted conversation gets the same handlers on every render of the shell, so its memoized chat renders only
+  // for its own changes: inline arrows here rendered every mounted chat, hidden ones included, on each status change.
+  // Each mounted conversation asks for at most one key of each (its own, its routine's, its host's).
+  const mountedChats = mountedConvs.length
+  const chatOpenPlan = useKeyedCallbacks((conversationKey) => {
+    openDrawerTab(conversationKey, 'plan')
+    setDrawerOpenByConv((current) => ({ ...current, [conversationKey]: true }))
+  }, mountedChats)
+  const chatEditRoutineModel = useKeyedCallbacks((routineId) => {
+    const routine = routinesCtrl.routines.find((r) => r.id === routineId)
+    if (routine) setRoutineEditorTarget({ kind: 'edit', routine, originTitle: routine.origin?.title })
+  }, mountedChats)
+  const chatRunRoutineAgain = useKeyedCallbacks((routineId) => {
+    void routinesCtrl.runNow(routineId).then((started) => {
+      if (started) openRoutineRun(routineId, started.id)
+    })
+  }, mountedChats)
+  // A remote host's chat names conversations by that host's own ids; the window keys them by host.
+  const remoteChatExperienceChange = useKeyedCallbacks(
+    (chatHostId, id: string, experience: Conversation['experience']) =>
+      handleConversationExperienceChange(hostKey(chatHostId, id), experience),
+    mountedChats
+  )
+  const remoteChatEvictionSafetyChange = useKeyedCallbacks(
+    (chatHostId, id: string, safe: boolean) => onChatEvictionSafetyChange(hostKey(chatHostId, id), safe),
+    mountedChats
+  )
+
   return (
     <SettingsProvider openSettings={openSettings}>
       <UpdateProvider>
@@ -1907,28 +1948,12 @@ function DesktopShell({
                                 }
                                 routineRun={remoteConvRun}
                                 onEditRoutineModel={
-                                  remoteConvRoutine
-                                    ? () =>
-                                        setRoutineEditorTarget({
-                                          kind: 'edit',
-                                          routine: remoteConvRoutine,
-                                          originTitle: remoteConvRoutine.origin?.title,
-                                        })
-                                    : undefined
+                                  remoteConvRoutine ? chatEditRoutineModel(remoteConvRoutine.id) : undefined
                                 }
                                 onRunRoutineAgain={
-                                  remoteConvRoutineId
-                                    ? () => {
-                                        void routinesCtrl.runNow(remoteConvRoutineId).then((started) => {
-                                          if (started) openRoutineRun(remoteConvRoutineId, started.id)
-                                        })
-                                      }
-                                    : undefined
+                                  remoteConvRoutineId ? chatRunRoutineAgain(remoteConvRoutineId) : undefined
                                 }
-                                onOpenPlan={() => {
-                                  openDrawerTab(c.id, 'plan')
-                                  setDrawerOpenByConv((current) => ({ ...current, [c.id]: true }))
-                                }}
+                                onOpenPlan={chatOpenPlan(c.id)}
                                 workspaceId={c.workspaceId === null ? null : rawId(c.workspaceId)}
                                 cwd={c.cwd}
                                 experience={c.experience}
@@ -1937,17 +1962,13 @@ function DesktopShell({
                                   currentConversation.botManagementState === 'active'
                                 }
                                 botConversation={
-                                  currentConversation.botOrigin ? hostConversation(currentConversation) : undefined
+                                  currentConversation.botOrigin ? listedHostConversation(currentConversation) : undefined
                                 }
                                 botName={currentConversation.botOrigin?.botName}
-                                onExperienceChange={(id, experience) =>
-                                  handleConversationExperienceChange(hostKey(chatHostId, id), experience)
-                                }
+                                onExperienceChange={remoteChatExperienceChange(chatHostId)}
                                 visible={active?.id === c.id && !mainOverride}
                                 status={statuses[c.id] ?? c.status}
-                                onEvictionSafetyChange={(id, safe) =>
-                                  onChatEvictionSafetyChange(hostKey(chatHostId, id), safe)
-                                }
+                                onEvictionSafetyChange={remoteChatEvictionSafetyChange(chatHostId)}
                               />
                             </HostProvider>
                             <HostUnavailableOverlay
@@ -2017,29 +2038,9 @@ function DesktopShell({
                                     Boolean(currentConversation.routineRunId)
                                   }
                                   routineRun={convRun}
-                                  onEditRoutineModel={
-                                    convRoutine
-                                      ? () =>
-                                          setRoutineEditorTarget({
-                                            kind: 'edit',
-                                            routine: convRoutine,
-                                            originTitle: convRoutine.origin?.title,
-                                          })
-                                      : undefined
-                                  }
-                                  onRunRoutineAgain={
-                                    convRoutineId
-                                      ? () => {
-                                          void routinesCtrl.runNow(convRoutineId).then((started) => {
-                                            if (started) openRoutineRun(convRoutineId, started.id)
-                                          })
-                                        }
-                                      : undefined
-                                  }
-                                  onOpenPlan={() => {
-                                    openDrawerTab(c.id, 'plan')
-                                    setDrawerOpenByConv((current) => ({ ...current, [c.id]: true }))
-                                  }}
+                                  onEditRoutineModel={convRoutine ? chatEditRoutineModel(convRoutine.id) : undefined}
+                                  onRunRoutineAgain={convRoutineId ? chatRunRoutineAgain(convRoutineId) : undefined}
+                                  onOpenPlan={chatOpenPlan(c.id)}
                                   workspaceId={c.workspaceId}
                                   cwd={c.cwd}
                                   experience={c.experience}

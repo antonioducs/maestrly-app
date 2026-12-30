@@ -1615,7 +1615,7 @@ export default {
     },
     performance: {
       title: 'Diagnóstico de performance',
-      desc: 'Snapshot local sob demanda de contadores, PIDs dos renderers, métricas de processo e estado do governor. Nada é enviado.',
+      desc: 'Consulte atrasos de interação, tarefas longas e uso de memória por processo. As medições ficam neste computador.',
       collect: 'Coletar snapshot',
       collecting: 'Coletando…',
       reset: 'Zerar contadores',

@@ -68,6 +68,18 @@ function textOnly(m: ChatMessage): string {
     .join('')
 }
 
+const todoWriters = new WeakMap<ChatMessage, boolean>()
+
+/** Whether a message holds a to-do card, the one part that reads which to-do list is the latest. */
+function writesTodos(message: ChatMessage): boolean {
+  let writes = todoWriters.get(message)
+  if (writes === undefined) {
+    writes = message.parts.some((part) => part.type === 'tool' && baseToolName(part.toolName) === 'todo_write')
+    todoWriters.set(message, writes)
+  }
+  return writes
+}
+
 function plainText(m: ChatMessage): string {
   const invocation = m.parts
     .filter((p): p is Extract<MessagePart, { type: 'skill-invocation' }> => p.type === 'skill-invocation')
@@ -1197,15 +1209,19 @@ export const ChatMessageList = memo(function ChatMessageList({
               onRunRoutineAgain={onRunRoutineAgain}
               canEdit={!readOnly && !streaming && m.id === lastUserId}
               isEditing={editingId === m.id}
-              latestTodoId={latestTodoId}
+              // Each to-do update moves the latest list; rows without a to-do card do not render for it.
+              latestTodoId={writesTodos(m) ? latestTodoId : null}
               compact={compact}
               live={m.id === liveMessageId}
-              agents={agents}
+              // Only a user message's edit reads the catalog, which reloads (empty, then listed) whenever the
+              // conversation is shown: answers do not render for it.
+              agents={m.role === 'user' ? agents : undefined}
               onStartEdit={onStartEdit}
               onCancelEdit={onCancelEdit}
               onSubmitEdit={onSubmitEdit}
               onRetrySteering={onRetrySteering}
-              reviewReceipt={rowReviewReceipt}
+              // Only a review's receipt reads it; it changes whenever a turn starts or ends.
+              reviewReceipt={m.review ? rowReviewReceipt : undefined}
               onOpenMention={onOpenMention}
               onOpenImage={openImage}
               onUiSend={readOnly ? undefined : onUiSend}
