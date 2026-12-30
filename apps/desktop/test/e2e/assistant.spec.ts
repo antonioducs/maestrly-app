@@ -168,6 +168,97 @@ test('the assistant registers its shortcut, follows its settings and keeps the a
   await expect.poll(async () => (await api(page, 'assistantSettings')).settings.voice.mode).toBe('realtime')
 })
 
+test('a live call routes file follow-ups to the selected chat and returns to the assistant', async ({ session }) => {
+  const { app, page, requests } = session
+  await stubRealtime(app, page)
+  const target = await api(page, 'createStandaloneConversation', { name: 'Voice checkout' })
+  await api(page, 'chatSetMode', target.id, 'agent')
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(editor(assistant)).toBeVisible()
+  // Keep the real fake-device microphone and renderer. Only the provider-side channel is synthetic.
+  await assistant.evaluate(() => {
+    const w = window as any
+    const channel = Object.assign(new EventTarget(), {
+      readyState: 'open',
+      send(data: string) {
+        w.sent.push(JSON.parse(data))
+      },
+      close() {},
+    })
+    w.sent = []
+    w.RTCPeerConnection = class extends EventTarget {
+      addTrack() {}
+      createDataChannel() {
+        return channel
+      }
+      async createOffer() {
+        return { type: 'offer', sdp: 'v=0 fixture' }
+      }
+      async setLocalDescription() {}
+      async setRemoteDescription() {
+        w.connected = true
+      }
+      close() {}
+    }
+    w.say = (id: string, name: string, text: string) => {
+      const emit = (event: unknown) =>
+        channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }))
+      emit({ type: 'input_audio_buffer.speech_started', item_id: id })
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: id })
+      emit({ type: 'input_audio_buffer.committed', item_id: id })
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: text })
+      emit({ type: 'response.created', response: { id: 'r' + id } })
+      emit({
+        type: 'response.function_call_arguments.done',
+        response_id: 'r' + id,
+        name,
+        call_id: 'c' + id,
+        arguments: JSON.stringify(name === 'ask_assistant' ? { request: text } : {}),
+      })
+      emit({ type: 'response.done', response: { id: 'r' + id, status: 'completed' } })
+    }
+  })
+  expect(await api(page, 'assistantCallConversation', target.id)).toBe(true)
+  await assistant.waitForFunction(() => (window as any).connected)
+  await expect(assistant.getByText('Voice checkout', { exact: false }).first()).toBeVisible()
+  const say = (id: string, name: string, text: string) =>
+    assistant.evaluate(({ id, name, text }) => (window as any).say(id, name, text), { id, name, text })
+  const output = (id: string) =>
+    assistant.evaluate((id) => {
+      const item = (window as any).sent.find((event: any) => event.item?.call_id === 'c' + id)?.item
+      return item ? JSON.parse(item.output) : null
+    }, id)
+  await say('a', 'ask_assistant', 'Create a PDF')
+  await expect.poll(() => output('a')).toMatchObject({ status: 'started' })
+  await expect.poll(() => requests.length).toBe(1)
+  await expect.poll(async () => (await api(page, 'chatRuntime', target.id)).streaming).toBe(false)
+  await say('b', 'ask_assistant', 'Open it')
+  await expect.poll(() => output('b')).toMatchObject({ status: 'started' })
+  await expect.poll(() => requests.length).toBe(2)
+  const context = JSON.stringify(requests[1].messages)
+  expect(context).toContain('Create a PDF')
+  expect(context).toContain('Assistant reply 1.')
+  expect(context).toContain('Open it')
+  expect(context).not.toContain('Maestrly copilot')
+  await say('c', 'return_to_assistant', 'Go back')
+  await expect
+    .poll(() =>
+      assistant.evaluate(() =>
+        (window as any).sent.some(
+          (event: any) =>
+            event.type === 'session.update' &&
+            event.session.tools.some((tool: any) => tool.name === 'maestrly_overview')
+        )
+      )
+    )
+    .toBe(true)
+  await say('d', 'conversation_status', 'What did I ask?')
+  await expect.poll(() => output('d')).toMatchObject({ lastAnswer: null, recentVoiceRequests: [] })
+  expect(requests).toHaveLength(2)
+})
+
 test('the assistant window opens its own pinned conversation, streams a reply and hides', async ({ session }) => {
   const { app, page, requests } = session
   const opened = app.waitForEvent('window')
@@ -323,95 +414,4 @@ test('the voice takes the assistant window, with the conversation one key away',
   await expect(assistant.getByRole('button', { name: 'Open Settings' })).toBeVisible()
   await expect(assistant.getByRole('button', { name: 'Call again' })).toBeVisible()
   await api(page, 'setAssistantSettings', { voice: { mode: 'agent' } })
-})
-
-test('a live call routes file follow-ups to the selected chat and returns to the assistant', async ({ session }) => {
-  const { app, page, requests } = session
-  await stubRealtime(app, page)
-  const target = await api(page, 'createStandaloneConversation', { name: 'Voice checkout' })
-  await api(page, 'chatSetMode', target.id, 'agent')
-  const opened = app.waitForEvent('window')
-  await api(page, 'assistantShow')
-  const assistant = await opened
-  await expect(editor(assistant)).toBeVisible()
-  // Keep the real fake-device microphone and renderer. Only the provider-side channel is synthetic.
-  await assistant.evaluate(() => {
-    const w = window as any
-    const channel = Object.assign(new EventTarget(), {
-      readyState: 'open',
-      send(data: string) {
-        w.sent.push(JSON.parse(data))
-      },
-      close() {},
-    })
-    w.sent = []
-    w.RTCPeerConnection = class extends EventTarget {
-      addTrack() {}
-      createDataChannel() {
-        return channel
-      }
-      async createOffer() {
-        return { type: 'offer', sdp: 'v=0 fixture' }
-      }
-      async setLocalDescription() {}
-      async setRemoteDescription() {
-        w.connected = true
-      }
-      close() {}
-    }
-    w.say = (id: string, name: string, text: string) => {
-      const emit = (event: unknown) =>
-        channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }))
-      emit({ type: 'input_audio_buffer.speech_started', item_id: id })
-      emit({ type: 'input_audio_buffer.speech_stopped', item_id: id })
-      emit({ type: 'input_audio_buffer.committed', item_id: id })
-      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: text })
-      emit({ type: 'response.created', response: { id: 'r' + id } })
-      emit({
-        type: 'response.function_call_arguments.done',
-        response_id: 'r' + id,
-        name,
-        call_id: 'c' + id,
-        arguments: JSON.stringify(name === 'ask_assistant' ? { request: text } : {}),
-      })
-      emit({ type: 'response.done', response: { id: 'r' + id, status: 'completed' } })
-    }
-  })
-  expect(await api(page, 'assistantCallConversation', target.id)).toBe(true)
-  await assistant.waitForFunction(() => (window as any).connected)
-  await expect(assistant.getByText('Voice checkout', { exact: false }).first()).toBeVisible()
-  const say = (id: string, name: string, text: string) =>
-    assistant.evaluate(({ id, name, text }) => (window as any).say(id, name, text), { id, name, text })
-  const output = (id: string) =>
-    assistant.evaluate((id) => {
-      const item = (window as any).sent.find((event: any) => event.item?.call_id === 'c' + id)?.item
-      return item ? JSON.parse(item.output) : null
-    }, id)
-  await say('a', 'ask_assistant', 'Create a PDF')
-  await expect.poll(() => output('a')).toMatchObject({ status: 'started' })
-  await expect.poll(() => requests.length).toBe(1)
-  await expect.poll(async () => (await api(page, 'chatRuntime', target.id)).streaming).toBe(false)
-  await say('b', 'ask_assistant', 'Open it')
-  await expect.poll(() => output('b')).toMatchObject({ status: 'started' })
-  await expect.poll(() => requests.length).toBe(2)
-  const context = JSON.stringify(requests[1].messages)
-  expect(context).toContain('Create a PDF')
-  expect(context).toContain('Assistant reply 1.')
-  expect(context).toContain('Open it')
-  expect(context).not.toContain('Maestrly copilot')
-  await say('c', 'return_to_assistant', 'Go back')
-  await expect
-    .poll(() =>
-      assistant.evaluate(() =>
-        (window as any).sent.some(
-          (event: any) =>
-            event.type === 'session.update' &&
-            event.session.tools.some((tool: any) => tool.name === 'maestrly_overview')
-        )
-      )
-    )
-    .toBe(true)
-  await say('d', 'conversation_status', 'What did I ask?')
-  await expect.poll(() => output('d')).toMatchObject({ lastAnswer: null, recentVoiceRequests: [] })
-  expect(requests).toHaveLength(2)
 })
