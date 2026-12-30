@@ -195,14 +195,54 @@ test('the assistant window opens its own pinned conversation, streams a reply an
 
   // Realtime voice: what the person said reaches the assistant as their own message, a human turn with the
   // assistant's tools, and the reply comes back to be spoken.
-  const spoken = await assistant.evaluate(() =>
-    (window as any).api.assistantRealtimeTool({
-      name: 'ask_assistant',
-      arguments: JSON.stringify({ request: 'status check' }),
-      heard: ['como estão as coisas?'],
+  // Use an isolated call with a synthetic key and SDP response. A tool without a live route cannot act.
+  expect(
+    JSON.parse(
+      await api(assistant, 'assistantRealtimeTool', {
+        name: 'ask_assistant',
+        arguments: '{}',
+        heard: ['unscoped'],
+      })
+    )
+  ).toHaveProperty('error')
+  await app.evaluate(({ net }) => {
+    const original = net.fetch.bind(net)
+    net.fetch = async (input, init) => {
+      const url = new URL(typeof input === 'object' && 'url' in input ? input.url : String(input))
+      if (url.hostname === '127.0.0.1') return original(input, init)
+      if (url.hostname !== 'api.openai.com') throw new Error('External requests disabled for the voice fixture')
+      if (url.pathname === '/v1/models') return Response.json({ data: [] })
+      if (url.pathname === '/v1/realtime/calls') return new Response('v=0 answer')
+      throw new Error('Unexpected voice request')
+    }
+  })
+  expect(await api(page, 'chatSetDictationKey', 'openai', 'fixture-key')).toMatchObject({ ok: true })
+  const { route } = await api(assistant, 'assistantRealtimeStart', 'v=0 offer')
+  expect(route.target).toBeNull()
+  const { routeId } = route
+  await assistant.evaluate(() => {
+    const w = window as any
+    w.voiceNotices = []
+    w.api.onAssistantVoiceNotice((notice: unknown) => w.voiceNotices.push(notice))
+  })
+  await api(assistant, 'assistantVoiceTranscript', { routeId, id: 'speech', text: 'como estão as coisas?' })
+  const spoken = await api(assistant, 'assistantRealtimeTool', {
+    routeId,
+    requestId: 'request',
+    transcriptIds: ['speech'],
+    name: 'ask_assistant',
+    arguments: JSON.stringify({ request: 'status check' }),
+    heard: ['como estão as coisas?'],
+  })
+  expect(JSON.parse(spoken)).toMatchObject({ status: 'started', messageId: expect.any(String) })
+  await expect
+    .poll(() => assistant.evaluate(() => (window as any).voiceNotices))
+    .toContainEqual({
+      routeId,
+      kind: 'result',
+      text: expect.stringMatching(/^Assistant reply \d+\.$/),
     })
-  )
-  expect(JSON.parse(spoken as string)).toEqual({ reply: expect.stringMatching(/^Assistant reply \d+\.$/) })
+  await api(assistant, 'assistantRealtimeStop', routeId)
   const voiced = requests.find((request) => JSON.stringify(request.messages.at(-1)).includes('🎙 como estão as coisas?'))
   expect(voiced).toBeTruthy()
   const offered = ((voiced as { tools?: Array<{ function?: { name?: string } }> }).tools ?? []).map(
