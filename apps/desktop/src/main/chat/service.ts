@@ -9,7 +9,7 @@ import { autonomousPolicy } from './autonomous'
 import { ChatMessageQueue } from './message-queue'
 import type { VoiceInstruction, VoiceReceipt } from '../../shared/voice-chat'
 import type { ActiveSteering, SteeringCallbacks } from './active-steering'
-import { deliverOnce, finishVoiceQueueItem, voicePending } from './voice-delivery'
+import { deliverOnce, finishVoiceQueueItem, voicePending, voiceSteeringUnconsumed } from './voice-delivery'
 import { isAssistantRoleConversation } from './harness/assistant-role'
 export { observeVoiceQueue } from './voice-delivery'
 import { MAESTRO_PLAN_GUARD_PROMPT, PLAN_GUARD_PROMPT, shouldGuardPlanSubmission } from './plan-guard'
@@ -746,7 +746,8 @@ interface ActiveRun {
   steeringMode?: ChatBehavior
   steeringPermission?: ReturnType<typeof permModeFor>
   steeringInFlight?: string
-  acceptedSteeringMessageIds: Set<string>
+  /** Only a directly spoken instruction can be recovered as a voice draft. */
+  acceptedSteering: Map<string, VoiceInstruction | null>
   failedSteeringMessageIds: Set<string>
 }
 
@@ -5144,7 +5145,7 @@ async function startSendAttempt(
       liveReasoningUpdate: false,
       liveReasoningEfforts: [],
       liveReasoningReset: false,
-      acceptedSteeringMessageIds: new Set(),
+      acceptedSteering: new Map(),
       failedSteeringMessageIds: new Set(),
     }
     if (admittedCodexTarget) acquireActiveProvider(run, admittedCodexTarget.providerId)
@@ -5415,7 +5416,8 @@ async function startSendAttempt(
       if (active.get(conversationId) !== run) return
       // The provider can close before its acceptance microtask reaches the host.
       if (run.steeringInFlight === id) run.failedSteeringMessageIds.add(id)
-      if (!run.acceptedSteeringMessageIds.delete(id)) return
+      const voice = run.acceptedSteering.get(id)
+      if (!run.acceptedSteering.delete(id)) return
       try {
         const message = getChatMessage(conversationId, id)
         if (message?.steering?.status !== 'queued') return
@@ -5425,11 +5427,12 @@ async function startSendAttempt(
       } catch {
         chatDiag({ kind: 'steering-service', conv: conversationId, result: 'failure-persistence-failed' })
       }
+      if (voice && !controller.signal.aborted) voiceSteeringUnconsumed(voice)
     }
     const steeringCallbacks: SteeringCallbacks = { onSteering: applySteering, onSteeringFailed: failSteering }
     const markAcceptedSteeringFailed = (): void => {
       if (run.steeringInFlight) failSteering(run.steeringInFlight)
-      for (const messageId of run.acceptedSteeringMessageIds) failSteering(messageId)
+      for (const messageId of run.acceptedSteering.keys()) failSteering(messageId)
     }
 
     // A target that became larger after the lease-free preflight must not reopen room within this admission.
@@ -10879,8 +10882,9 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
       const clientUserMessageId = typeof rawClientUserMessageId === 'string' ? rawClientUserMessageId : ''
       const instruction = { conversationId, text, id: clientUserMessageId }
       if (!validInstruction(instruction)) return { ok: false, error: 'invalid-input' }
-      if (voicePending(clientUserMessageId)) return { ok: false, error: 'duplicate-id' }
-      const result = await steerInstruction(instruction)
+      if (voicePending(clientUserMessageId) || active.get(conversationId)?.acceptedSteering.get(clientUserMessageId))
+        return { ok: false, error: 'duplicate-id' }
+      const result = await steerInstruction(instruction, 'typed')
       return result === 'accepted' ? { ok: true, accepted: true } : { ok: false, error: result }
     }
   )
@@ -12431,7 +12435,11 @@ function matchesInstruction(message: StoredChatMessage | null, text: string, pee
 }
 
 /** Shared by typed prompts, direct speech and an already authorized local assistant relay. */
-async function steerInstruction(input: VoiceInstruction, peer?: AssistantPeer): Promise<SteeringResult> {
+async function steerInstruction(
+  input: VoiceInstruction,
+  source: 'typed' | 'voice' | AssistantPeer
+): Promise<SteeringResult> {
+  const peer = typeof source === 'object' ? source : undefined
   const { conversationId, id, text } = input
   if (steeringReservations.has(id)) return 'uncertain'
   if (getMessageSeq(id) != null) {
@@ -12448,6 +12456,8 @@ async function steerInstruction(input: VoiceInstruction, peer?: AssistantPeer): 
     run.steeringInFlight ||
     run.controller.signal.aborted ||
     !run.steeringMode ||
+    // Maestro must keep its human dispatch grant. Leave relays in the durable peer queue.
+    (peer && run.steeringMode === 'maestro') ||
     run.steeringMode !== behaviorFor(conversationId) ||
     run.steeringPermission !== permModeFor(conversationId) ||
     run.botTurn ||
@@ -12501,7 +12511,7 @@ async function steerInstruction(input: VoiceInstruction, peer?: AssistantPeer): 
     } catch {
       result = 'uncertain'
     }
-    if (result === 'target-unavailable') {
+    if (result === 'target-unavailable' && !run.failedSteeringMessageIds.has(id)) {
       steeringReservations.delete(id)
       if (peer && active.get(conversationId) === run && !origin.signal.aborted) recordHumanTurnOrigin(origin)
       return result
@@ -12513,7 +12523,7 @@ async function steerInstruction(input: VoiceInstruction, peer?: AssistantPeer): 
       try {
         upsertChatMessage(message)
         steeringReservations.delete(id)
-        if (message.steering?.status === 'queued') run.acceptedSteeringMessageIds.add(id)
+        if (message.steering?.status === 'queued') run.acceptedSteering.set(id, source === 'voice' ? input : null)
       } catch {
         chatDiag({ kind: 'steering-service', conv: conversationId, result: 'accepted-persistence-failed' })
         result = 'uncertain'
@@ -12524,7 +12534,7 @@ async function steerInstruction(input: VoiceInstruction, peer?: AssistantPeer): 
       result = 'uncertain'
     }
     run.send(`chat:delta:${conversationId}`, { kind: 'steering-accepted', message } satisfies ChatStreamEvent)
-    return result
+    return run.failedSteeringMessageIds.has(id) ? 'uncertain' : result
   } catch {
     return 'uncertain'
   } finally {
@@ -12598,6 +12608,8 @@ async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: ()
   if (denied) return { status: 'failed', error: denied }
   if (steeringReservations.has(id)) return { status: 'uncertain', error: 'steering-uncertain' }
   if (getMessageSeq(id) != null) {
+    if (active.get(conversationId)?.acceptedSteering.get(id) === null)
+      return { status: 'failed', error: 'duplicate-id' }
     const saved = getChatMessage(conversationId, id)
     if (!matchesInstruction(saved, text)) return { status: 'failed', error: 'duplicate-id' }
     if (saved?.steering?.status === 'failed') return { status: 'failed', error: 'steering-failed' }
@@ -12616,7 +12628,7 @@ async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: ()
   routingVoice.set(conversationId, routing)
   try {
     if (active.has(conversationId)) {
-      const result = await steerInstruction(input)
+      const result = await steerInstruction(input, 'voice')
       if (result === 'accepted') return { status: 'steered', messageId: id }
       if (result !== 'target-unavailable') return { status: 'uncertain', error: 'steering-uncertain' }
     }
@@ -12642,7 +12654,7 @@ async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: ()
 export async function deliverVoiceInstruction(wc: WebContents, input: VoiceInstruction): Promise<VoiceReceipt> {
   if (!validInstruction(input)) return { status: 'failed', error: 'invalid-input' }
   if (!wc || wc.isDestroyed() || isRemoteUiTarget(wc)) return { status: 'failed', error: 'desktop-window-unavailable' }
-  const instruction = { ...input }
+  const instruction = { id: input.id, conversationId: input.conversationId, text: input.text }
   return deliverOnce(instruction, (admitted) => routeVoice(wc, instruction, admitted))
 }
 

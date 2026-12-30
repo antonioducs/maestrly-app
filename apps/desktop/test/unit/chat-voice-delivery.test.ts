@@ -166,6 +166,13 @@ it('rejects malformed input, missing, archived and bot-locked targets before pro
 it('uses the same live port for Maestro voice and typed text and marks unconsumed instructions visibly', async () => {
   getDb().prepare("UPDATE conversations SET experience='maestro' WHERE id=?").run(conversationId)
   await running()
+  const grant = currentHumanTurnOrigin(conversationId)
+  expect(grant).not.toBeNull()
+  const peer = relay()
+  expect(await trySteerAssistantMessage(peer)).toBe('target-unavailable')
+  expect(currentHumanTurnOrigin(conversationId)).toBe(grant)
+  expect(getChatMessage(conversationId, peer.messageId)).toBeNull()
+  expect(steer).not.toHaveBeenCalled()
   const input = instruction()
   expect(await deliverVoiceInstruction(wc, input)).toEqual({ status: 'steered', messageId: input.id })
   expect(await deliverVoiceInstruction(wc, input)).toEqual({ status: 'steered', messageId: input.id })
@@ -185,6 +192,10 @@ it('uses the same live port for Maestro voice and typed text and marks unconsume
     })
   )
   expect(getChatMessage(conversationId, typed.id)?.steering?.status).toBe('queued')
+  expect(currentHumanTurnOrigin(conversationId)).toBe(grant)
+  h.run.mock.calls[0][0].onSteeringFailed?.(input.id)
+  h.run.mock.calls[0][0].onSteeringFailed?.(typed.id)
+  expect(observe.mock.calls).toEqual([[input.id, 'unconsumed', input]])
 })
 
 it('refuses unsafe live input and cancels exactly the removed or stopped voice items', async () => {
@@ -307,6 +318,9 @@ it('preserves peer attribution and takes away human grants before the relay reac
     parts: [{ hidden: true }, { text: peer.text }],
   })
   expect(currentHumanTurnOrigin(conversationId)).toBeNull()
+  h.run.mock.calls[0][0].onSteeringFailed?.(peer.messageId)
+  expect(getChatMessage(conversationId, peer.messageId)?.steering?.status).toBe('failed')
+  expect(observe).not.toHaveBeenCalled()
 })
 
 it('does not steer a linked result or a turn with a prompt hook', async () => {
@@ -470,7 +484,67 @@ it('restores the original grant only after a definite refusal and honors early f
     h.run.mock.calls[0][0].onSteeringFailed?.(id)
     return 'accepted'
   })
-  await deliverVoiceInstruction(wc, input)
+  expect(await deliverVoiceInstruction(wc, input)).toMatchObject({ status: 'uncertain' })
   expect(getChatMessage(conversationId, input.id)?.steering?.status).toBe('failed')
   expect(chatRuntimeState(conversationId).queuedMessages).toEqual([])
+  expect(observe).not.toHaveBeenCalled()
+})
+
+it('returns uncertain without a second send when a relay fails before the transport acknowledges it', async () => {
+  await running()
+  const peer = relay()
+  steer.mockImplementationOnce(async (_text, id) => {
+    h.run.mock.calls[0][0].onSteeringFailed?.(id)
+    return 'accepted'
+  })
+  expect(await trySteerAssistantMessage(peer)).toBe('uncertain')
+  expect(await trySteerAssistantMessage(peer)).toBe('uncertain')
+  expect(getChatMessage(conversationId, peer.messageId)?.steering?.status).toBe('failed')
+  expect(steer).toHaveBeenCalledTimes(1)
+  expect(observe).not.toHaveBeenCalled()
+})
+
+it('keeps typed id replays idempotent without adopting them as voice drafts', async () => {
+  await running()
+  const input = instruction()
+  const typed = handlers.get('chat:steer')!
+  for (let n = 0; n < 2; n++) {
+    expect(await typed({}, conversationId, input.text, input.id)).toEqual({ ok: true, accepted: true })
+  }
+  expect(await deliverVoiceInstruction(wc, input)).toEqual({ status: 'failed', error: 'duplicate-id' })
+  h.run.mock.calls[0][0].onSteeringFailed?.(input.id)
+  expect(steer).toHaveBeenCalledTimes(1)
+  expect(observe).not.toHaveBeenCalled()
+})
+
+it('recovers only the accepted speech with its original destination and text after a late failure', async () => {
+  await running()
+  const input = instruction()
+  const original = { ...input }
+  const receipt = await deliverVoiceInstruction(wc, input)
+  expect(receipt.status).toBe('steered')
+  expect(await handlers.get('chat:steer')!({}, conversationId, input.text, input.id)).toEqual({
+    ok: false,
+    error: 'duplicate-id',
+  })
+  input.text = 'Changed after the transfer'
+  input.conversationId = randomUUID()
+  h.run.mock.calls[0][0].onSteeringFailed?.(input.id)
+  h.run.mock.calls[0][0].onSteeringFailed?.(input.id)
+  expect(observe.mock.calls).toEqual([[original.id, 'unconsumed', original]])
+  expect(chatRuntimeState(conversationId).queuedMessages).toEqual([])
+  expect(steer).toHaveBeenCalledTimes(1)
+})
+
+it('does not recover an accepted voice instruction on stop or after the turn is gone', async () => {
+  await running()
+  const input = instruction()
+  expect(await deliverVoiceInstruction(wc, input)).toMatchObject({ status: 'steered' })
+  const fail = h.run.mock.calls[0][0].onSteeringFailed!
+  handlers.get('chat:stop')!({}, conversationId)
+  fail(input.id)
+  await vi.waitFor(() => expect(isChatConversationRunning(conversationId)).toBe(false))
+  fail(input.id)
+  expect(observe).not.toHaveBeenCalled()
+  expect(getChatMessage(conversationId, input.id)?.steering?.status).toBe('failed')
 })
