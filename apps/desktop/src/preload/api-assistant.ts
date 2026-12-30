@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import type { VoiceDraft, VoiceNotice, VoiceReceipt, VoiceRoute, VoiceToolInput, VoiceTranscript } from '../shared/voice-chat'
 import type {
   AssistantHoldReason,
   AssistantOpenAiVoice,
@@ -20,17 +21,35 @@ export const assistantApi = {
   assistantOpenSettings: (section?: string): Promise<void> =>
     ipcRenderer.invoke('assistant:open-settings', section ?? null),
   assistantShow: (listen?: boolean): Promise<void> => ipcRenderer.invoke('assistant:show', listen === true),
+  assistantCallConversation: (conversationId: string): Promise<boolean> =>
+    ipcRenderer.invoke('assistant:call-conversation', conversationId),
+  assistantVoiceTranscript: (input: VoiceTranscript): Promise<void> =>
+    ipcRenderer.invoke('assistant:voice-transcript', input),
+  assistantVoiceDrafts: (): Promise<VoiceDraft[]> => ipcRenderer.invoke('assistant:voice-drafts'),
+  assistantVoiceRetry: (id: string, text: string, conversationId?: string): Promise<VoiceReceipt> =>
+    ipcRenderer.invoke('assistant:voice-retry', { id, text, conversationId }),
+  assistantVoiceDiscard: (id: string): Promise<void> => ipcRenderer.invoke('assistant:voice-discard', id),
+  onAssistantVoiceDrafts: (cb: () => void): (() => void) => {
+    const listener = () => cb()
+    ipcRenderer.on('assistant:voice-drafts-changed', listener)
+    return () => ipcRenderer.removeListener('assistant:voice-drafts-changed', listener)
+  },
+  onAssistantVoiceNotice: (cb: (notice: VoiceNotice) => void): (() => void) => {
+    const listener = (_event: unknown, notice: VoiceNotice) => cb(notice)
+    ipcRenderer.on('assistant:voice-notice', listener)
+    return () => ipcRenderer.removeListener('assistant:voice-notice', listener)
+  },
   assistantHide: (): void => ipcRenderer.send('assistant:hide'),
   assistantHold: (reason: AssistantHoldReason, held: boolean): void => ipcRenderer.send('assistant:hold', reason, held),
   /** Reads one sentence with the OpenAI voice; the audio comes back, the key never does. */
   assistantTts: (text: string): Promise<AssistantTtsResult> => ipcRenderer.invoke('assistant:tts', { text }),
   assistantTtsCancel: (): void => ipcRenderer.send('assistant:tts-cancel'),
   /** Realtime voice: trades the window's SDP offer for OpenAI's answer; the key stays in main. */
-  assistantRealtimeStart: (sdp: string): Promise<AssistantRealtimeStart> =>
-    ipcRenderer.invoke('assistant:realtime-start', { sdp }),
-  assistantRealtimeStop: (): void => ipcRenderer.send('assistant:realtime-stop'),
+  assistantRealtimeStart: (sdp: string, conversationId?: string): Promise<AssistantRealtimeStart & { route?: VoiceRoute }> =>
+    ipcRenderer.invoke('assistant:realtime-start', { sdp, ...(conversationId ? { conversationId } : {}) }),
+  assistantRealtimeStop: (routeId?: string): void => ipcRenderer.send('assistant:realtime-stop', routeId),
   /** Runs a Realtime tool call; `heard` is what the person said since the last request, as transcribed. */
-  assistantRealtimeTool: (input: { name: string; arguments: string; heard: string[] }): Promise<string> =>
+  assistantRealtimeTool: (input: VoiceToolInput): Promise<string> =>
     ipcRenderer.invoke('assistant:realtime-tool', input),
   assistantVoices: (): Promise<AssistantVoiceOptions> => ipcRenderer.invoke('assistant:voices'),
   /** Settings: reads `text` once with an OpenAI voice, to try it. */
@@ -39,8 +58,8 @@ export const assistantApi = {
     voice?: AssistantOpenAiVoice
     speed?: number
   }): Promise<AssistantTtsResult> => ipcRenderer.invoke('assistant:test-voice', input),
-  onAssistantShown: (cb: (payload: { listen: boolean }) => void): (() => void) => {
-    const listener = (_event: unknown, payload: { listen: boolean }) => cb(payload)
+  onAssistantShown: (cb: (payload: { listen: boolean; conversationId?: string }) => void): (() => void) => {
+    const listener = (_event: unknown, payload: { listen: boolean; conversationId?: string }) => cb(payload)
     ipcRenderer.on('assistant:shown', listener)
     return () => ipcRenderer.removeListener('assistant:shown', listener)
   },
