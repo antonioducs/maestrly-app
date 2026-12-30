@@ -217,6 +217,12 @@ test('the assistant window opens its own pinned conversation, streams a reply an
     }
   })
   expect(await api(page, 'chatSetDictationKey', 'openai', 'fixture-key')).toMatchObject({ ok: true })
+  await api(page, 'createPersonalMemory', {
+    title: 'Report layout',
+    content: 'Use synthetic A4 paper for reports.',
+    type: 'preference',
+    pinned: true,
+  })
   const { route } = await api(assistant, 'assistantRealtimeStart', 'v=0 offer')
   expect(route.target).toBeNull()
   const { routeId } = route
@@ -245,6 +251,8 @@ test('the assistant window opens its own pinned conversation, streams a reply an
   await api(assistant, 'assistantRealtimeStop', routeId)
   const voiced = requests.find((request) => JSON.stringify(request.messages.at(-1)).includes('🎙 como estão as coisas?'))
   expect(voiced).toBeTruthy()
+  expect(JSON.stringify(voiced!.messages)).toContain('Use synthetic A4 paper for reports.')
+  expect(JSON.stringify(voiced!.messages)).toContain('Assistant reply 1.')
   const offered = ((voiced as { tools?: Array<{ function?: { name?: string } }> }).tools ?? []).map(
     (tool) => tool.function?.name
   )
