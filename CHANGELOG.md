@@ -5,6 +5,41 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-30
+
+### Added
+
+- **Call conversations and deliver live voice instructions**: starts a Realtime
+  voice call directly from a local chat (including Maestro), keeping the active
+  destination visible, supporting explicit transfers and return to the
+  assistant, and releasing the microphone on hangup even during connection
+  setup. Routes actionable speech to the selected conversation with the
+  original transcript and permitted context/memory while keeping delivery
+  receipts separate from results. Supported Codex, Claude Agent SDK, and Gemini
+  (Antigravity) turns accept direct text and voice instructions while running,
+  preserving queued message order and Maestro dispatch permissions. Unconfirmed
+  voice messages stay available for review in `voice_drafts` (and remote relay
+  receipts in `assistant_remote_relays`) without storing audio or retrying
+  automatically when delivery is uncertain. See [Privacy](PRIVACY.md),
+  [Chat context](docs/chat-context.md#call-a-conversation), and
+  [Local data](docs/local-data.md#desktop-voice-recovery).
+
+### Changed
+
+- **Interface responsiveness during concurrent agent work**: moves PNG resizing
+  and encoding for browser screenshots into two reusable workers with bounded
+  memory, cancellation, and idle cleanup (keeping active background browser
+  tabs unthrottled). Limits chat UI updates to affected rows, coalesces command
+  progress while keeping first and last output, avoids repeated Bash output
+  copies, reuses sanitized tool text across repeated chat checkpoints, scales
+  memory thresholds with physical RAM, bounds automatic hard-pressure sweeps,
+  and exposes local latency measurements in **Settings → Privacy**.
+- **Security and dependency maintenance**: updates transitive mobile
+  `ua-parser-js` (`0.7.42` and `1.0.42`, `GHSA-xmcr-vgrj-vxj8`), overrides
+  `minimatch` to `11.0.31` (`GHSA-p9q2-3w37-w9wr`) and `tar` to `8.2.3`
+  (`GHSA-h4px-73qx-fmc4`, `GHSA-q375-c72j-q2hj`), and adds MIT attribution for
+  `pngjs` `7.0.0` in [Third-party notices](THIRD_PARTY_NOTICES.md).
+
 ## [0.54.0] - 2026-12-29
 
 ### Added
