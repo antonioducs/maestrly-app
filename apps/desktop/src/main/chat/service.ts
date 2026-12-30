@@ -7,6 +7,11 @@ import { ensureStandaloneConversationDirectory } from '../standalone-conversatio
 import { nameStandaloneConversationFromText } from '../standalone-conversation-title'
 import { autonomousPolicy } from './autonomous'
 import { ChatMessageQueue } from './message-queue'
+import type { VoiceInstruction, VoiceReceipt } from '../../shared/voice-chat'
+import type { ActiveSteering, SteeringCallbacks } from './active-steering'
+import { deliverOnce, finishVoiceQueueItem, voicePending } from './voice-delivery'
+import { isAssistantRoleConversation } from './harness/assistant-role'
+export { observeVoiceQueue } from './voice-delivery'
 import { MAESTRO_PLAN_GUARD_PROMPT, PLAN_GUARD_PROMPT, shouldGuardPlanSubmission } from './plan-guard'
 import { emitChatHost } from './host-events'
 import {
@@ -21,6 +26,7 @@ export { subscribeChatStream, unsubscribeChatStream } from './stream-subscribers
 import { remoteChatPolicy } from './remote-policy'
 import {
   clearHumanTurnOrigin,
+  currentHumanTurnOrigin,
   isHostTurnAdmission,
   isHumanTurnAdmission,
   recordHostTurnOrigin,
@@ -293,7 +299,11 @@ import { redactClaudeCredentials } from './claude-agent-sdk/errors'
 import { startClaudeDesktopLogin, type ClaudeDesktopLogin } from './claude-agent-sdk/desktop-login'
 import { redactTokens } from '../pii-scrub'
 import { conversationBrief } from './review/conversation-brief'
-import { buildAgentMentionParts, type StructuredAgentMentionDraft } from '../../shared/chat-agent-mentions'
+import {
+  buildAgentMentionParts,
+  findAgentMentions,
+  type StructuredAgentMentionDraft,
+} from '../../shared/chat-agent-mentions'
 import {
   parseReviewerPreference,
   parseReviewModelChoice,
@@ -318,6 +328,7 @@ import {
   findAttachmentPdfPart,
   findGeneratedImagePart,
   getChatMessage,
+  getMessageSeq,
   getChatMessagesWithSeq,
   hasChatToolImageOwner,
   lastConversationContextMessage,
@@ -531,7 +542,7 @@ import { maestroConfiguratorService } from './maestro-configurator'
 import { freezeMaestroTurn } from './maestro-config'
 import { freezePoolRoutingTurn, registerPoolRoutingIpc } from './pool-routing'
 import { canReplayOpenAIInferenceState, getOpenAIInferenceState } from './openai/inference-store'
-import { tryAcquireCwdActivity } from '../cwd-activity-coordinator'
+import { cwdLeaseOwner, tryAcquireCwdActivity } from '../cwd-activity-coordinator'
 import {
   estimateNativeSeedContextTokens,
   estimatePortableContextTokens,
@@ -731,7 +742,12 @@ interface ActiveRun {
   liveReasoningEfforts: readonly string[]
   liveReasoningReset: boolean
   codexTurnControl?: CodexActiveTurnControlPort
+  steering?: ActiveSteering
+  steeringMode?: ChatBehavior
+  steeringPermission?: ReturnType<typeof permModeFor>
+  steeringInFlight?: string
   acceptedSteeringMessageIds: Set<string>
+  failedSteeringMessageIds: Set<string>
 }
 
 interface PendingConversationOperation {
@@ -875,7 +891,9 @@ setTurnAccountPoolLookup((conversationId) => active.get(conversationId))
 /** Chat turns running now: a host reports itself busy while there are any, and its scheduled update waits. */
 export const activeChatRunCount = (): number => active.size
 const pendingConversationOperations = new Map<string, PendingConversationOperation>()
-const chatMessageQueue = new ChatMessageQueue()
+const chatMessageQueue = new ChatMessageQueue(finishVoiceQueueItem)
+// While awaiting a steering receipt, later arrivals queue behind this instruction.
+const routingVoice = new Map<string, AbortController>()
 const drainingMessageQueue = new Set<string>()
 
 function publishChatQueue(conversationId: string): void {
@@ -894,11 +912,14 @@ function queueDrainWebContents(conversationId: string): WebContents {
 }
 
 async function drainChatQueue(conversationId: string): Promise<void> {
-  if (!savedDeps || drainingMessageQueue.has(conversationId)) return
+  if (!savedDeps || chatDisposePromise || drainingMessageQueue.has(conversationId) || routingVoice.has(conversationId))
+    return
   if (active.has(conversationId) || pendingConversationOperations.has(conversationId)) return
   if (!chatMessageQueue.has(conversationId)) return
   if (!getConversation(conversationId)) {
-    if (chatMessageQueue.clear(conversationId)) publishChatQueue(conversationId)
+    chatMessageQueue.failVoice(conversationId)
+    chatMessageQueue.clear(conversationId)
+    publishChatQueue(conversationId)
     return
   }
   drainingMessageQueue.add(conversationId)
@@ -906,27 +927,39 @@ async function drainChatQueue(conversationId: string): Promise<void> {
     if (active.has(conversationId) || pendingConversationOperations.has(conversationId)) return
     const head = chatMessageQueue.shift(conversationId)
     if (!head) return
-    publishChatQueue(conversationId)
     const wc = queueDrainWebContents(conversationId)
     let result: { ok: boolean; error?: string }
+    const cancellation = new AbortController()
+    if (head.voice) routingVoice.set(conversationId, cancellation)
     try {
-      result = await startSend(
-        savedDeps,
-        wc,
-        conversationId,
-        head.text,
-        head.attachments.length ? head.attachments : undefined,
-        undefined,
-        head.agentMentions.length ? head.agentMentions : undefined
-      )
+      publishChatQueue(conversationId)
+      result = head.voice
+        ? await startVoice(wc, { conversationId, id: head.id, text: head.text }, cancellation.signal, () =>
+            finishVoiceQueueItem(head.id, 'started')
+          )
+        : await startSend(
+            savedDeps,
+            wc,
+            conversationId,
+            head.text,
+            head.attachments.length ? head.attachments : undefined,
+            undefined,
+            head.agentMentions.length ? head.agentMentions : undefined
+          )
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : String(error) }
+    } finally {
+      if (head.voice) routingVoice.delete(conversationId)
     }
     if (!result.ok) {
-      if (result.error === 'busy') {
+      if (result.error === 'busy' && !cancellation.signal.aborted && isChatConversationRunning(conversationId)) {
         chatMessageQueue.unshift(conversationId, head)
         publishChatQueue(conversationId)
         return
+      }
+      if (head.voice) {
+        finishVoiceQueueItem(head.id, cancellation.signal.aborted ? 'cancelled' : 'failed')
+        if (cancellation.signal.aborted) return
       }
       const message = result.error ?? 'send-failed'
       const channel = `chat:delta:${conversationId}`
@@ -935,6 +968,9 @@ async function drainChatQueue(conversationId: string): Promise<void> {
     }
   } finally {
     drainingMessageQueue.delete(conversationId)
+    // A refusal or a runner that finished before startSend returned must not strand the tail.
+    if (chatMessageQueue.has(conversationId) && !isChatConversationRunning(conversationId))
+      queueMicrotask(() => void drainChatQueue(conversationId))
   }
 }
 
@@ -1106,9 +1142,16 @@ function conversationOperationIsCurrent(conversationId: string, operation: Pendi
   return pendingConversationOperations.get(conversationId) === operation && !operation.controller.signal.aborted
 }
 
-function releaseConversationOperation(conversationId: string, operation: PendingConversationOperation): void {
+function releaseConversationOperation(
+  conversationId: string,
+  operation: PendingConversationOperation,
+  manualCompaction = false
+): void {
   if (pendingConversationOperations.get(conversationId) === operation) {
     pendingConversationOperations.delete(conversationId)
+    // A compound reservation or a refused preflight has no runner to wake the queue.
+    if (!manualCompaction && !operation.controller.signal.aborted && chatMessageQueue.hasVoice(conversationId))
+      setImmediate(() => void drainChatQueue(conversationId))
   }
   operation.settleDone()
 }
@@ -1285,8 +1328,7 @@ async function codexAuthStatus(
   admittedOperation?: PendingConversationOperation,
   accountId: string | null = null
 ): Promise<CodexSubscriptionAuthStatus> {
-  const initialForce =
-    typeof options === 'boolean' ? options : options.force === true || options.refreshToken === true
+  const initialForce = typeof options === 'boolean' ? options : options.force === true || options.refreshToken === true
   const initialRefreshToken = typeof options === 'boolean' ? options : options.refreshToken === true
   // ADDITIONAL slots bypass default-account reconciliation: each account's CODEX_HOME is exclusively
   // app-owned, and explicit slot login/removal flows define identity boundaries.
@@ -3958,6 +4000,8 @@ async function currentChatHistoryStats(
 
 /** Internal send options (used by plan decision turns; not exposed to user IPC). */
 interface StartSendOpts {
+  /** Trusted direct speech is a human admission, independent of runner/peer provenance. */
+  voice?: { id: string; signal: AbortSignal; admitted: () => void }
   /** Host-generated continuations skip memory admission. */
   skipMemory?: boolean
   /** Recall against the actual input when the host wraps it in a prompt. */
@@ -4160,6 +4204,7 @@ async function startSendAttempt(
   // Freeze persisted ownership for every provider, retry and delegated execution in this turn.
   const executionContext = Object.freeze(resolveConversationExecutionContext(conv))
 
+  if (opts?.voice?.signal.aborted) return { ok: false, error: 'cancelled' }
   if (opts?.runnerSignal?.aborted) return { ok: false, error: 'cancelled' }
   if (opts?.botAdmission) {
     try {
@@ -4211,7 +4256,7 @@ async function startSendAttempt(
   }
   if (!opts?.internal) {
     operation.pendingMessage = {
-      id: opts?.botAdmission ? `bot-${opts.botAdmission.commandId}` : randomUUID(),
+      id: opts?.botAdmission ? `bot-${opts.botAdmission.commandId}` : (opts?.voice?.id ?? randomUUID()),
       conversationId,
       role: 'user',
       ...(opts?.botAdmission ? { botName: opts.botAdmission.botName } : {}),
@@ -5037,6 +5082,13 @@ async function startSendAttempt(
       claudeModelAtAdmission = claudeRuntimeTarget!.model
     }
 
+    if (opts?.voice) {
+      if (opts.voice.signal.aborted || !conversationOperationIsCurrent(conversationId, operation))
+        return { ok: false, error: 'cancelled' }
+      const denied = deliveryDenied(conversationId)
+      if (denied) return { ok: false, error: denied }
+      if (getMessageSeq(opts.voice.id) != null) return { ok: false, error: 'duplicate-id' }
+    }
     const send = makeSafeSend(wc)
     const controller = new AbortController()
     const assistantMessageId = useOfficialSubscription ? '' : randomUUID()
@@ -5083,10 +5135,17 @@ async function startSendAttempt(
       settleOutcome,
       activeHarnessProfile: null,
       midTurnSteering: false,
+      ...(isHumanTurnAdmission(opts) &&
+      !hookTurn &&
+      !isRemoteUiTarget(wc) &&
+      (useCodexSubscription || useClaudeSubscription || useAntigravitySubscription)
+        ? { steeringMode: turnBehavior, steeringPermission: permModeFor(conversationId) }
+        : {}),
       liveReasoningUpdate: false,
       liveReasoningEfforts: [],
       liveReasoningReset: false,
       acceptedSteeringMessageIds: new Set(),
+      failedSteeringMessageIds: new Set(),
     }
     if (admittedCodexTarget) acquireActiveProvider(run, admittedCodexTarget.providerId)
     admittedRun = run
@@ -5164,6 +5223,7 @@ async function startSendAttempt(
     } else {
       upsertChatMessage(admittedMessage)
     }
+    opts?.voice?.admitted()
     turnMemory?.commit()
     // Sidecars now have an owner row — finally no longer touches them.
     messageDurable = true
@@ -5219,10 +5279,7 @@ async function startSendAttempt(
         getConversation(opts.dispatchSeed.sourceConversationId)?.experience === 'maestro'
       ) {
         maestroWorkerOrchestratorId = opts.dispatchSeed.sourceConversationId
-      } else if (
-        opts?.peerMessage &&
-        getConversation(opts.peerMessage.fromConversationId)?.experience === 'maestro'
-      ) {
+      } else if (opts?.peerMessage && getConversation(opts.peerMessage.fromConversationId)?.experience === 'maestro') {
         maestroWorkerOrchestratorId = opts.peerMessage.fromConversationId
       }
       if (maestroWorkerOrchestratorId) {
@@ -5332,15 +5389,10 @@ async function startSendAttempt(
         modelFallbackDeps
       ).catch(() => null)
     }
-    const applyCodexTurnControl = (control: CodexActiveTurnControlPort | null): void => {
+    const applySteering = (port: ActiveSteering | null): void => {
       if (active.get(conversationId) !== run) return
-      // Ending or replacing a turn clears the previous capabilities before any new action is accepted.
-      run.codexTurnControl = control ?? undefined
-      run.activeHarnessProfile = control?.harnessProfile ?? null
-      run.midTurnSteering = control?.midTurnSteering === true
-      run.liveReasoningUpdate = control?.liveReasoningUpdate === true
-      run.liveReasoningEfforts = control?.liveReasoningEfforts ?? []
-      run.liveReasoningReset = control?.liveReasoningReset === true
+      run.steering = run.steeringMode ? (port ?? undefined) : undefined
+      run.midTurnSteering = !!run.steering
       send(`chat:delta:${conversationId}`, {
         kind: 'runtime-capabilities',
         midTurnSteering: run.midTurnSteering,
@@ -5350,14 +5402,34 @@ async function startSendAttempt(
         activeHarnessProfile: run.activeHarnessProfile,
       } satisfies ChatStreamEvent)
     }
-    const markAcceptedSteeringFailed = (): void => {
-      for (const messageId of run.acceptedSteeringMessageIds) {
-        const message = getChatMessage(conversationId, messageId)
-        if (message?.steering?.status !== 'queued') continue
+    const applyCodexTurnControl = (control: CodexActiveTurnControlPort | null): void => {
+      if (active.get(conversationId) !== run) return
+      run.codexTurnControl = control ?? undefined
+      run.activeHarnessProfile = control?.harnessProfile ?? null
+      run.liveReasoningUpdate = control?.liveReasoningUpdate === true
+      run.liveReasoningEfforts = control?.liveReasoningEfforts ?? []
+      run.liveReasoningReset = control?.liveReasoningReset === true
+      applySteering(control?.midTurnSteering ? control : null)
+    }
+    const failSteering = (id: string): void => {
+      if (active.get(conversationId) !== run) return
+      // The provider can close before its acceptance microtask reaches the host.
+      if (run.steeringInFlight === id) run.failedSteeringMessageIds.add(id)
+      if (!run.acceptedSteeringMessageIds.delete(id)) return
+      try {
+        const message = getChatMessage(conversationId, id)
+        if (message?.steering?.status !== 'queued') return
         const failed: ChatMessage = { ...message, steering: { status: 'failed' } }
         upsertChatMessage(failed)
         send(`chat:delta:${conversationId}`, { kind: 'steering-accepted', message: failed } satisfies ChatStreamEvent)
+      } catch {
+        chatDiag({ kind: 'steering-service', conv: conversationId, result: 'failure-persistence-failed' })
       }
+    }
+    const steeringCallbacks: SteeringCallbacks = { onSteering: applySteering, onSteeringFailed: failSteering }
+    const markAcceptedSteeringFailed = (): void => {
+      if (run.steeringInFlight) failSteering(run.steeringInFlight)
+      for (const messageId of run.acceptedSteeringMessageIds) failSteering(messageId)
     }
 
     // A target that became larger after the lease-free preflight must not reopen room within this admission.
@@ -5754,6 +5826,7 @@ async function startSendAttempt(
           run.allowClaudePersistence && hasCurrentSessionIdentity(target)
         const initialTarget = claudeRuntimeTarget
         const promise = runClaudeChat({
+          ...steeringCallbacks,
           ...modelFallbackFailureHook,
           ...(claudeRuntimeTarget ? { initialTarget: claudeRuntimeTarget } : {}),
           failoverChain: claudeFailoverChain,
@@ -5925,6 +5998,7 @@ async function startSendAttempt(
         })
         if (!resolved.ok) throw new Error('executor-unavailable')
         return runAntigravitySubscriptionChat({
+          ...steeringCallbacks,
           conversationId,
           projectId: executionContext.workspaceId,
           permissionScope: executionContext.permissionScope,
@@ -6158,6 +6232,7 @@ async function startSendAttempt(
         // Release the slot BEFORE 'done' so the next queued turn does not get "busy"; 'done' is the ONLY
         // turn-end signal (the renderer advances the queue only here) — avoids double triggering (finish + done).
         applyCodexTurnControl(null)
+        if (controller.signal.aborted) markAcceptedSteeringFailed()
         if (turnBehavior === 'maestro' && conv.cwd) {
           void reconcileSwarmMerges(conversationId, createMaestroSwarmGit(conv.cwd)).catch((error) => {
             console.warn('[maestro-swarm] merge reconciliation failed:', error)
@@ -6548,6 +6623,7 @@ export function reportConversationDispatchStartFailure(conversationId: string, r
 }
 
 function stop(conversationId: string): void {
+  routingVoice.get(conversationId)?.abort()
   releasePlanRevision(conversationId)
   cancelBackgroundJob(conversationId, true)
   if (chatMessageQueue.clear(conversationId)) publishChatQueue(conversationId)
@@ -7518,7 +7594,7 @@ async function compact(conversationId: string, opts: CompactOpts = {}): Promise<
     result = await compactReserved(conversationId, { ...opts, signal, operation })
     return result
   } finally {
-    releaseConversationOperation(conversationId, operation)
+    releaseConversationOperation(conversationId, operation, !opts.operation)
     // Manual compaction has no runner to publish a terminal event. Never advance a queue
     // from progress completion: native binding cleanup still owns the reservation then.
     if (!opts.operation) {
@@ -7531,6 +7607,10 @@ async function compact(conversationId: string, opts: CompactOpts = {}): Promise<
       if (wc) sendChatEvent(wc, channel, event)
       else emitChatHost(conversationId, channel, event)
       if (event.status === 'completed') queueMicrotask(() => void drainChatQueue(conversationId))
+      else if (chatMessageQueue.hasVoice(conversationId)) {
+        chatMessageQueue.failVoice(conversationId)
+        publishChatQueue(conversationId)
+      }
     }
   }
 }
@@ -10797,68 +10877,11 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
         return { ok: false, error: 'The bot is running this turn; wait for it to finish.' }
       const text = typeof rawText === 'string' ? rawText : ''
       const clientUserMessageId = typeof rawClientUserMessageId === 'string' ? rawClientUserMessageId : ''
-      if (
-        !conversationId ||
-        !text.trim() ||
-        text.length > 200_000 ||
-        !/^[a-zA-Z0-9_-]{8,128}$/.test(clientUserMessageId)
-      ) {
-        return { ok: false as const, error: 'invalid-input' as const }
-      }
-      const run = active.get(conversationId)
-      const control = run?.codexTurnControl
-      // Capability of the active execution, validated in the host: never a renderer-declared profile.
-      if (!run || !control || !run.midTurnSteering) {
-        return { ok: false as const, error: 'target-unavailable' as const }
-      }
-      // Prompt hooks run on every prompt: a steered message would skip them, so it waits for a turn of its own.
-      if (hasHookEvent(conversationId, behaviorFor(conversationId), 'UserPromptSubmit')) {
-        return { ok: false as const, error: 'target-unavailable' as const }
-      }
-      const existing = getChatMessage(conversationId, clientUserMessageId)
-      if (existing?.steering?.status === 'queued') return { ok: true as const, accepted: true as const }
-      if (existing) return { ok: false as const, error: 'duplicate-id' as const }
-      try {
-        const result = await control.steer(text, clientUserMessageId)
-        if (result !== 'accepted') return { ok: false as const, error: 'target-unavailable' as const }
-        const message: ChatMessage = {
-          id: clientUserMessageId,
-          conversationId,
-          role: 'user',
-          parts: [{ type: 'text', id: randomUUID(), text }],
-          steering: { status: 'queued' },
-          createdAt: Date.now(),
-        }
-        run.acceptedSteeringMessageIds.add(clientUserMessageId)
-        try {
-          upsertChatMessage(message)
-        } catch {
-          // The provider already accepted the input. Never report a pre-acceptance failure and auto-queue a
-          // duplicate; the transient bubble still makes the accepted instruction visible for this process.
-          chatDiag({
-            kind: 'codex-subscription-steering-service',
-            conv: conversationId,
-            profile: run.activeHarnessProfile,
-            result: 'accepted-persistence-failed',
-          })
-        }
-        run.send(`chat:delta:${conversationId}`, { kind: 'steering-accepted', message } satisfies ChatStreamEvent)
-        chatDiag({
-          kind: 'codex-subscription-steering-service',
-          conv: conversationId,
-          profile: run.activeHarnessProfile,
-          result: 'accepted',
-        })
-        return { ok: true as const, accepted: true as const }
-      } catch {
-        chatDiag({
-          kind: 'codex-subscription-steering-service',
-          conv: conversationId,
-          profile: run.activeHarnessProfile,
-          result: 'fallback',
-        })
-        return { ok: false as const, error: 'target-unavailable' as const }
-      }
+      const instruction = { conversationId, text, id: clientUserMessageId }
+      if (!validInstruction(instruction)) return { ok: false, error: 'invalid-input' }
+      if (voicePending(clientUserMessageId)) return { ok: false, error: 'duplicate-id' }
+      const result = await steerInstruction(instruction)
+      return result === 'accepted' ? { ok: true, accepted: true } : { ok: false, error: result }
     }
   )
   deps.mhandle('chat:update-live-reasoning', async (_e, rawConversationId: unknown, rawEffort: unknown) => {
@@ -11116,8 +11139,13 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
       }
       const clientId = typeof payload?.clientId === 'string' && payload.clientId.trim() ? payload.clientId : undefined
       const itemId = typeof payload?.id === 'string' && payload.id.trim() ? payload.id : undefined
+      // The composer automatically falls back on every negative IPC result, including a lost receipt.
+      if (itemId && (steeringReservations.has(itemId) || voicePending(itemId) || getMessageSeq(itemId) != null))
+        return { ok: false, error: 'duplicate-id' }
       if (
         payload?.sendIfIdle &&
+        !routingVoice.has(conversationId) &&
+        !drainingMessageQueue.has(conversationId) &&
         !active.has(conversationId) &&
         !pendingConversationOperations.has(conversationId) &&
         !chatMessageQueue.has(conversationId)
@@ -11483,6 +11511,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
     cancelBackgroundJob(conversationId, false)
     const operation = reserveConversationOperation(conversationId, selectionFor(conversationId)?.providerId ?? null)
     if (!operation) return { ok: false, error: 'busy' }
+    routingVoice.get(conversationId)?.abort()
     if (chatMessageQueue.clear(conversationId)) publishChatQueue(conversationId)
     try {
       await deleteSubscriptionStateForConversation(conversationId, operation.controller.signal)
@@ -12002,6 +12031,8 @@ export function disposeChat(): Promise<void> {
     const coordinator = backgroundCoordinator
     coordinator?.dispose()
     backgroundCoordinator = null
+    for (const controller of routingVoice.values()) controller.abort()
+    chatMessageQueue.resetAll()
     const pendingSnapshot = [...pendingConversationOperations.values()]
     const reviewsDisposed = reviewService?.dispose() ?? Promise.resolve()
     for (const operation of pendingSnapshot) operation.controller.abort(new Error('Chat service is shutting down'))
@@ -12345,6 +12376,274 @@ export async function startConversationPeerTurn(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+type SteeringResult = Awaited<ReturnType<ActiveSteering['steer']>>
+type AssistantPeer = { fromConversationId: string; fromConversationName: string }
+
+// chat_messages.id is global. Also reserve ids across the transport await and keep
+// ambiguous receipts fenced for this process even if no row could be written.
+const steeringReservations = new Set<string>()
+
+function validInstruction(input: VoiceInstruction): boolean {
+  return (
+    typeof input?.conversationId === 'string' &&
+    !!input.conversationId.trim() &&
+    typeof input.id === 'string' &&
+    /^[a-zA-Z0-9_-]{8,128}$/.test(input.id) &&
+    typeof input.text === 'string' &&
+    !!input.text.trim() &&
+    input.text.length <= 200_000
+  )
+}
+
+function deliveryDenied(conversationId: string): string | undefined {
+  if (!savedDeps || chatDisposePromise) return 'chat-unavailable'
+  // Stop clears the queue synchronously and its aborted execution never drains it.
+  if (
+    active.get(conversationId)?.controller.signal.aborted ||
+    pendingConversationOperations.get(conversationId)?.controller.signal.aborted ||
+    routingVoice.get(conversationId)?.signal.aborted
+  )
+    return 'cancelled'
+  const conv = getConversation(conversationId)
+  if (!conv || conv.archived) return 'invalid-conversation'
+  if (isBotMode() || botBlocksManualSend(conversationId)) return 'bot-locked'
+  if (remoteChatPolicy(conversationId) || autonomousPolicy(conversationId)) return 'executor-active'
+  if (reviewService?.lockFor(conversationId)) return 'review-active'
+  if (cwdLeaseOwner(conv.cwd)) return 'cwd-locked'
+}
+
+function matchesInstruction(message: StoredChatMessage | null, text: string, peer?: AssistantPeer): boolean {
+  return (
+    !!message &&
+    message.role === 'user' &&
+    !message.botName &&
+    !message.internal &&
+    (peer
+      ? message.source === 'conversation-message' &&
+        message.peer?.fromConversationId === peer.fromConversationId &&
+        message.peer.kind === 'message' &&
+        message.peer.messageId === message.id
+      : !message.source) &&
+    message.parts.some((part) => part.type === 'text' && part.text === text)
+  )
+}
+
+/** Shared by typed prompts, direct speech and an already authorized local assistant relay. */
+async function steerInstruction(input: VoiceInstruction, peer?: AssistantPeer): Promise<SteeringResult> {
+  const { conversationId, id, text } = input
+  if (steeringReservations.has(id)) return 'uncertain'
+  if (getMessageSeq(id) != null) {
+    const existing = getChatMessage(conversationId, id)
+    return matchesInstruction(existing, text, peer) && existing?.steering?.status === 'queued'
+      ? 'accepted'
+      : 'uncertain'
+  }
+  const run = active.get(conversationId)
+  const control = run?.steering
+  if (
+    !run ||
+    !control ||
+    run.steeringInFlight ||
+    run.controller.signal.aborted ||
+    !run.steeringMode ||
+    run.steeringMode !== behaviorFor(conversationId) ||
+    run.steeringPermission !== permModeFor(conversationId) ||
+    run.botTurn ||
+    currentMaestroWorkerTurn(conversationId) ||
+    deliveryDenied(conversationId) ||
+    chatMessageQueue.has(conversationId) ||
+    pendingConversationOperations.get(conversationId)?.compacting ||
+    getPendingPlan(conversationId) ||
+    getBroker().pendingFor(conversationId).length ||
+    getQuestionBroker().pendingQuestionsFor(conversationId).length ||
+    hasHookEvent(conversationId, behaviorFor(conversationId), 'UserPromptSubmit') ||
+    hooksActive({ conversationId, mode: run.steeringMode }) ||
+    parseSkillInvocation(text) ||
+    findAgentMentions(text).length
+  )
+    return 'target-unavailable'
+
+  const origin = currentHumanTurnOrigin(conversationId)
+  if (origin?.token !== run) return 'target-unavailable'
+  const framing = peer
+    ? tFor(getLocale(), 'prompts')('conversationLink.message', {
+        from: peer.fromConversationName,
+        fromId: peer.fromConversationId,
+        reply: '',
+      }) + '\n'
+    : ''
+  const message: ChatMessage = {
+    id,
+    conversationId,
+    role: 'user',
+    parts: [...(peer ? [conversationLinkFramingPart(framing)] : []), { type: 'text', id: randomUUID(), text }],
+    ...(peer
+      ? {
+          source: 'conversation-message' as const,
+          peer: { ...peer, messageId: id, kind: 'message' as const },
+        }
+      : {}),
+    steering: { status: 'queued' },
+    createdAt: Date.now(),
+  }
+
+  steeringReservations.add(id)
+  run.steeringInFlight = id
+  // A relay must not exercise the original human turn's grant. Revoke before the
+  // transport can see it, restoring only on an explicit rejection of this same run.
+  if (peer) clearHumanTurnOrigin(conversationId, run)
+  try {
+    let result: SteeringResult
+    try {
+      result = await bestEffortWithin(control.steer(framing + text, id), 30_000, 'uncertain')
+    } catch {
+      result = 'uncertain'
+    }
+    if (result === 'target-unavailable') {
+      steeringReservations.delete(id)
+      if (peer && active.get(conversationId) === run && !origin.signal.aborted) recordHumanTurnOrigin(origin)
+      return result
+    }
+    // Never resurrect history after a late reply to a stopped, cleared or replaced turn.
+    if (active.get(conversationId) !== run || run.controller.signal.aborted) return 'uncertain'
+    if (run.failedSteeringMessageIds.has(id)) message.steering = { status: 'failed' }
+    if (result === 'accepted' && getMessageSeq(id) == null) {
+      try {
+        upsertChatMessage(message)
+        steeringReservations.delete(id)
+        if (message.steering?.status === 'queued') run.acceptedSteeringMessageIds.add(id)
+      } catch {
+        chatDiag({ kind: 'steering-service', conv: conversationId, result: 'accepted-persistence-failed' })
+        result = 'uncertain'
+      }
+    } else {
+      // A timeout is visible but never added to model history for implicit replay.
+      message.steering = { status: 'failed' }
+      result = 'uncertain'
+    }
+    run.send(`chat:delta:${conversationId}`, { kind: 'steering-accepted', message } satisfies ChatStreamEvent)
+    return result
+  } catch {
+    return 'uncertain'
+  } finally {
+    run.steeringInFlight = undefined
+    run.failedSteeringMessageIds.delete(id)
+  }
+}
+
+/** Main-process only. The local link service authorizes and journals the send first. */
+export async function trySteerAssistantMessage(
+  input: AssistantPeer & {
+    conversationId: string
+    messageId: string
+    text: string
+  }
+): Promise<SteeringResult> {
+  const instruction = { conversationId: input?.conversationId, text: input?.text, id: input?.messageId }
+  if (
+    !validInstruction(instruction) ||
+    voicePending(input.messageId) ||
+    typeof input.fromConversationId !== 'string' ||
+    !isAssistantRoleConversation(input.fromConversationId) ||
+    input.fromConversationId === input.conversationId ||
+    typeof input.fromConversationName !== 'string' ||
+    !input.fromConversationName.trim() ||
+    input.fromConversationName.length > 200
+  )
+    return 'target-unavailable'
+  return steerInstruction(instruction, {
+    fromConversationId: input.fromConversationId,
+    fromConversationName: input.fromConversationName,
+  })
+}
+
+async function startVoice(
+  wc: WebContents,
+  input: VoiceInstruction,
+  signal: AbortSignal,
+  admitted: () => void
+): Promise<{ ok: boolean; error?: string }> {
+  const { conversationId, id, text } = input
+  const denied = deliveryDenied(conversationId)
+  if (!savedDeps || denied || signal.aborted) return { ok: false, error: denied ?? 'cancelled' }
+  // Reserve before the first await (model fallback and standalone directory preflight).
+  const operation = reserveConversationOperation(conversationId, selectionFor(conversationId)?.providerId ?? null)
+  if (!operation) return { ok: false, error: 'busy' }
+  try {
+    return await startSend(savedDeps, wc, conversationId, text, undefined, {
+      operation,
+      voice: { id, signal, admitted },
+    })
+  } finally {
+    releaseConversationOperation(conversationId, operation)
+  }
+}
+
+function queueVoice(input: VoiceInstruction, first = false): VoiceReceipt {
+  const { conversationId, text, id } = input
+  const denied = deliveryDenied(conversationId)
+  if (denied) return { status: 'failed', error: denied }
+  const result = chatMessageQueue.enqueue(conversationId, { id, text, voice: true, first })
+  if (!result.ok) return { status: 'failed', error: result.error }
+  if (result.duplicate) return { status: 'failed', error: 'duplicate-id' }
+  publishChatQueue(conversationId)
+  return { status: 'queued', messageId: id }
+}
+
+async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: () => void): Promise<VoiceReceipt> {
+  const { conversationId, id, text } = input
+  const denied = deliveryDenied(conversationId)
+  if (denied) return { status: 'failed', error: denied }
+  if (steeringReservations.has(id)) return { status: 'uncertain', error: 'steering-uncertain' }
+  if (getMessageSeq(id) != null) {
+    const saved = getChatMessage(conversationId, id)
+    if (!matchesInstruction(saved, text)) return { status: 'failed', error: 'duplicate-id' }
+    if (saved?.steering?.status === 'failed') return { status: 'failed', error: 'steering-failed' }
+    return { status: saved?.steering ? 'steered' : 'started', messageId: id }
+  }
+  if (
+    chatMessageQueue.has(conversationId) ||
+    routingVoice.has(conversationId) ||
+    drainingMessageQueue.has(conversationId)
+  ) {
+    const receipt = queueVoice(input)
+    if (!isChatConversationRunning(conversationId)) setImmediate(() => void drainChatQueue(conversationId))
+    return receipt
+  }
+  const routing = new AbortController()
+  routingVoice.set(conversationId, routing)
+  try {
+    if (active.has(conversationId)) {
+      const result = await steerInstruction(input)
+      if (result === 'accepted') return { status: 'steered', messageId: id }
+      if (result !== 'target-unavailable') return { status: 'uncertain', error: 'steering-uncertain' }
+    }
+    if (routing.signal.aborted) return { status: 'failed', error: 'cancelled' }
+    if (!isChatConversationRunning(conversationId)) {
+      // The assistant window is not necessarily the renderer subscribed to a transferred chat.
+      const target = chatSubscribersOf(conversationId).find((sub) => !isRemoteUiTarget(sub) && !sub.isDestroyed()) ?? wc
+      const result = await startVoice(target, input, routing.signal, admitted)
+      if (result.ok) return { status: 'started', messageId: id }
+      if (routing.signal.aborted) return { status: 'failed', error: 'cancelled' }
+      if (result.error !== 'busy' || !isChatConversationRunning(conversationId))
+        return { status: 'failed', error: result.error ?? 'send-failed' }
+    }
+    // No earlier item existed when this attempt started. Later arrivals may already be queued.
+    return queueVoice(input, true)
+  } finally {
+    routingVoice.delete(conversationId)
+    if (chatMessageQueue.has(conversationId) && !isChatConversationRunning(conversationId))
+      setImmediate(() => void drainChatQueue(conversationId))
+  }
+}
+
+export async function deliverVoiceInstruction(wc: WebContents, input: VoiceInstruction): Promise<VoiceReceipt> {
+  if (!validInstruction(input)) return { status: 'failed', error: 'invalid-input' }
+  if (!wc || wc.isDestroyed() || isRemoteUiTarget(wc)) return { status: 'failed', error: 'desktop-window-unavailable' }
+  const instruction = { ...input }
+  return deliverOnce(instruction, (admitted) => routeVoice(wc, instruction, admitted))
 }
 
 /**
