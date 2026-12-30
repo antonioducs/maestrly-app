@@ -486,6 +486,17 @@ agent can take another instruction, it may read it at its next step. Other
 requests wait for the next turn. Speaking over the voice stops playback.
 Hanging up leaves the work running.
 
+Ask for an action directly, for example “create a PDF of the report” followed
+by “open it”. The voice asks the active chat to use its tools. The chat's
+mode and permissions still apply. In particular, Ask cannot run commands or
+write files. Switch the chat to Agent for those actions.
+
+For recent context, the voice can consult a short excerpt of the active
+chat and the last four voice requests on this leg of the call. Transferring
+clears that temporary list. Requests about saved preferences go through the
+chat's usual memory tools when enabled. The global assistant uses personal
+memory and a project chat uses its workspace memory.
+
 The assistant keeps recoverable transcripts on this computer. If sending
 fails, review, edit, resend or discard the text in the assistant. When
 delivery is uncertain, check the destination before retrying. A retry is a

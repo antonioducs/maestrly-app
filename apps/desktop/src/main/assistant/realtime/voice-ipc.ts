@@ -116,7 +116,11 @@ export function registerVoiceIpc(
     })
     if (!result.ok) return result
     try {
-      const [{ resolveVoiceTarget, voiceConversationStatus }, assistant, { listSwarm }] = await Promise.all([
+      const [
+        { resolveVoiceTarget, voiceConversationStatus, voiceAssistantStatus, voiceExcerpt },
+        assistant,
+        { listSwarm },
+      ] = await Promise.all([
         import('./voice-routing'),
         ensureAssistantConversation(),
         import('../../chat/maestro-swarm'),
@@ -130,7 +134,8 @@ export function registerVoiceIpc(
           locale,
           drafts,
           resolve: (input) => resolveVoiceTarget(input, assistant.id),
-          status: voiceConversationStatus,
+          status: (target) => (target ? voiceConversationStatus(target) : voiceAssistantStatus(assistant.id)),
+          excerpt: voiceExcerpt,
           tasks: listSwarm,
           overview: () => collectAssistantOverview(assistant.id),
           deliver,

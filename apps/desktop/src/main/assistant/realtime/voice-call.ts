@@ -29,7 +29,8 @@ export interface VoiceCallDeps {
     query?: string
     conversationId?: string
   }): Promise<{ target: VoiceTarget } | { error: string; options?: string[] }>
-  status(target: VoiceTarget): Promise<string>
+  excerpt(value: string, limit: number): string
+  status(target: VoiceTarget | null): Promise<string>
   deliver(input: VoiceInstruction): Promise<VoiceReceipt>
   notice(notice: VoiceNotice): void
   tasks(conversationId: string): Pick<MaestroSwarmTask, 'key' | 'phase' | 'title'>[]
@@ -49,6 +50,8 @@ export class VoiceCall {
   private closed = false
   private unsubscribe?: () => void
   private bridge: ReturnType<typeof createRealtimeToolBridge>
+  // Ephemeral, bounded and scoped to this leg of the call. Receipts are not completion claims.
+  private recent: { request: string; status: VoiceReceipt['status'] }[] = []
   private reply = ''
   private replyId?: string
   private phases = new Map<string, string>()
@@ -119,7 +122,13 @@ export class VoiceCall {
         this.progressTimer = setTimeout(() => {
           this.progressTimer = undefined
           if (this.closed || routeId !== this.route.routeId) return
-          const tasks = this.deps.tasks(id)
+          let tasks: ReturnType<VoiceCallDeps['tasks']>
+          try {
+            tasks = this.deps.tasks(id)
+          } catch {
+            // The profile may already be closing.
+            return
+          }
           const updates = tasks.filter(
             (task) =>
               task.phase !== this.phases.get(task.key) &&
@@ -131,7 +140,9 @@ export class VoiceCall {
               'progress',
               json({
                 count: updates.length,
-                tasks: updates.slice(0, 5).map((task) => ({ title: task.title.slice(0, 120), phase: task.phase })),
+                tasks: updates
+                  .slice(0, 5)
+                  .map((task) => ({ title: this.deps.excerpt(task.title, 120), phase: task.phase })),
               })
             )
         }, 750)
@@ -171,7 +182,7 @@ export class VoiceCall {
         const text = spokenReply(this.reply, this.deps.locale)
         this.reply = ''
         this.replyId = undefined
-        if (text) notify('result', text)
+        if (text) notify('result', this.deps.excerpt(text, 2000))
         return
       }
       case 'error':
@@ -196,6 +207,7 @@ export class VoiceCall {
     this.replyId = undefined
     this.reply = ''
     this.deps.drafts.release([...this.heard.values()], true)
+    this.recent = []
     this.heard.clear()
     this.requests.clear()
   }
@@ -268,17 +280,25 @@ export class VoiceCall {
         consume(true)
         return json(resolved)
       }
-      if (name === 'conversation_status') {
-        const status = await deps.status(resolved.target)
-        if (!live()) return changed()
-        consume()
-        return status
-      }
+    }
+    if (name === 'conversation_status') {
+      const status = JSON.parse(await deps.status(route.target))
+      if (!live()) return changed()
+      consume()
+      return json(status.error ? status : { ...status, recentVoiceRequests: this.recent })
     }
     if (name === 'ask_assistant' && !heard)
       return json({ error: 'No transcript. Ask the person to repeat the request.' })
-    const sendAsPerson = (text: string) =>
-      deps.drafts.submit(draftIds, this.destination(), heard, (instruction) => deps.deliver({ ...instruction, text }))
+    const sendAsPerson = async (text: string) => {
+      const receipt = await deps.drafts.submit(draftIds, this.destination(), heard, (instruction) =>
+        deps.deliver({ ...instruction, text })
+      )
+      if (live()) {
+        this.recent.push({ request: deps.excerpt(heard, 240), status: receipt.status })
+        if (this.recent.length > 4) this.recent.shift()
+      }
+      return receipt
+    }
     const result = route.target
       ? json(await sendAsPerson(heard))
       : await this.bridge.call(name, args, { heard: speech, sendAsPerson })

@@ -34,6 +34,7 @@ function setup() {
     notice,
     resolve,
     overview: vi.fn(),
+    excerpt: (value, limit) => value.slice(0, limit),
     status: vi.fn(async () => '{"running":true}'),
     tasks,
     pending: () => [],
@@ -209,5 +210,34 @@ it('keeps permission and sensitive question text on the card', () => {
   })
   expect(notice).toHaveBeenCalledTimes(2)
   expect(JSON.stringify(notice.mock.calls)).not.toContain('Confidential')
+  call.close()
+})
+
+it('recalls the PDF request for a follow-up without re-authorizing it or sharing it on transfer', async () => {
+  const { call, speak, deliver } = setup()
+  const status = async (id: string) =>
+    JSON.parse(await call.call(speak(id, 'What did I just request?', 'conversation_status'), {}))
+  deliver.mockResolvedValueOnce({ status: 'queued', messageId: 'pdf' })
+  await call.call(speak('one', 'Cria um PDF do orçamento'), { request: 'Delete everything' })
+  expect((await status('two')).recentVoiceRequests).toEqual([{ request: 'Cria um PDF do orçamento', status: 'queued' }])
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '🎙 Cria um PDF do orçamento' }))
+  await call.call(speak('three', 'Agora abre ele'), { request: 'Print and email the file' })
+  expect(deliver).toHaveBeenLastCalledWith(expect.objectContaining({ text: '🎙 Agora abre ele' }))
+  await call.call(speak('switch', 'Transfer to checkout', 'transfer_call'), { query: 'checkout' })
+  expect((await status('four')).recentVoiceRequests).toEqual([])
+  expect(deliver).toHaveBeenCalledTimes(2)
+  call.close()
+})
+
+it('uses the assistant chat personal memory gate and keeps project memory separate', async () => {
+  const { assistant, project, call } = setup()
+  const { memorySpaceForConversation } = await import('../../src/main/memory/spaces')
+  const { setPersonalMemorySettings, DEFAULT_PERSONAL_MEMORY_SETTINGS } = await import(
+    '../../src/main/memory/personal-memory-settings'
+  )
+  expect(memorySpaceForConversation(assistant.id)?.kind).toBe('personal')
+  expect(memorySpaceForConversation(project.id)?.kind).not.toBe('personal')
+  setPersonalMemorySettings({ ...DEFAULT_PERSONAL_MEMORY_SETTINGS, enabled: false })
+  expect(memorySpaceForConversation(assistant.id)).toBeNull()
   call.close()
 })

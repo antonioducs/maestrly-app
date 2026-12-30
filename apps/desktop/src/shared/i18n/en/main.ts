@@ -209,7 +209,6 @@ export default {
     confirmRespond: 'Approve this in “{{target}}”?\n\n{{preview}}',
     voiceCard: 'Open the conversation to respond on the card.',
     voiceInterrupted: 'The turn was interrupted. Check the conversation before retrying.',
-    realtimeSummary: '(summary: {{request}})',
     confirmAnswer: 'Answer “{{target}}” with this?\n\n{{preview}}',
     confirmAnswerOnce: 'Answer',
     confirmOnce: 'Send',

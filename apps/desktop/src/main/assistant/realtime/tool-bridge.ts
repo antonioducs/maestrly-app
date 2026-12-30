@@ -7,13 +7,11 @@ import type { VoiceReceipt } from '../../../shared/voice-chat'
 import { z } from 'zod'
 import { type AssistantOverview, compactOverview } from '../../../shared/assistant-overview'
 import type { PendingChatQuestion } from '../../../shared/chat'
-import { tFor } from '../../../shared/i18n'
+import { ASSISTANT_VOICE_MARKER } from '../../chat/harness/assistant-role'
 import type { SupportedLocale } from '../../../shared/locale'
 import { toSpeakable } from '../../../shared/speakable'
 import { matchSpokenOption } from '../../../shared/spoken-option'
 
-/** Marks the message as spoken, as the voice of the assistant window does. */
-const VOICE_MARKER = '🎙 '
 export const REALTIME_OVERVIEW_MAX = 3000
 export const REALTIME_REPLY_MAX = 2000
 
@@ -61,7 +59,6 @@ export function realtimeOverviewText(overview: AssistantOverview, now: number, m
   }
 }
 
-const askInput = z.object({ request: z.string().max(1000).optional() }).passthrough()
 const answerInput = z.object({ option: z.string().max(300) }).passthrough()
 
 /** A card the voice can read: one question's first paragraph and its options. */
@@ -96,17 +93,13 @@ export function createRealtimeToolBridge(deps: RealtimeToolBridgeDeps) {
     async call(name: string, args: unknown, request: VoiceRequest): Promise<string> {
       if (name === 'maestrly_overview') return realtimeOverviewText(await deps.overview(), deps.now?.() ?? Date.now())
       if (name === 'ask_assistant') {
-        const parsed = askInput.safeParse(args ?? {})
-        const summary = parsed.success ? parsed.data.request?.trim() : undefined
         const heard = request.heard
           .map((text) => text.trim())
           .filter(Boolean)
           .join(' ')
         if (!heard) return json({ error: "The person's words did not come through. Ask them to say it again." })
-        const context = summary
-          ? `\n\n${tFor(deps.locale(), 'main')('assistant.realtimeSummary', { request: summary })}`
-          : ''
-        return json(await request.sendAsPerson(`${VOICE_MARKER}${heard}${context}`))
+        // Model-written summaries must never become part of a human instruction.
+        return json(await request.sendAsPerson(`${ASSISTANT_VOICE_MARKER} ${heard}`))
       }
       if (name !== 'answer_confirmation') return json({ error: `Unknown tool: ${name}` })
       if (!pending || pending.clickOnly) return json({ error: 'No confirmation is waiting.' })
