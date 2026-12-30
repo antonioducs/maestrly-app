@@ -477,7 +477,9 @@ to leave a message, or “transfer me to Checkout” to direct the next requests
 there. Give the workspace or branch if several names match. Check the
 destination shown in the window. Say “return to the assistant” to resume
 global commands. Transfers are between local conversations. The global
-assistant can still relay messages to remote computers and bots.
+assistant can still relay messages to remote computers and bots. Remote
+computers must support the host chat queue. An older host that lacks queue
+support needs an update before it can receive a relay.
 
 In a Maestro call, ask which tasks are blocked or ask the orchestrator to
 change priorities. A receipt means the instruction reached the conversation
@@ -497,7 +499,15 @@ clears that temporary list. Requests about saved preferences go through the
 chat's usual memory tools when enabled. The global assistant uses personal
 memory and a project chat uses its workspace memory.
 
-The assistant keeps recoverable transcripts on this computer. If sending
+Codex, Claude Agent SDK and Gemini through Antigravity can accept live
+instructions when the running session supports them. Direct API chats use
+the queue. An active prompt hook, a pending approval or an earlier queued
+message can also require a separate turn. A message relayed to Maestro by
+the global assistant waits in its own queue so the current turn keeps its
+dispatch permissions. Transfer the call to address Maestro directly.
+
+The assistant keeps [recoverable transcripts](local-data.md#desktop-voice-recovery)
+on this computer. If sending
 fails, review, edit, resend or discard the text in the assistant. When
 delivery is uncertain, check the destination before retrying. A retry is a
 new request. After a restart, a queued request without a matching saved
