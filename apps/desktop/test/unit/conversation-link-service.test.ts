@@ -22,6 +22,7 @@ import { reserveConversationDispatch, transitionConversationDispatch } from '../
 import {
   getPeerMessage,
   listPeerMessagesInPhases,
+  relationBetween,
   reservePeerMessage,
   transitionPeerMessage,
 } from '../../src/main/conversation-link-store'
@@ -336,6 +337,186 @@ describe('sending messages', () => {
     })
     await service.idle()
     expect(listPeerMessagesInPhases(['queued'])).toHaveLength(1)
+  })
+})
+
+describe('assistant messages to a running conversation', () => {
+  const assistant = () => human(source, { isAssistant: true })
+  const input = () => ({ conversationId: other, message: 'Include the test results.' })
+  const yes = async () => true
+
+  it('steers once after admission and dedupe with the journal identity and sender attribution', async () => {
+    const trySteerAssistantMessage = vi.fn(async () => 'accepted' as const)
+    const { service, deps } = harness({ isRunning: () => true, trySteerAssistantMessage })
+    const confirm = vi.fn(async () => false)
+    const admit = vi.fn(yes)
+    const send = () => service.send(assistant(), input(), confirm, admit)
+    const first = await send()
+    expect(first).toMatchObject({ status: 'delivered', note: expect.stringContaining('steering') })
+    const messageId = first.ok && first.messageId
+    expect(trySteerAssistantMessage).toHaveBeenCalledWith({
+      conversationId: other,
+      messageId,
+      text: input().message,
+      fromConversationId: source,
+      fromConversationName: 'Source',
+    })
+    expect(await send()).toMatchObject({ status: 'delivered', messageId, replayed: true })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(admit).toHaveBeenCalledTimes(2)
+    expect(trySteerAssistantMessage).toHaveBeenCalledOnce()
+    expect(relationBetween(source, other)).toBe('linked')
+    restartDb()
+    await service.reconcile()
+    await service.idle()
+    expect(deps.startPeerTurn).not.toHaveBeenCalled()
+  })
+
+  it('refuses a decline, an expired turn and a target archived during confirmation before journaling', async () => {
+    const trySteerAssistantMessage = vi.fn(async () => 'accepted' as const)
+    const { service, deps } = harness({ isRunning: () => true, trySteerAssistantMessage })
+    expect(await service.send(assistant(), input(), yes, async () => false)).toMatchObject({ code: 'declined' })
+    const expired = {
+      ...assistant(),
+      assertCurrent: () => {
+        throw new Error('ended')
+      },
+    }
+    expect(await service.send(expired, input(), yes, yes)).toMatchObject({ code: 'turn-ended' })
+    expect(
+      await service.send(assistant(), input(), yes, async () => {
+        setConversationArchived(other, true)
+        return true
+      })
+    ).toMatchObject({ code: 'archived' })
+    expect(trySteerAssistantMessage).not.toHaveBeenCalled()
+    expect(deps.startPeerTurn).not.toHaveBeenCalled()
+    expect(listPeerMessagesInPhases(['queued', 'delivered', 'failed'])).toEqual([])
+  })
+
+  it('keeps normal sends, linked turns, reportBack, reports and idle targets on the peer path', async () => {
+    const trySteerAssistantMessage = vi.fn(async () => 'accepted' as const)
+    const { service, deps } = harness({ isRunning: (id) => id !== child, trySteerAssistantMessage })
+    await service.send(human(), input(), yes)
+    await service.send(linked(source, other, 1, { isAssistant: true }), input(), yes, yes)
+    await service.send(assistant(), { ...input(), reportBack: true }, yes, yes)
+    await service.report(linked(source, other, 1, { isAssistant: true }), { message: 'Report' })
+    await service.send(assistant(), { ...input(), conversationId: child }, yes, yes)
+    expect(trySteerAssistantMessage).not.toHaveBeenCalled()
+    expect(peerCalls(deps).map((entry) => entry.kind)).toEqual(['message', 'message', 'message', 'report', 'message'])
+    expect(peerCalls(deps)[2].onOutcome).toBeTypeOf('function')
+  })
+
+  it('keeps a concurrent message behind a steer and drains a safe fallback in order', async () => {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const trySteerAssistantMessage = vi.fn(async () => {
+      await wait
+      return 'target-unavailable' as const
+    })
+    const { service, deps } = harness({ isRunning: () => true, trySteerAssistantMessage })
+    const send = () => service.send(assistant(), input(), yes, yes)
+    const first = send()
+    await vi.waitFor(() => expect(trySteerAssistantMessage).toHaveBeenCalledOnce())
+    expect(await send()).toMatchObject({ code: 'delivery-uncertain' })
+    expect(await service.send(assistant(), { ...input(), message: 'Second' }, yes, yes)).toMatchObject({
+      status: 'queued',
+    })
+    await service.reconcile()
+    expect(deps.startPeerTurn).not.toHaveBeenCalled()
+    vi.mocked(deps.startPeerTurn).mockResolvedValueOnce({ ok: false, error: 'busy' })
+    release()
+    const result = await first
+    expect(result).toMatchObject({ status: 'queued' })
+    await service.idle()
+    expect(trySteerAssistantMessage).toHaveBeenCalledOnce()
+    expect(peerCalls(deps).map((item) => item.body)).toEqual([input().message, input().message, 'Second'])
+    expect(peerCalls(deps)[1]).toMatchObject({
+      messageId: result.ok && result.messageId,
+      fromConversationId: source,
+      hop: 1,
+    })
+    expect(listPeerMessagesInPhases(['delivered'])).toHaveLength(2)
+  })
+
+  it.each(['uncertain', 'exception'])('does not link or retry after %s, even across restart', async (outcome) => {
+    const trySteerAssistantMessage = vi.fn(async () => {
+      if (outcome === 'exception') throw new Error('timeout')
+      return 'uncertain' as const
+    })
+    const { deps, service } = harness({ isRunning: () => true, trySteerAssistantMessage })
+    const result = await service.send(assistant(), input(), yes, yes)
+    expect(result).toMatchObject({ code: 'delivery-uncertain', error: expect.stringContaining('Do not resend') })
+    expect(relationBetween(source, other)).toBeNull()
+    restartDb()
+    const recovered = createConversationLinkService(deps)
+    await recovered.reconcile()
+    await recovered.idle()
+    expect(await recovered.send(assistant(), input(), yes, yes)).toEqual(result)
+    expect(trySteerAssistantMessage).toHaveBeenCalledOnce()
+    expect(deps.startPeerTurn).not.toHaveBeenCalled()
+  })
+
+  it('releases the queue on a steering timeout and ignores a late fallback request', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: () => void
+      const pending = new Promise<'target-unavailable'>((resolve) => {
+        finish = () => resolve('target-unavailable')
+      })
+      const { service, deps } = harness({ isRunning: () => true, trySteerAssistantMessage: () => pending })
+      const first = service.send(assistant(), input(), yes, yes)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await service.send(assistant(), { ...input(), message: 'Next' }, yes, yes)).toMatchObject({
+        status: 'queued',
+      })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await first).toMatchObject({ code: 'delivery-uncertain' })
+      await service.idle()
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(peerCalls(deps).map((item) => item.body)).toEqual(['Next'])
+      expect(listPeerMessagesInPhases(['queued'])).toEqual([])
+      expect(listPeerMessagesInPhases(['failed']).map((record) => record.body)).toEqual([input().message])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the existing peer queue when the engine has no steering support', async () => {
+    const { service, deps } = harness({ isRunning: () => true })
+    vi.mocked(deps.startPeerTurn).mockResolvedValueOnce({ ok: false, error: 'busy' })
+    expect(await service.send(assistant(), input(), yes, yes)).toMatchObject({ status: 'queued' })
+    await service.idle()
+    expect(listPeerMessagesInPhases(['delivered'])).toHaveLength(1)
+  })
+
+  it('recovers an already admitted fallback without starting it again', async () => {
+    const { service, deps } = harness({
+      isRunning: () => true,
+      trySteerAssistantMessage: async () => 'target-unavailable',
+    })
+    vi.mocked(deps.startPeerTurn).mockResolvedValue({ ok: false, error: 'chat-unavailable' })
+    const result = await service.send(assistant(), input(), yes, yes)
+    await service.idle()
+    if (!result.ok || !result.messageId) throw new Error('missing journal id')
+    say(other, 'user', input().message, {
+      source: 'conversation-message',
+      peer: {
+        messageId: result.messageId,
+        fromConversationId: source,
+        fromConversationName: 'Source',
+        kind: 'message',
+      },
+    })
+    restartDb()
+    const recovered = harness()
+    await recovered.service.reconcile()
+    await recovered.service.idle()
+    expect(getPeerMessage(result.messageId)?.phase).toBe('delivered')
+    expect(recovered.deps.startPeerTurn).not.toHaveBeenCalled()
   })
 })
 

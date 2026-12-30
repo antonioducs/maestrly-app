@@ -31,6 +31,8 @@ export type ConversationLinkErrorCode =
   | 'declined'
   | 'no-source'
   | 'delivery-failed'
+  /** The target may already have received the message. Do not retry. */
+  | 'delivery-uncertain'
 
 const conversationId = z
   .string()
@@ -166,8 +168,7 @@ export type ConversationSendResult =
   | ConversationLinkError
 
 export type ConversationWaitResult =
-  | { ok: true; status: 'idle' | 'timeout'; result: ConversationReadResult }
-  | ConversationLinkError
+  { ok: true; status: 'idle' | 'timeout'; result: ConversationReadResult } | ConversationLinkError
 
 /** Individual author retained even when several results start one turn. */
 export interface MaestroReturnOrigin {
