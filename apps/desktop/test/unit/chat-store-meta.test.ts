@@ -726,6 +726,9 @@ describe('chat-store: final review-loop summary stays outside the main context',
     expect(runnerContextHistory(conv.id, {}).map((m) => m.id)).toEqual(['main-a'])
     // The main resume boundary remains the manual turn.
     expect(lastConversationContextMessage(conv.id)?.id).toBe('main-a')
+    const metadata = lastConversationContextMessage(conv.id, { metadataOnly: true })
+    expect(metadata).toMatchObject({ id: 'main-a', usage: { contextInput: 40_000 } })
+    expect(metadata).not.toHaveProperty('parts')
     // Never classify this as an isolated or interrupted execution.
     expect(listExecutionContextMessages(conv.id, 'rl_1')).toEqual([])
     expect(listInterruptedExecutionAssistantMessages(conv.id)).toEqual([])

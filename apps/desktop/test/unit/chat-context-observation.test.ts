@@ -6,6 +6,7 @@ import { resources } from '../../src/shared/i18n/resources'
 import {
   compactionStatusText,
   contextMeterReading,
+  contextMeterText,
   formatContextTokens,
   selectContextObservation,
 } from '../../src/renderer/components/chat/context-observation'
@@ -360,6 +361,21 @@ describe('localized compaction presentation', () => {
   void i18n.init({ resources, lng: 'en', fallbackLng: 'en', initAsync: false, defaultNS: 'chat' })
   const en = i18n.getFixedT('en', 'chat')
   const pt = i18n.getFixedT('pt-BR', 'chat')
+
+  it('labels oversized estimates as history and keeps measured occupancy visible', () => {
+    const projected = {
+      ...history,
+      contextProjection: { ...history.contextProjection!, usedTokens: 12_742_413, modelContextWindow: 475_000 },
+    }
+    const reading = contextMeterReading(projected, null, undefined, model)
+    expect(contextMeterText(reading, pt)).toMatchObject({ label: 'Histórico ~13M · Janela 475.0k', pct: null })
+    expect(contextMeterText(reading, en).description).toContain('before reduction')
+    const observed = (usedTokens: number, quality: 'measured' | 'estimated') =>
+      contextMeterReading(projected, null, snapshot({ usedTokens, quality, modelContextWindow: 475_000 }), model)
+    expect(contextMeterText(observed(12_742_413, 'estimated'), en).label).toBe('History ~13M · Window 475.0k')
+    expect(contextMeterText(observed(36_000, 'measured'), pt).label).toBe('36.0k/475.0k 7.6%')
+    expect(contextMeterText(observed(500_000, 'measured'), pt).label).toBe('500.0k/475.0k 105.3%')
+  })
 
   it('separates chunk progress, consolidation, and native compaction', () => {
     expect(compactionStatusText(progress(), en).label).toBe('Compacting — step 3/5')

@@ -73,7 +73,12 @@ import {
   nativeSeedContextText,
   renderNativeSeedTranscript,
 } from '../message'
-import { estimateTextTokens, portableContextLoad, type PortableSummaryProgress } from '../portable-context'
+import {
+  estimatePortablePartsTokens,
+  estimateTextTokens,
+  portableContextLoad,
+  type PortableSummaryProgress,
+} from '../portable-context'
 import { createContextProgressPublisher, type ContextSample } from '../context-progress'
 import { CODEX_TRANSFER_MAX_CHARACTERS } from '../native-transfer'
 import { redactTokens } from '../../pii-scrub'
@@ -156,7 +161,12 @@ import {
   historyWithCurrentAssistant,
   type PreparedBackgroundCompaction,
 } from '../background-compaction/runner'
-import { runnerContextHistory, upsertChatMessage, type StoredChatMessage } from '../chat-store'
+import {
+  lastConversationContextTurn,
+  runnerContextHistory,
+  upsertChatMessage,
+  type StoredChatMessage,
+} from '../chat-store'
 import { deleteGeneratedImages, saveGeneratedImage, type StoredGeneratedImage } from '../generated-images'
 import {
   emitGeneratedImagePart,
@@ -387,6 +397,8 @@ export interface RunCodexSubscriptionChatArgs {
   onModelContextWindow?: (contextWindow: number, requestedNominal?: number | null) => void
   /** Effective window used by the host to anticipate portable compaction during the turn. */
   contextWindow?: number
+  /** Admission budgeted the native measurement only. Recheck the portable payload if resume falls through. */
+  preflightedResume?: boolean
   /** Nominal window requested from the runtime when the catalog advertises configurability. */
   requestedContextWindow?: number | null
   /** Summarize persisted Maestrly history and return the new portable boundary. */
@@ -560,13 +572,18 @@ function positiveContextWindow(value: unknown): number {
 }
 
 /** Checks the full text sent to a fresh Codex thread against Maestrly's shared 90% admission policy. */
-function replayFitsContextWindow(transcript: string, pendingText: string, contextWindow: number): boolean {
+function replayFitsContextWindow(
+  transcript: string,
+  pendingText: string,
+  contextWindow: number,
+  pendingTokens = 0
+): boolean {
   if (nativeSeedContextText(transcript).length + pendingText.length + 2 > CODEX_TRANSFER_MAX_CHARACTERS) return false
   if (contextWindow <= 0) return true
   const load = portableContextLoad(
     contextWindow,
     estimateTextTokens(nativeSeedContextText(transcript)),
-    estimateTextTokens(pendingText)
+    Math.max(estimateTextTokens(pendingText), pendingTokens)
   )
   return !load.shouldCompact
 }
@@ -2441,15 +2458,31 @@ export async function runCodexSubscriptionChat(
     throw new Error('Maestrly Ultra sentinel must be resolved before calling the Codex app-server')
   }
   const responseStartedAt = args.responseStartedAt ?? Date.now()
-  let history = runnerContextHistory(args.conversationId, {
+  const historyScope = {
     ephemeralSession: args.ephemeralSession,
     executionScope: args.messageMeta?.executionScope,
-  })
-  const currentUser = history.at(-1)
+  }
+  // A resumed thread needs only its anchor and the new request. Bound any later replay to the
+  // turn's starting position so it cannot pick up the streaming assistant or later steering twice.
+  const tail = args.ephemeralSession ? null : lastConversationContextTurn(args.conversationId)
+  let history = args.ephemeralSession ? runnerContextHistory(args.conversationId, historyScope) : null
+  const currentUser = tail?.current ?? history?.at(-1)
   if (currentUser?.role !== 'user') {
     settleInitialLeaseAsOther()
     throw new Error('Current user message was not persisted')
   }
+  const previousMessageId = tail?.previousMessageId ?? null
+  const loadHistory = (): StoredChatMessage[] => {
+    if (history) return history
+    if (!previousMessageId) return [currentUser]
+    const loaded = runnerContextHistory(args.conversationId, { ...historyScope, throughSeq: tail?.seq })
+    if (loaded.at(-1)?.id !== currentUser.id || loaded.at(-2)?.id !== previousMessageId) {
+      throw new Error('Codex turn history changed before replay')
+    }
+    history = loaded
+    return history
+  }
+  const seedHistory = () => loadHistory().filter((message) => message.id !== currentUser.id)
 
   let currentClient = args.client
   let releaseCurrentClient = currentClient.retain?.() ?? (() => {})
@@ -2628,7 +2661,7 @@ export async function runCodexSubscriptionChat(
   ]
   let assistantHistoryIndex: number | null = null
   const liveHistory = (): StoredChatMessage[] =>
-    historyWithCurrentAssistant(history, messages[0] as StoredChatMessage, assistantHistoryIndex)
+    historyWithCurrentAssistant(loadHistory(), messages[0] as StoredChatMessage, assistantHistoryIndex)
   // Steering user messages are persisted after the in-progress assistant row. The binding follows the latest
   // accepted portable anchor so the next turn can still resume the same native thread.
   let lastBindingMessageId: string = assistantId
@@ -2688,10 +2721,7 @@ export async function runCodexSubscriptionChat(
         conversationId: args.conversationId,
         assistantMessageId: assistantId,
         prepared,
-        scope: {
-          ephemeralSession: args.ephemeralSession,
-          executionScope: args.messageMeta?.executionScope,
-        },
+        scope: historyScope,
       })
       history = activated.history
       messages = [activated.assistant]
@@ -2845,7 +2875,7 @@ export async function runCodexSubscriptionChat(
   // and code-mode models receive screenshot images as MCP content items.
   let hostMcpConfig: Record<string, unknown> | null = null
   try {
-    dynamic = await buildDynamicTools(args, state, () => history, videoReader, nativeSettings)
+    dynamic = await buildDynamicTools(args, state, loadHistory, videoReader, nativeSettings)
     const hostedSpecs = dynamic.declarations.filter((spec) => CODEX_HOST_MCP_TOOL_NAMES.has(spec.name))
     if (hostedSpecs.length) {
       try {
@@ -2994,12 +3024,11 @@ export async function runCodexSubscriptionChat(
   const existing = getCodexThreadBinding(args.conversationId)
   const existingThreadId = existing?.threadId
   const existingAccountId = existing?.accountId ?? threadAccountId
-  const previousMessage = history.at(-2) ?? null
   const canResume =
     !args.ephemeralSession &&
     bindingCanResume(
       existing,
-      previousMessage?.id ?? null,
+      previousMessageId,
       signature,
       instructionHash,
       runtimeProfile.modelHarnessProfileId,
@@ -3706,7 +3735,7 @@ export async function runCodexSubscriptionChat(
     }
     const selectableAgentNames = dynamic.agents.map((agent) => agent.name)
     const subagentTurnState = createExplicitSubagentTurnState(
-      detectExplicitSubagentsForTurn(history, selectableAgentNames),
+      detectExplicitSubagentsForTurn([currentUser], selectableAgentNames),
       selectableAgentNames
     )
     state.runTask = async (input, toolCallId, signal, update) => {
@@ -5403,8 +5432,58 @@ export async function runCodexSubscriptionChat(
     }
     args.signal.addEventListener('abort', onAbort, { once: true })
     try {
-      // Preserve the full portable history; transport limits are checked without clipping below.
-      const seedTranscript = seeded ? renderSeed(history.slice(0, -1)) : ''
+      const commitReplaySummary = (
+        compacted: NonNullable<Awaited<ReturnType<typeof compactPortableHistory>>>
+      ): void => {
+        // A background candidate carries no usage; a positional compaction made for this turn carries its bill.
+        carryCompactorUsage(compacted.usage)
+        if (compacted.prepared) {
+          activatePrepared(compacted.prepared)
+        } else {
+          apply(
+            {
+              kind: 'compaction',
+              messageId: assistantId,
+              partId: randomUUID(),
+              text: compacted.summary.trim(),
+              strategy: 'summary',
+              usage: withSubagentUsage(mainUsage(null), childUsage, args.selection.providerId, externalSubagentUsage),
+            },
+            true
+          )
+        }
+      }
+
+      // A matching account, anchor and harness predict a resume, but tools, instructions or the
+      // server-side thread may have changed. A fresh thread needs its own admission check.
+      let seedTranscript = seeded ? renderSeed(seedHistory()) : ''
+      if (args.preflightedResume && seedTranscript) {
+        if (!portableContextWindow) throw new Error('Codex replacement thread has no known context window')
+        const pendingText = renderSeed([currentUser])
+        const pendingTokens = estimatePortablePartsTokens(currentUser.parts) + 16
+        const fits = () => replayFitsContextWindow(seedTranscript, pendingText, portableContextWindow, pendingTokens)
+        if (!fits()) {
+          chatDiag({
+            kind: 'codex-subscription-replacement-compaction',
+            conv: args.conversationId,
+            reason: canResume ? 'resume-failed' : 'incompatible',
+            contextWindow: portableContextWindow,
+            seedCharacters: seedTranscript.length,
+          })
+          if (!args.compactHistory) throw new Error('Codex replacement thread requires context compaction')
+          let compacted: Awaited<ReturnType<typeof compactPortableHistory>>
+          try {
+            compacted = await compactPortableHistory()
+          } catch (error) {
+            carryFailedCompactorUsage(error)
+            throw error
+          }
+          if (!compacted?.summary.trim()) throw new Error('Codex replacement thread compaction failed')
+          commitReplaySummary(compacted)
+          seedTranscript = renderSeed(liveHistory().filter((message) => message.id !== currentUser.id))
+          if (!fits()) throw new Error('Codex replacement context remains too large after compaction')
+        }
+      }
       let input = currentUserInputs(currentUser, seedTranscript, currentDropImages, {
         supportsAudio: currentSupportsAudio,
         supportsVideo: currentSupportsVideo,
@@ -5516,7 +5595,7 @@ export async function runCodexSubscriptionChat(
         } else {
           // A failover always creates a fresh thread. Even when the original attempt resumed a native thread,
           // the fallback account cannot see that server-side history and must receive the portable seed.
-          seedTranscript = renderSeed(history.slice(0, -1))
+          seedTranscript = renderSeed(seedHistory())
         }
         const pendingReplayText = useOriginalInput ? renderSeed([currentUser]) : PORTABLE_CONTINUE_PROMPT
         const replayNeedsCompaction =
@@ -5545,29 +5624,8 @@ export async function runCodexSubscriptionChat(
             throw compactError
           }
           const summary = compacted?.summary.trim()
-          if (summary) {
-            // A background candidate carries no usage; a positional compaction made for this turn carries its bill.
-            carryCompactorUsage(compacted?.usage)
-            if (compacted?.prepared) {
-              activatePrepared(compacted.prepared)
-            } else {
-              apply(
-                {
-                  kind: 'compaction',
-                  messageId: assistantId,
-                  partId: randomUUID(),
-                  text: summary,
-                  strategy: 'summary',
-                  usage: withSubagentUsage(
-                    mainUsage(null),
-                    childUsage,
-                    args.selection.providerId,
-                    externalSubagentUsage
-                  ),
-                },
-                true
-              )
-            }
+          if (compacted && summary) {
+            commitReplaySummary(compacted)
             if (useOriginalInput) {
               seedTranscript = renderSeed(liveHistory().filter((message) => message.id !== currentUser.id))
             } else {

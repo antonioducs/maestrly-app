@@ -54,7 +54,7 @@ export function toolOutputStub(part: ToolPart, reason: 'removed' | 'duplicate' =
   return `[tool ${bareName(part.toolName)} ${argsPreview(part.input)} → ${status}, ${lines} lines, ${text.length} chars; ${note}]`
 }
 
-/** Ids of the messages from the latest `turns` user messages on: their tool results are never pruned. */
+/** Ids of the messages from the latest `turns` user messages on, protected from stored pruning. */
 export function protectedRecentMessageIds(messages: readonly ChatMessage[], turns = PROTECTED_USER_TURNS): Set<string> {
   let seen = 0
   let from = 0
@@ -78,39 +78,44 @@ export interface ToolPruneTarget {
 /**
  * Plans which older tool outputs the model stops receiving. `stub` replaces each one of at least 1k characters by a
  * one-line description; `clip` (for the summarizer's input) keeps its head and tail. In both modes an output repeated
- * later is reduced to a note. Recent turns, unfinished tools, plans, to-do lists and questions are never touched.
+ * later is reduced to a note. A summary can limit how much completed output the recent turns protect, newest first.
+ * This limit never applies to persisted stubs, unfinished tools, plans, to-do lists or questions.
  */
 export function planToolPruning(
   messages: readonly ChatMessage[],
-  opts: { protectedIds: ReadonlySet<string>; mode: 'stub' | 'clip' }
+  opts: { protectedIds: ReadonlySet<string>; mode: 'stub' | 'clip'; recentOutputBytes?: number }
 ): ToolPruneTarget[] {
   const targets: ToolPruneTarget[] = []
   const later = new Set<string>()
+  let remaining = opts.mode === 'clip' ? opts.recentOutputBytes : undefined
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
+    const recent = opts.protectedIds.has(message.id)
     for (let partIndex = message.parts.length - 1; partIndex >= 0; partIndex -= 1) {
       const part = message.parts[partIndex]
       if (part.type !== 'tool') continue
       const identity = outputIdentity(part)
-      const prunable =
-        !opts.protectedIds.has(message.id) && !PROTECTED_TOOLS.has(bareName(part.toolName)) && !part.contextStub
-      const text = outputText(part)
-      if (prunable && text != null) {
-        const duplicate = identity != null && later.has(identity)
-        const stub = duplicate
-          ? toolOutputStub(part, 'duplicate')
-          : text.length < PRUNE_MIN_OUTPUT_CHARS
-            ? null
-            : opts.mode === 'stub'
-              ? toolOutputStub(part)
-              : text.length > SUMMARY_TOOL_OUTPUT_CHARS
-                ? clipMiddle(text, SUMMARY_TOOL_OUTPUT_CHARS, '\n… older output clipped for the summary …\n')
-                : null
-        if (stub != null && stub.length < text.length) {
-          targets.push({ messageId: message.id, partId: part.id, stub, savedChars: text.length - stub.length })
-        }
-      }
+      const duplicate = identity != null && later.has(identity)
       if (identity) later.add(identity)
+      const text = outputText(part)
+      if (text == null || PROTECTED_TOOLS.has(bareName(part.toolName)) || part.contextStub) continue
+      if (recent) {
+        if (remaining == null || part.state.status !== 'completed') continue
+        remaining -= Buffer.byteLength(text, 'utf8')
+        if (remaining >= 0) continue
+      }
+      const stub = duplicate
+        ? toolOutputStub(part, 'duplicate')
+        : text.length < PRUNE_MIN_OUTPUT_CHARS
+          ? null
+          : opts.mode === 'stub'
+            ? toolOutputStub(part)
+            : text.length > SUMMARY_TOOL_OUTPUT_CHARS
+              ? clipMiddle(text, SUMMARY_TOOL_OUTPUT_CHARS, '\n… older output clipped for the summary …\n')
+              : null
+      if (stub != null && stub.length < text.length) {
+        targets.push({ messageId: message.id, partId: part.id, stub, savedChars: text.length - stub.length })
+      }
     }
   }
   return targets.reverse()

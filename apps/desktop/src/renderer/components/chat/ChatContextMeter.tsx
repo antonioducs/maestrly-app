@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 import { useHostApi } from '@/lib/hosts/host-context'
 import { estimatedCostOfUsage, usageMetaForModel } from '../../../shared/chat'
 import type { ChatContextSnapshot, ChatHistoryStats, ChatModelMeta } from '../../../shared/chat'
-import { contextMeterReading, formatContextTokens as fmt } from './context-observation'
+import { contextMeterReading, contextMeterText, formatContextTokens as fmt } from './context-observation'
 
 const fmtCost = (c: number): string =>
   c >= 1 ? `$${c.toFixed(2)}` : c >= 0.01 ? `$${c.toFixed(3)}` : `$${c.toFixed(4)}`
@@ -154,8 +154,7 @@ export function ChatContextMeter({
 
   if (context.used === 0 && !context.observation) return null
 
-  const win = context.window
-  const pct = win && !context.unknown ? context.used / win : null
+  const { label, description, pct } = contextMeterText(context, t)
 
   const hasPricing = stats.costAvailable && stats.cost > 0
 
@@ -163,26 +162,7 @@ export function ChatContextMeter({
 
   const activeLimit = info?.limit != null && ceiling != null && info.limit < ceiling ? info.limit : null
   const tip =
-    (context.unknown
-      ? t('meter.unknownContextTip') +
-        (win ? t('meter.unknownContextWindowSuffix', { win: fmt(win) }) : '') +
-        t('meter.transcriptFloor', { used: fmt(context.used) })
-      : t(
-          context.observation
-            ? context.quality === 'measured'
-              ? 'meter.lastMeasuredContext'
-              : 'meter.lastEstimatedContext'
-            : context.quality === 'estimated'
-              ? 'meter.nextRequestEstimate'
-              : 'meter.contextTip',
-          { used: fmt(context.used) }
-        ) + (win ? t('meter.contextWindowSuffix', { win: fmt(win), pct: ((pct ?? 0) * 100).toFixed(1) }) : '')) +
-    (context.observation && context.projection
-      ? '\n' +
-        (context.projection.occupancyUnknown
-          ? t('meter.nextRequestUnknown')
-          : t('meter.nextRequestEstimate', { used: fmt(context.projection.usedTokens) }))
-      : '') +
+    description +
     (activeLimit != null ? t('meter.limitBadge', { limit: fmt(activeLimit), ceiling: fmt(ceiling as number) }) : '') +
     (hasPricing
       ? t('meter.costTip', { cost: fmtCost(stats.cost), in: fmt(stats.totalIn), out: fmt(stats.totalOut) }) +
@@ -193,11 +173,7 @@ export function ChatContextMeter({
   return (
     <div className="relative" ref={ref}>
       <ChatContextMeterDisplay
-        text={`${
-          context.unknown
-            ? t('meter.unknownContext')
-            : `${context.quality === 'estimated' ? '~' : ''}${fmt(context.used)}${win ? `/${fmt(win)}` : ''}${pct != null ? ` ${(pct * 100).toFixed(1)}%` : ` ${t('meter.tokenUnit')}`}`
-        }${hasPricing ? ` · ~${fmtCost(stats.cost)}` : ''}`}
+        text={label + (hasPricing ? ` · ~${fmtCost(stats.cost)}` : '')}
         title={canLimit ? tip + '\n\n' + t('meter.limitButtonTitle') : tip}
         pct={pct}
         activeLimit={activeLimit != null}

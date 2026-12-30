@@ -108,6 +108,7 @@ import { addProvider } from '../../src/main/chat/catalog'
 import { chatHistoryStats, getChatMessage, listChatMessages, upsertChatMessage } from '../../src/main/chat/chat-store'
 import {
   compactReserved,
+  retryBackgroundCompaction,
   startManualCompaction,
   chatRuntimeState,
   registerChatIpc,
@@ -1021,6 +1022,46 @@ describe('service-owned compaction progress', () => {
       })
     }
 
+    it('pauses overlapping preparation but folds its ready prefix during foreground compaction', async () => {
+      await prepare()
+      appendDelta()
+      upsertChatMessage({
+        id: 'later',
+        conversationId,
+        role: 'assistant',
+        model: largeModel(),
+        createdAt: 12,
+        finishReason: 'stop',
+        parts: [{ type: 'text', id: 'later-text', text: 'y'.repeat(310_000) }],
+      })
+      let background!: AbortSignal
+      h.generateText.mockImplementationOnce(({ abortSignal }: { abortSignal: AbortSignal }) => {
+        background = abortSignal
+        return new Promise((_, reject) => abortSignal.addEventListener('abort', () => reject(abortSignal.reason)))
+      })
+      chatRuntimeState(conversationId)
+      await vi.waitFor(() => expect(background?.aborted).toBe(false))
+      let release!: () => void
+      h.generateText.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          release = () => resolve(success('FOREGROUND_SUMMARY'))
+        })
+      )
+      const result = manualCompaction()
+      try {
+        await vi.waitFor(() => expect(release).toBeDefined())
+        expect(background.aborted).toBe(true)
+        expect(chatRuntimeState(conversationId).backgroundCompaction?.status).toBe('paused')
+        expect(await retryBackgroundCompaction(conversationId)).toEqual({ ok: false, error: 'busy' })
+        expect(h.generateText.mock.calls[1][0].prompt).toContain('PREPARED_SUMMARY')
+        expect(h.generateText.mock.calls[1][0].prompt).not.toContain('EARLY_SOURCE_MARKER')
+      } finally {
+        release?.()
+      }
+      expect(await result).toMatchObject({ ok: true })
+      expect(new BackgroundCompactionStore().get(conversationId)?.work).toBeNull()
+    })
+
     it('folds the prepared summary with only the newer suffix on manual compaction', async () => {
       await prepare()
       appendDelta()
@@ -1092,6 +1133,44 @@ describe('service-owned compaction progress', () => {
       expect(prompts()).toContain('DELTA_ASSISTANT_MARKER')
       expect(prompts()).not.toContain('EARLY_SOURCE_MARKER')
       expect(compactionTexts()).toEqual(['FOLDED_SUMMARY'])
+    })
+
+    it('does not start a second preparation on a view remount during automatic preflight', async () => {
+      const handlers = await prepare()
+      await handlers.get('chat:set-selection')!({ sender: wc } as never, conversationId, {
+        ...model,
+        modelId: 'small-model',
+      })
+      // Let the last ready-state read finish scheduling against the previous history.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      appendDelta()
+      // More than one interval of new content, enough to schedule another round on remount.
+      upsertChatMessage({
+        ...getChatMessage(conversationId, 'delta-assistant')!,
+        parts: [{ type: 'text', id: 'delta-assistant-text', text: 'y'.repeat(310_000) }],
+      })
+      let release!: () => void
+      h.generateText.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          release = () => resolve(success(structuredSummary('FOREGROUND_ONLY')))
+        })
+      )
+      const sending = handlers.get('chat:send')!({ sender: wc } as never, { conversationId, text: 'Continue' })
+      try {
+        await vi.waitFor(() => expect(release).toBeDefined())
+        expect(chatRuntimeState(conversationId).compacting).toBe(true)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(h.generateText).toHaveBeenCalledOnce()
+        expect(prompts()).toContain('PREPARED_SUMMARY')
+        expect(prompts()).not.toContain('EARLY_SOURCE_MARKER')
+        expect(new BackgroundCompactionStore().get(conversationId)?.work).toBeNull()
+      } finally {
+        release?.()
+        await sending
+      }
+      expect(await sending).toMatchObject({ ok: true })
+      await vi.waitFor(() => expect(chatRuntimeState(conversationId).streaming).toBe(false))
+      expect(compactionTexts()).toEqual([structuredSummary('FOREGROUND_ONLY')])
     })
 
     it('falls back to the full active history when the prepared source changed', async () => {

@@ -1024,18 +1024,22 @@ export function listVisibleConversationMessagePage(
 /**
  * Transcript of ONE isolated review-loop execution. Only that iteration's messages.
  */
-export function listExecutionContextMessages(conversationId: string, executionId: string): StoredChatMessage[] {
+export function listExecutionContextMessages(
+  conversationId: string,
+  executionId: string,
+  opts?: { throughSeq?: number }
+): StoredChatMessage[] {
   if (!executionId) return []
   return (
     getDb()
       .prepare(
         `SELECT * FROM chat_messages
-         WHERE conversation_id = ?
+         WHERE conversation_id = ? AND seq <= ?
            AND ${EXECUTION_SCOPE_REVIEW_LOOP_SQL}
            AND json_extract(meta_json, '$.executionScope.executionId') = ?
          ORDER BY seq ASC`
       )
-      .all(conversationId, executionId) as any[]
+      .all(conversationId, opts?.throughSeq ?? Number.MAX_SAFE_INTEGER, executionId) as any[]
   ).map(rowToMessage)
 }
 
@@ -1050,12 +1054,14 @@ export function runnerContextHistory(
   opts: {
     ephemeralSession?: boolean
     executionScope?: ChatExecutionScope
+    /** Last row available at turn entry, when reading after the assistant started streaming. */
+    throughSeq?: number
   } = {}
 ): StoredChatMessage[] {
   if (opts.ephemeralSession && opts.executionScope?.kind === 'review-loop') {
-    return listExecutionContextMessages(conversationId, opts.executionScope.executionId)
+    return listExecutionContextMessages(conversationId, opts.executionScope.executionId, opts)
   }
-  return listActiveConversationContextMessages(conversationId)
+  return listActiveConversationContextMessages(conversationId, opts)
 }
 
 /** Whether the conversation has any main-context message. */
@@ -1174,41 +1180,91 @@ function portableMarkerBelow(hints: Map<string, MarkerHint>, conversationId: str
  * apart (a turn's own message) still finds, in the rest, what it found in the whole context. Without a marker, every
  * main-context message.
  */
-export function listActiveConversationContextMessages(conversationId: string): StoredChatMessage[] {
+export function listActiveConversationContextMessages(
+  conversationId: string,
+  opts?: { throughSeq?: number }
+): StoredChatMessage[] {
   chatStoreCachesCurrent()
   const db = getDb()
   const newest = db
     .prepare(
-      `SELECT seq FROM chat_messages WHERE conversation_id = ? AND ${CONVERSATION_CONTEXT_SQL} ORDER BY seq DESC LIMIT 1`
+      `SELECT seq FROM chat_messages
+       WHERE conversation_id = ? AND seq <= ? AND ${CONVERSATION_CONTEXT_SQL}
+       ORDER BY seq DESC LIMIT 1`
     )
-    .get(conversationId) as { seq: number } | undefined
+    .get(conversationId, opts?.throughSeq ?? Number.MAX_SAFE_INTEGER) as { seq: number } | undefined
   if (!newest) return []
-  const marker = portableMarkerBelow(
-    contextStarts,
-    conversationId,
-    `AND ${CONVERSATION_CONTEXT_SQL}`,
-    Number(newest.seq)
-  )
-  if (!marker) return listConversationContextMessages(conversationId)
+  const topSeq = Number(newest.seq)
+  const marker = portableMarkerBelow(contextStarts, conversationId, `AND ${CONVERSATION_CONTEXT_SQL}`, topSeq)
   return (
     db
       .prepare(
-        `SELECT * FROM chat_messages WHERE conversation_id = ? AND seq >= ? AND ${CONVERSATION_CONTEXT_SQL} ORDER BY seq ASC`
+        `SELECT * FROM chat_messages
+         WHERE conversation_id = ? AND seq BETWEEN ? AND ? AND ${CONVERSATION_CONTEXT_SQL}
+         ORDER BY seq ASC`
       )
-      .all(conversationId, marker.seq) as any[]
+      .all(conversationId, marker?.seq ?? Number.MIN_SAFE_INTEGER, topSeq) as any[]
   ).map(rowToMessage)
 }
 
-/** Last main-context message (bindings/resume use this, NOT the full transcript). */
-export function lastConversationContextMessage(conversationId: string): StoredChatMessage | undefined {
-  const row = getDb()
+export interface ConversationContextTurnTail {
+  current: StoredChatMessage
+  seq: number
+  previousMessageId: string | null
+}
+
+/**
+ * Newest main-context message with its `seq` and the immediately preceding main-context message's ID,
+ * without scanning or parsing earlier transcript rows.
+ */
+export function lastConversationContextTurn(conversationId: string): ConversationContextTurnTail | null {
+  const db = getDb()
+  const currentRow = db
     .prepare(
       `SELECT * FROM chat_messages
        WHERE conversation_id = ? AND ${CONVERSATION_CONTEXT_SQL}
        ORDER BY seq DESC LIMIT 1`
     )
     .get(conversationId) as any
-  return row ? rowToMessage(row) : undefined
+  if (!currentRow) return null
+  const seq = Number(currentRow.seq)
+  const previousRow = db
+    .prepare(
+      `SELECT id FROM chat_messages
+       WHERE conversation_id = ? AND seq < ? AND ${CONVERSATION_CONTEXT_SQL}
+       ORDER BY seq DESC LIMIT 1`
+    )
+    .get(conversationId, seq) as { id: string } | undefined
+  return {
+    current: rowToMessage(currentRow),
+    seq,
+    previousMessageId: previousRow ? String(previousRow.id) : null,
+  }
+}
+
+/** A single assistant row can hold megabytes of results. Projection only needs its identity and measurements. */
+export function lastConversationContextMessage(
+  conversationId: string,
+  opts: { metadataOnly: true }
+): Omit<StoredChatMessage, 'parts'> | undefined
+export function lastConversationContextMessage(conversationId: string): StoredChatMessage | undefined
+export function lastConversationContextMessage(
+  conversationId: string,
+  opts?: { metadataOnly: true }
+): Omit<StoredChatMessage, 'parts'> | undefined {
+  const columns = opts?.metadataOnly ? 'id, conversation_id, role, meta_json, created_at' : '*'
+  const row = getDb()
+    .prepare(
+      `SELECT ${columns} FROM chat_messages
+       WHERE conversation_id = ? AND ${CONVERSATION_CONTEXT_SQL}
+       ORDER BY seq DESC LIMIT 1`
+    )
+    .get(conversationId) as any
+  if (!row) return undefined
+  const message = rowToMessage(row)
+  if (!opts?.metadataOnly) return message
+  const { parts: _parts, ...metadata } = message
+  return metadata
 }
 
 /** Assistant message of an isolated execution (if present). */

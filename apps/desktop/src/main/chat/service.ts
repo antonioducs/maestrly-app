@@ -169,7 +169,7 @@ import { isOpenAIHarnessActive } from './harness/adapters/responses'
 import { harnessFor, resolveHarnessContract } from './harness/execution'
 import { captureHarnessFlags } from './harness/flags'
 import { harnessCompactionSystem } from './harness/host-contracts'
-import { createHarnessSnapshot } from './harness/compatibility'
+import { createHarnessSnapshot, snapshotAllowsResume } from './harness/compatibility'
 import { offeredReasoningEfforts } from './harness/policies'
 import type { ResolvedHarness } from './harness/types'
 import {
@@ -1029,6 +1029,7 @@ const CHAT_DEFAULT_FAST_MODE_KEY = 'chat.defaultFastMode'
 const CHAT_BACKGROUND_COMPACTION_KEY = 'chat.backgroundCompaction'
 const CODEX_ACCOUNT_FINGERPRINT_KEY = 'chat.codexSubscription.accountFingerprint'
 const AUTO_COMPACT_RATIO = 0.9
+const MAX_SUMMARY_CHUNK_BYTES = 400_000
 let codexLoginPending = false
 let codexIdentityTransitionPending = false
 let codexLoginGeneration = 0
@@ -3380,6 +3381,8 @@ export async function effectiveModelMeta(
 interface ContextPreflightResult {
   ok: boolean
   compacted: boolean
+  /** Only the native Codex thread was budgeted. A fresh thread must check its full seed before dispatch. */
+  codexResume?: boolean
   error?: 'context-overflow' | 'context-compaction-failed'
 }
 
@@ -3411,7 +3414,14 @@ async function preflightContext(
   claudeTurn?: PreflightClaudeTurn
 ): Promise<ContextPreflightResult> {
   const readStats = () =>
-    currentChatHistoryStats(conversationId, physicalClaudeProviderId, selection, claudeFailoverChain)
+    currentChatHistoryStats(
+      conversationId,
+      physicalClaudeProviderId,
+      isCodexSubscriptionProvider(selection.providerId) && operation.effectiveProviderId
+        ? { ...selection, providerId: operation.effectiveProviderId }
+        : selection,
+      claudeFailoverChain
+    )
   const hasPhysicalContextWindow = physicalContextWindow !== undefined
   const { meta } = hasPhysicalContextWindow
     ? { meta: null }
@@ -3492,7 +3502,17 @@ async function preflightContext(
     !isAntigravitySubscriptionProvider(selection.providerId)
   )
     return { ok: true, compacted: false }
+  // Reducing history cannot rescue a pending message that already exceeds the transport limit.
+  const codex = isCodexSubscriptionProvider(selection.providerId)
+  if (codex && codexTransferCharacters([], pendingParts) > CODEX_TRANSFER_MAX_CHARACTERS) {
+    return { ok: false, compacted: false, error: 'context-overflow' }
+  }
   const projection = (await readStats()).contextProjection
+  const admitted: ContextPreflightResult = {
+    ok: true,
+    compacted: false,
+    ...(codex && projection?.source === 'runtime-usage' ? { codexResume: true } : {}),
+  }
   if (!window && isAntigravitySubscriptionProvider(selection.providerId) && projection?.modelContextWindow) {
     window = limitConversationContextWindow(
       conversationId,
@@ -3507,9 +3527,7 @@ async function preflightContext(
     // measurements cannot establish that budget, and silently accepting an unbounded transfer
     // would leave its history at the mercy of provider-side truncation.
     const nativeTransfer =
-      isCodexSubscriptionProvider(selection.providerId) &&
-      projection?.source === 'portable-transcript' &&
-      hasConversationContextMessages(conversationId)
+      codex && projection?.source === 'portable-transcript' && hasConversationContextMessages(conversationId)
     if (nativeTransfer) {
       chatDiag({
         kind: 'preflight-context-window-unknown',
@@ -3521,19 +3539,21 @@ async function preflightContext(
       })
       return { ok: false, compacted: false, error: 'context-overflow' }
     }
-    return { ok: true, compacted: false }
+    return admitted
   }
   const pending = estimatePortablePartsTokens(pendingParts) + 16
   const before = projection?.usedTokens ?? 0
   const source = projection?.source ?? 'portable-transcript'
   const load = preflightContextLoad(window, before, pending, source, AUTO_COMPACT_RATIO)
+  if (codex && pending + load.reserveTokens >= window) {
+    return { ok: false, compacted: false, error: 'context-overflow' }
+  }
   const exceedsTransport = (projectionSource: string): boolean =>
-    isCodexSubscriptionProvider(selection.providerId) &&
-    codexTransferCharacters(
-      projectionSource === 'runtime-usage' ? [] : listActiveConversationContextMessages(conversationId),
-      pendingParts
-    ) > CODEX_TRANSFER_MAX_CHARACTERS
-  if (!load.shouldCompact && !exceedsTransport(source)) return { ok: true, compacted: false }
+    codex &&
+    projectionSource !== 'runtime-usage' &&
+    codexTransferCharacters(listActiveConversationContextMessages(conversationId), pendingParts) >
+      CODEX_TRANSFER_MAX_CHARACTERS
+  if (!load.shouldCompact && !exceedsTransport(source)) return admitted
   const breakerKey = compactionBreakerKey(selection.providerId, selection.modelId, window)
   if (
     !exceedsTransport(source) &&
@@ -3545,7 +3565,7 @@ async function preflightContext(
   ) {
     // Recent rounds freed almost nothing: admit the turn, whose own compaction still guards an overflow.
     chatDiag({ kind: 'preflight-compact-suspended', conv: conversationId, requiredTokens: load.requiredTokens })
-    return { ok: true, compacted: false }
+    return admitted
   }
 
   // Step 0: when older tool outputs alone free enough, the model reads one-line stubs instead and nothing is summarized.
@@ -3574,6 +3594,17 @@ async function preflightContext(
     // A stale/unavailable candidate is invisible to foreground chat; normal compaction remains the fallback.
   }
 
+  chatDiag({
+    kind: 'preflight-compact-start',
+    conv: conversationId,
+    provider: selection.providerId,
+    model: selection.modelId,
+    source,
+    usedTokens: before,
+    requiredTokens: load.requiredTokens,
+    effectiveWindow: window,
+    overflow: load.overflow,
+  })
   const preflightCompaction = (tail: boolean) =>
     compactReserved(conversationId, {
       allowActive: true,
@@ -3734,10 +3765,8 @@ async function currentChatHistoryStats(
     storedSelection && isActiveAccountProviderId(storedSelection.providerId)
       ? { ...storedSelection, providerId: resolveAccountPoolProviderId(storedSelection.providerId) }
       : storedSelection
-  // Binding lastMessageId / portable projection: MAIN context only (isolated rounds do not invalidate resume
-  // or inflate the reseed/preflight projection), from the last portable marker on: only estimates read it.
-  const history = listActiveConversationContextMessages(conversationId)
-  const latestMessage = lastConversationContextMessage(conversationId)
+  // Isolated rounds do not invalidate a main conversation's binding or inflate its projection.
+  const latestMessage = lastConversationContextMessage(conversationId, { metadataOnly: true })
   let stats: StoredChatHistoryStats
   let runtimeReusable = false
   let runtimeWindowReusable = false
@@ -3749,15 +3778,29 @@ async function currentChatHistoryStats(
   if (isCodexSubscriptionProvider(selection?.providerId)) {
     usesNativeSeedProjection = true
     const binding = getCodexThreadBinding(conversationId)
-    const conv = getConversation(conversationId)
-    const projectContext = await buildProjectContext(conv?.workspaceId ?? null, conv?.cwd ?? '')
-    const instructionHash = createHash('sha256').update(projectContext).digest('hex')
-    runtimeReusable = !!(
+    // Modern instructionHash covers the complete thread configuration, including runtime-only tool and
+    // prompt decisions. Comparing it with a project-only digest always discards the native measurement.
+    // Project a possible resume here. The runner checks the full identity and guards any replacement seed.
+    if (
+      selection &&
       binding &&
       binding.lastMessageId === latestMessage?.id &&
-      binding.instructionHash === instructionHash &&
-      binding.accountId === subscriptionAccountId(selection?.providerId)
-    )
+      // A steering message may be the anchor. An assistant without a sample cannot inherit an older turn's usage.
+      (latestMessage.role === 'user' ||
+        (latestMessage.usage?.contextInput != null && !latestMessage.usage.billingOnly)) &&
+      binding.accountId === subscriptionAccountId(selection.providerId)
+    ) {
+      if (binding.harnessSnapshot != null) {
+        const harness = harnessFor('codex-subscription', selection.modelId, harnessMetadataOptions())
+        runtimeReusable =
+          binding.harnessProfile === harness.identity.harnessProfileId &&
+          snapshotAllowsResume(binding.harnessSnapshot, harness)
+      } else {
+        const conv = getConversation(conversationId)
+        const projectContext = await buildProjectContext(conv?.workspaceId ?? null, conv?.cwd ?? '')
+        runtimeReusable = binding.instructionHash === createHash('sha256').update(projectContext).digest('hex')
+      }
+    }
     // `thread/resume` accepts a model override. Measured occupancy remains valid within the thread, but the window
     // reported by the previous model does not: after a switch, the renderer uses target metadata until fresh usage arrives.
     runtimeWindowReusable = runtimeReusable && binding?.modelId === selection?.modelId
@@ -3766,6 +3809,9 @@ async function currentChatHistoryStats(
       // If the binding disappears/changes account, history reverts to the complete portable reseed projection.
       isNativeCompactionActive: (messageId) => runtimeReusable && binding?.lastMessageId === messageId,
     })
+    const input = stats.lastUsage?.contextInput ?? 0
+    const output = stats.lastUsage?.contextOutput ?? 0
+    if (!Number.isFinite(input) || input <= 0 || !Number.isFinite(output) || output < 0) runtimeReusable = false
     if (runtimeWindowReusable && stats.lastUsage?.modelContextWindow && selection) {
       try {
         // Thread occupancy remains valid, but the persisted denominator applies only to the currently requested
@@ -3979,9 +4025,9 @@ async function currentChatHistoryStats(
         ? contextOccupancy(stats.lastUsage)
         : undefined
   const measured = measuredTokens !== undefined
-  const usedTokens =
-    measuredTokens ??
-    (usesNativeSeedProjection ? estimateNativeSeedContextTokens(history) : estimatePortableContextTokens(history))
+  // A measured thread can have millions of tokens of archived tool output. Only materialize it for a reseed.
+  const estimateHistory = usesNativeSeedProjection ? estimateNativeSeedContextTokens : estimatePortableContextTokens
+  const usedTokens = measuredTokens ?? estimateHistory(listActiveConversationContextMessages(conversationId))
   const projectionWindow =
     reportedWindow ??
     (hasReusableUsage && runtimeWindowReusable && stats.lastUsage?.modelContextWindow
@@ -4984,7 +5030,7 @@ async function startSendAttempt(
       if (!narrowerPreflight.ok) return narrowerPreflight
       smallestPreflightedCodexWindow =
         smallestPreflightedCodexWindow == null ? contextWindow : Math.min(smallestPreflightedCodexWindow, contextWindow)
-      preflight = { ok: true, compacted: preflight.compacted || narrowerPreflight.compacted }
+      preflight = { ...narrowerPreflight, compacted: preflight.compacted || narrowerPreflight.compacted }
       return narrowerPreflight
     }
 
@@ -5621,6 +5667,7 @@ async function startSendAttempt(
           signal: controller.signal,
           responseStartedAt,
           contextWindow: turnContextWindow,
+          preflightedResume: preflight.codexResume,
           ...(target.requestedContextWindow != null ? { requestedContextWindow: target.requestedContextWindow } : {}),
           compactHistory: (onProgress) => compactActiveHistory(undefined, onProgress),
           initialAccountId: target.accountId,
@@ -7636,11 +7683,19 @@ export function startManualCompaction(
 /** Exported for isolated compaction frozen-profile tests. */
 export async function compactReserved(conversationId: string, opts: CompactOpts = {}): Promise<CompactResult> {
   const previousStatus = opts.operation ? getConversation(conversationId)?.status : undefined
+  const foreground = !opts.historyOverride && !opts.executionId && !foregroundCompactions.has(conversationId)
   if (opts.operation) {
     opts.operation.compacting = true
     savedDeps?.emitStatus(conversationId, 'working', { silent: true })
   }
   try {
+    if (foreground) {
+      foregroundCompactions.add(conversationId)
+      if (backgroundCoordinator || effectiveBackgroundCompactionConfig(conversationId)?.enabled) {
+        backgroundNotificationEpochs.set(conversationId, (backgroundNotificationEpochs.get(conversationId) ?? 0) + 1)
+        backgroundCoordinator?.pauseForForeground(conversationId)
+      }
+    }
     const resolver = !opts.executionId && !opts.historyOverride ? getCompactionSummarizer(conversationId) : undefined
     if (resolver) {
       try {
@@ -7689,6 +7744,7 @@ export async function compactReserved(conversationId: string, opts: CompactOpts 
     }
     return await compactReservedWithProgress(conversationId, opts)
   } finally {
+    if (foreground) foregroundCompactions.delete(conversationId)
     if (opts.operation) {
       opts.operation.compacting = false
       if (previousStatus && !active.has(conversationId)) {
@@ -8051,9 +8107,10 @@ async function compactReservedWork(conversationId: string, opts: CompactOpts): P
     // Recent messages stay verbatim after the summary when a positional marker can be committed: the main
     // conversation's manual/pre-send compaction, or a live turn that reloads its history (`positional`).
     const sourceHistory = preparedBase?.history ?? history
+    const sourceActive = activeChatContext(sourceHistory).messages
     const cut =
       opts.tail !== false && !opts.executionId && !opts.historyOverride && (opts.persist !== false || opts.positional)
-        ? selectCompactionCut(activeChatContext(sourceHistory).messages, {
+        ? selectCompactionCut(sourceActive, {
             tailTokens: compactionTailBudget(
               opts.contextWindow ?? (opts.summarizerOverride ? undefined : contextWindow),
               opts.pendingTokens
@@ -8061,22 +8118,34 @@ async function compactReservedWork(conversationId: string, opts: CompactOpts): P
           })
         : null
     const summarizedHistory = (cut && historyThroughCut(sourceHistory, cut)) || sourceHistory
-    // Older tool outputs reach the summarizer as head and tail, repeated ones once; recent turns stay whole.
-    const sourceActive = activeChatContext(sourceHistory).messages
-    const summaryInput = applyToolPruning(
-      summarizedHistory,
-      planToolPruning(sourceActive, { protectedIds: protectedRecentMessageIds(sourceActive), mode: 'clip' })
-    )
-    // The chunker below alone splits the payload; no transcript range is omitted.
+    // One long Codex turn can contain millions of tokens of command output. Protect the newest full
+    // chunk of results in automatic summaries, without changing stored parts or the verbatim tail.
+    const budgetRecentOutputs = opts.fallback && isCodexSubscriptionProvider(selection.providerId)
+    const summaryParts = budgetRecentOutputs && cut ? activeChatContext(summarizedHistory).messages : sourceActive
+    const clips = planToolPruning(summaryParts, {
+      protectedIds: protectedRecentMessageIds(sourceActive),
+      mode: 'clip',
+      recentOutputBytes: budgetRecentOutputs ? MAX_SUMMARY_CHUNK_BYTES : undefined,
+    })
+    const summaryInput = applyToolPruning(summarizedHistory, clips)
     const transcript = renderTranscript(summaryInput, {
       maxToolOutputChars: Number.POSITIVE_INFINITY,
       includeSkillBodies: true,
     })
     if (!transcript) return { ok: false, error: 'too-short' }
+    if (budgetRecentOutputs && clips.length) {
+      chatDiag({
+        kind: 'compaction-tool-output-clipping',
+        conv: conversationId,
+        clippedOutputs: clips.length,
+        savedChars: clips.reduce((sum, clip) => sum + clip.savedChars, 0),
+        transcriptBytes: Buffer.byteLength(transcript, 'utf8'),
+      })
+    }
     // A prepared base that already covers everything summarized needs no model call.
     const baseOnly =
       preparedBase != null &&
-      !renderTranscript(activeChatContext(summarizedHistory).messages, {
+      !renderTranscript(activeChatContext(summaryInput).messages, {
         maxToolOutputChars: Number.POSITIVE_INFINITY,
         includeSkillBodies: true,
       })
@@ -8101,11 +8170,14 @@ async function compactReservedWork(conversationId: string, opts: CompactOpts): P
     // The chunker enforces UTF-8 bytes, matching the portable bytes/3 estimator.
     // The budget above also reserves the system prompt, labels and the maximum output.
     const windowChunkChars = opts.summaryMaxTokens
-      ? Math.min(400_000, Math.floor(backgroundInputBudget * 3))
+      ? Math.min(MAX_SUMMARY_CHUNK_BYTES, Math.floor(backgroundInputBudget * 3))
       : contextWindow
         ? Math.max(
             24_000,
-            Math.min(400_000, Math.floor((contextWindow - portableContextReserveTokens(contextWindow)) * 2))
+            Math.min(
+              MAX_SUMMARY_CHUNK_BYTES,
+              Math.floor((contextWindow - portableContextReserveTokens(contextWindow)) * 2)
+            )
           )
         : 240_000
     // Antigravity drops prompt text past a fixed byte limit regardless of the model window.
@@ -8415,6 +8487,7 @@ async function compactReservedWork(conversationId: string, opts: CompactOpts): P
         }
       }
     }
+    const summaryStartedAt = Date.now()
     // Failed attempts of rungs that did not produce the summary; they are billed with the outcome.
     const failed = { usage: undefined as NormalizedAiUsage | undefined, cost: 0, costComplete: true }
     const absorbFailure = (error: unknown): void => {
@@ -8505,7 +8578,15 @@ async function compactReservedWork(conversationId: string, opts: CompactOpts): P
             throw error
           }
           degraded = true
-          chatDiag({ kind: 'compaction-fallback', conv: conversationId, error: compactionDiagnostic(error) })
+          chatDiag({
+            kind: 'compaction-fallback',
+            conv: conversationId,
+            durationMs: Date.now() - summaryStartedAt,
+            ...(failed.usage
+              ? { input: failed.usage.input, cacheRead: failed.usage.cacheRead, output: failed.usage.output }
+              : {}),
+            error: compactionDiagnostic(error),
+          })
           result = { summary: fallbackCompactionSummary(summarizedHistory), calls: 0 }
         }
       }
@@ -8731,6 +8812,7 @@ async function compactReservedWork(conversationId: string, opts: CompactOpts): P
 }
 
 let backgroundCoordinator: ChatBackgroundCompactionCoordinator | null = null
+const foregroundCompactions = new Set<string>()
 const backgroundAttemptOwners = new Map<string, { conversationId: string; mode: ChatBehavior }>()
 const backgroundProviderCooldown = new Map<string, number>()
 const backgroundNotificationEpochs = new Map<string, number>()
@@ -8960,6 +9042,7 @@ async function maybeScheduleBackgroundCompaction(
   contextWindow?: number
 ): Promise<void> {
   if (chatDisposePromise || !effectiveBackgroundCompactionConfig(conversationId)?.enabled) return
+  if (foregroundCompactions.has(conversationId)) return
   if (active.has(conversationId) && !boundary) return
   const epoch = backgroundNotificationEpochs.get(conversationId) ?? 0
   try {
@@ -9206,12 +9289,15 @@ export function resumeConversationBackgroundCompaction(conversationId: string): 
 
 export async function retryBackgroundCompaction(conversationId: string): Promise<{ ok: boolean; error?: string }> {
   if (!getConversation(conversationId)) return { ok: false, error: 'invalid-conversation' }
+  if (foregroundCompactions.has(conversationId)) return { ok: false, error: 'busy' }
   if (getBackgroundCoordinator().isSuspended(conversationId)) return { ok: false, error: 'suspended' }
   if (!effectiveBackgroundCompactionConfig(conversationId)?.enabled) return { ok: false, error: 'not-configured' }
   const selection = selectionFor(conversationId)
+  const epoch = backgroundNotificationEpochs.get(conversationId)
   const window = selection
     ? (await effectiveModelMeta(selection.modelId, selection.providerId)).meta?.contextWindow
     : undefined
+  if (epoch !== backgroundNotificationEpochs.get(conversationId)) return { ok: false, error: 'busy' }
   return getBackgroundCoordinator().retry(conversationId, window ? { conversationWindow: window } : undefined)
     ? { ok: true }
     : { ok: false, error: 'context-window-unknown' }

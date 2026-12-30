@@ -14,7 +14,7 @@ export interface CodexThreadBinding {
   threadId: string
   modelId: string
   toolSignature: string
-  /** Hash of the canonical AGENTS.override.md/AGENTS.md/CLAUDE.md block used to create the thread. */
+  /** Structural thread identity including developer instructions and runtime policy. Legacy rows hashed project text. */
   instructionHash: string
   harnessProfile: string
   /** Versioned harness contract of the execution that created the thread. Absent on legacy rows. */

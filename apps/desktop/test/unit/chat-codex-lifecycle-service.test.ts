@@ -111,6 +111,8 @@ import { getConvUiPrefs, patchConvUiPrefs } from '../../src/main/store'
 import { MAESTRLY_ULTRA_EFFORT } from '../../src/shared/chat'
 import { addProvider, getProviderKind } from '../../src/main/chat/catalog'
 import { clearApiKey, setApiKey } from '../../src/main/chat/credentials'
+import { createHarnessSnapshot } from '../../src/main/chat/harness/compatibility'
+import { harnessFor } from '../../src/main/chat/harness/execution'
 import { renderNativeSeedTranscript } from '../../src/main/chat/message'
 import { buildOpenAIProviderFingerprint } from '../../src/main/chat/provider'
 
@@ -524,6 +526,68 @@ describe('Codex lifecycle chat IPC integration', () => {
       return { handlers, conversation, send }
     }
 
+    it('budgets the measured Codex thread instead of summarizing its oversized archive before resume', async () => {
+      const { handlers, conversation, send } = await prepare(475_000)
+      const model = { providerId: CODEX_SUBSCRIPTION_PROVIDER_ID, modelId: 'gpt-luna' }
+      const harness = harnessFor('codex-subscription', model.modelId)
+      upsertChatMessage({
+        id: 'native-answer',
+        conversationId: conversation.id,
+        role: 'assistant',
+        createdAt: 3,
+        model,
+        usage: {
+          usageVersion: 2,
+          input: 270_000,
+          cachedInput: 41_000_000,
+          output: 40_000,
+          contextInput: 268_346,
+          contextOutput: 784,
+          modelContextWindow: 475_000,
+        },
+        parts: [
+          { type: 'compaction', id: 'native', strategy: 'codex-native', text: '' },
+          { type: 'text', id: 'answer', text: 'Ready' },
+        ],
+      })
+      const binding = {
+        conversationId: conversation.id,
+        threadId: 'native-thread',
+        modelId: model.modelId,
+        toolSignature: 'tools',
+        instructionHash: 'a'.repeat(64),
+        harnessProfile: harness.identity.harnessProfileId,
+        harnessSnapshot: createHarnessSnapshot(harness),
+        lastMessageId: 'native-answer',
+        accountId: null,
+      }
+      const stats = () => handlers.get('chat:history:stats')!({}, conversation.id)
+      for (const change of [
+        { accountId: 'other' },
+        { lastMessageId: 'older' },
+        { harnessSnapshot: { ...binding.harnessSnapshot, definitionHash: 'different' } },
+      ]) {
+        h.state.binding = { ...binding, ...change }
+        expect(await stats()).toMatchObject({ contextProjection: { source: 'portable-transcript' } })
+      }
+      h.state.binding = binding
+      const answer = listChatMessages(conversation.id).at(-1)!
+      for (const usage of [{}, { contextInput: 0 }, { contextInput: 15, billingOnly: true }]) {
+        upsertChatMessage({ ...answer, usage: { usageVersion: 2, input: 10, output: 2, ...usage } })
+        expect(await stats()).toMatchObject({ contextProjection: { source: 'portable-transcript' } })
+      }
+      upsertChatMessage(answer)
+      expect(await stats()).toMatchObject({
+        contextProjection: { source: 'runtime-usage', quality: 'measured', usedTokens: 269_130 },
+      })
+      expect(await send()).toEqual({ ok: true })
+      await vi.waitFor(() =>
+        expect(h.runCodex).toHaveBeenCalledWith(expect.objectContaining({ preflightedResume: true }))
+      )
+      expect(h.summarizeCodex).not.toHaveBeenCalled()
+      expect(h.deleteOne).not.toHaveBeenCalled()
+    })
+
     it('admits a fitting full seed above 800k characters with middle decisions and tool results intact', async () => {
       const { handlers, conversation, send } = await prepare(1_000_000, 450_000)
       const stats = (await handlers.get('chat:history:stats')?.({}, conversation.id)) as any
@@ -571,10 +635,58 @@ describe('Codex lifecycle chat IPC integration', () => {
       }
     )
 
+    it('reduces a single tool-heavy turn only in the automatic summary and retains its verbatim tail', async () => {
+      const { conversation, send } = await prepare(475_000, 100)
+      const assistant = listChatMessages(conversation.id)[1]
+      const tools = Array.from({ length: 30 }, (_, i) => ({
+        type: 'tool' as const,
+        id: `command-${i}`,
+        toolCallId: `command-${i}`,
+        toolName: 'bash',
+        input: { command: `build ${i}` },
+        state: {
+          status: 'completed' as const,
+          output:
+            `begin-${i} `.padEnd(25_000, 'building module ') +
+            `middle-${i} `.padEnd(24_990, 'compiled module ') +
+            `end-${i}`.padEnd(10),
+        },
+      }))
+      upsertChatMessage({
+        ...assistant,
+        parts: [...tools, { type: 'text', id: 'answer', text: 'Latest verbatim decision' }],
+      })
+      expect(await send()).toEqual({ ok: true })
+      await vi.waitFor(() => expect(h.runCodex).toHaveBeenCalledOnce())
+      const chunks = h.summarizeCodex.mock.calls
+        .map(([{ prompt }]) => prompt)
+        .filter((prompt) => prompt.startsWith('Source chunk'))
+      expect(chunks).toHaveLength(2)
+      const input = chunks.join('')
+      expect(input).toContain(middleMarker)
+      expect(input).toContain('begin-0 ')
+      expect(input).toContain('end-0')
+      expect(input).not.toContain('middle-0 ')
+      expect(input).toContain('middle-22 ')
+      expect(input).toContain('middle-29 ')
+      expect(input).not.toContain('Latest verbatim decision')
+      expect(hDiag.chatDiag).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'compaction-tool-output-clipping', clippedOutputs: 22 })
+      )
+      const stored = listChatMessages(conversation.id)
+      expect(stored[1].parts.filter((part) => part.type === 'tool')).toEqual(tools)
+      expect(renderNativeSeedTranscript(stored)).toContain('Latest verbatim decision')
+    })
+
     it('continues a transfer on a mechanical summary when its compaction fails, keeping the transcript parts', async () => {
       const { conversation, send } = await prepare(500_000)
       const original = listChatMessages(conversation.id).map(({ id, parts }) => ({ id, parts }))
-      h.summarizeCodex.mockRejectedValue(Object.assign(new Error('Synthetic summary rejection'), { status: 400 }))
+      h.summarizeCodex.mockRejectedValue(
+        Object.assign(new Error('Synthetic summary rejection'), {
+          status: 400,
+          partialUsage: { input: 40_000, cacheRead: 1_000, cacheCreate: 0, totalInput: 41_000, output: 250 },
+        })
+      )
       expect(await send()).toEqual({ ok: true })
       await vi.waitFor(() => expect(h.runCodex).toHaveBeenCalledOnce())
       const stored = listChatMessages(conversation.id)
@@ -586,7 +698,14 @@ describe('Codex lifecycle chat IPC integration', () => {
         expect.objectContaining({ degraded: true }),
       ])
       expect(hDiag.chatDiag).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: 'compaction-fallback', error: 'Synthetic summary rejection' })
+        expect.objectContaining({
+          kind: 'compaction-fallback',
+          error: 'Synthetic summary rejection',
+          durationMs: expect.any(Number),
+          input: 40_000,
+          cacheRead: 1_000,
+          output: 250,
+        })
       )
       expect(hDiag.chatDiag).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'preflight-compact-outcome', degraded: true })
@@ -610,6 +729,25 @@ describe('Codex lifecycle chat IPC integration', () => {
             row.parts.some((part) => part.type === 'text' && part.text === 'Continue from the complete transcript')
           )
         ).toBe(false)
+      }
+    )
+
+    it.each([
+      ['window', 20_000, 5_000],
+      ['transport', 475_000, 75_000],
+    ] as const)(
+      'rejects a request exceeding the %s even without history before spending on a summary',
+      async (_, window, repetitions) => {
+        const { conversation, handlers } = await prepare(window)
+        const before = listChatMessages(conversation.id)
+        const result = await handlers.get('chat:send')?.(
+          { sender: { isDestroyed: () => false, send: vi.fn() } },
+          { conversationId: conversation.id, text: 'Extra detail. '.repeat(repetitions) }
+        )
+        expect(result).toEqual({ ok: false, error: 'context-overflow' })
+        expect(h.summarizeCodex).not.toHaveBeenCalled()
+        expect(h.runCodex).not.toHaveBeenCalled()
+        expect(listChatMessages(conversation.id)).toEqual(before)
       }
     )
 

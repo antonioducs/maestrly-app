@@ -1274,6 +1274,9 @@ export default {
     deny: 'Negar',
   },
   meter: {
+    oversizedHistory: 'Histórico ~{{used}} · Janela {{win}}',
+    oversizedHistoryTip:
+      'O histórico estimado (~{{used}} tokens) excede a janela de {{win}}. Essa estimativa inclui o conteúdo antes da redução e não indica quantos tokens foram enviados ou cobrados.',
     lastMeasuredContext: 'Último contexto medido: {{used}} tokens',
     lastEstimatedContext: 'Última estimativa de contexto: ~{{used}} tokens',
     nextRequestEstimate: 'Estimativa de contexto da próxima requisição: ~{{used}} tokens',

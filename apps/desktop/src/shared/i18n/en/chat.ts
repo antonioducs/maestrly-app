@@ -1265,6 +1265,9 @@ export default {
     deny: 'Deny',
   },
   meter: {
+    oversizedHistory: 'History ~{{used}} · Window {{win}}',
+    oversizedHistoryTip:
+      'The estimated history (~{{used}} tokens) exceeds the {{win}} window. The estimate covers history before reduction. Actual usage and billing may differ.',
     lastMeasuredContext: 'Last measured context: {{used}} tokens',
     lastEstimatedContext: 'Last context estimate: ~{{used}} tokens',
     nextRequestEstimate: 'Next-request context estimate: ~{{used}} tokens',
