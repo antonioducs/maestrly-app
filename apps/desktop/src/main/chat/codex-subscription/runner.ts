@@ -164,7 +164,8 @@ import {
   GENERATE_IMAGE_TOOL_NAME,
   normalizeGeneratedImageUsage,
 } from '../image-gen'
-import type { CodexAppServerClient } from './client'
+import { type CodexAppServerClient, CodexAppServerRpcError } from './client'
+import type { ActiveSteering } from '../active-steering'
 import { CodexVideoSession, videoAttachmentPrompt, withVideoReader } from './video'
 import { videoUploadApproval } from './video-upload'
 import {
@@ -436,7 +437,7 @@ export interface RunCodexSubscriptionChatArgs {
   onTurnControl?: (control: CodexActiveTurnControlPort | null) => void
 }
 
-export interface CodexActiveTurnControlPort {
+export interface CodexActiveTurnControlPort extends ActiveSteering {
   /** Diagnostic identity of the running contract; the host authorizes by capability, not by name. */
   harnessProfile: string
   midTurnSteering: boolean
@@ -445,7 +446,6 @@ export interface CodexActiveTurnControlPort {
   liveReasoningEfforts: readonly string[]
   /** Whether this execution accepts clearing the override back to the provider default. */
   liveReasoningReset: boolean
-  steer(text: string, clientUserMessageId: string): Promise<'accepted' | 'target-unavailable'>
   updateReasoning(effort: string): Promise<'applied' | 'target-unavailable' | 'invalid-effort'>
 }
 
@@ -4933,16 +4933,27 @@ export async function runCodexSubscriptionChat(
               liveReasoningReset: false,
               steer: async (text, clientUserMessageId) => {
                 if (!controlledProfile.capabilities.steering || !isActiveTarget()) return 'target-unavailable'
-                const result = await controlledClient.steerTurn(
-                  {
-                    threadId: controlledThreadId,
-                    expectedTurnId: controlledTurnId,
-                    input: [codexTextInput(text)],
-                    clientUserMessageId,
-                  },
-                  { signal: args.signal, timeoutMs: 30_000 }
-                )
-                if (result?.turnId !== controlledTurnId) return 'target-unavailable'
+                try {
+                  const result = await controlledClient.steerTurn(
+                    {
+                      threadId: controlledThreadId,
+                      expectedTurnId: controlledTurnId,
+                      input: [codexTextInput(text)],
+                      clientUserMessageId,
+                    },
+                    { signal: args.signal, timeoutMs: 30_000 }
+                  )
+                  if (result?.turnId !== controlledTurnId) return 'uncertain'
+                } catch (error) {
+                  // Only a definite rejection allows the host to try the next turn.
+                  if (
+                    error instanceof CodexAppServerRpcError &&
+                    error.method === 'turn/steer' &&
+                    (error.code === -32601 || (error.code === -32600 && /no active turn to steer/i.test(error.message)))
+                  )
+                    return 'target-unavailable'
+                  return 'uncertain'
+                }
                 // The server already queued this message. Never prompt a duplicate retry after failover.
                 if (isActiveTarget()) lastBindingMessageId = clientUserMessageId
                 chatDiag({
