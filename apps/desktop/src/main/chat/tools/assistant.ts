@@ -146,6 +146,8 @@ export function assistantRuntimeFor(conversationId: string, mode: ChatBehavior):
         : () => Promise.reject(new Error('This computer reaches no remote computers.')),
       hosts: () => access?.hosts() ?? [],
       viaLine: () => tMain('main')('assistant.viaLine'),
+      sourceMessageId: provenance.messageId,
+      assertCurrent: () => assertConversationTurnProvenanceCurrent(provenance),
     }
   }
   const botDeps = async () => {
