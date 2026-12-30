@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { ActiveSteering } from '../../src/main/chat/active-steering'
+import type { SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ChatStreamEvent } from '../../src/shared/chat'
 import type { ChatBehavior } from '../../src/shared/conversation-experience'
 
@@ -3684,7 +3685,13 @@ describe('Claude account rotation', () => {
     closeDb()
   })
 
-  function rotationManager(accountId: string, stream: (options: any) => AsyncGenerator<SDKMessage>) {
+  type RotationStream = (
+    options: any,
+    input: AsyncIterator<SDKUserMessage>,
+    initial: SDKUserMessage
+  ) => AsyncGenerator<SDKMessage>
+
+  function rotationManager(accountId: string, stream: RotationStream) {
     const received: string[] = []
     const manager = {
       accountId,
@@ -3692,15 +3699,16 @@ describe('Claude account rotation', () => {
       assertAccountIdentity: vi.fn(),
       assertSubscriptionRuntimeAccount: vi.fn(),
       deleteManagedSession: vi.fn(async () => {}),
-      createQuery: vi.fn((input: { prompt: AsyncIterable<unknown>; options?: unknown }) => ({
+      createQuery: vi.fn((input: { prompt: AsyncIterable<SDKUserMessage>; options?: unknown }) => ({
         close: vi.fn(),
         interrupt: vi.fn(async () => {}),
         initializationResult: vi.fn(async () => ({ account: { apiProvider: 'firstParty' } })),
         getContextUsage: vi.fn(async () => ({ totalTokens: 200, maxTokens: 200_000, model: 'claude-sonnet' })),
         async *[Symbol.asyncIterator]() {
-          const prompt = await input.prompt[Symbol.asyncIterator]().next()
+          const reader = input.prompt[Symbol.asyncIterator]()
+          const prompt = await reader.next()
           received.push(JSON.stringify(prompt.value))
-          yield* stream(input.options)
+          yield* stream(input.options, reader, prompt.value)
         },
       })),
     }
@@ -3708,7 +3716,7 @@ describe('Claude account rotation', () => {
     return { manager, received }
   }
 
-  async function setupRotation(streamA: (options: any) => AsyncGenerator<SDKMessage>) {
+  async function setupRotation(streamA: RotationStream) {
     const { getSubscriptionFailoverRouter } = await import('../../src/main/chat/subscription-failover/router')
     const { tool, jsonSchema } = await import('ai')
     const router = getSubscriptionFailoverRouter()
@@ -3813,6 +3821,210 @@ describe('Claude account rotation', () => {
     } as SDKMessage
   }
 
+  it('folds concurrent instructions after tools and resumes from the last consumed row', async () => {
+    const onSteering = vi.fn<(port: ActiveSteering | null) => void>()
+    const onSteeringFailed = vi.fn()
+    const run = await setupRotation(async function* (options, input, initial) {
+      if (options.resume) {
+        yield* answerAttempt('session-a', 'follow-up', 'Resumed.')
+        return
+      }
+      const tool = finalAssistant('tool-request', [{ type: 'tool_use', id: 'read-file', name: 'Read', input: {} }])
+      if (tool.type !== 'assistant') throw new Error('Expected an assistant frame')
+      yield {
+        ...tool,
+        session_id: 'session-a',
+        message: { ...tool.message, stop_reason: 'tool_use' },
+      } as SDKMessage
+      const port = onSteering.mock.calls[0][0]!
+      const send = async (text: string, id: string) => {
+        expect(await port.steer(text, id)).toBe('accepted')
+        upsertChatMessage({
+          conversationId: run.conversation.id,
+          id,
+          role: 'user',
+          parts: [{ type: 'text', id: id + '-part', text }],
+          createdAt: Date.now(),
+          steering: { status: 'queued' },
+        })
+      }
+      const sends = Promise.all([send('/compact @private', 'instruction-one'), send('Also verify', 'instruction-two')])
+      const first: SDKUserMessage = (await input.next()).value
+      const second: SDKUserMessage = (await input.next()).value
+      await sends
+      expect(first).toMatchObject({
+        type: 'user',
+        origin: { kind: 'human' },
+        parent_tool_use_id: null,
+        client_composed: true,
+        priority: 'next',
+        message: { role: 'user', content: [{ type: 'text', text: '/compact @private' }] },
+      })
+      expect(second.message.content).toEqual([{ type: 'text', text: 'Also verify' }])
+      const uuids = [initial.uuid, first.uuid, second.uuid]
+      expect(new Set(uuids).size).toBe(3)
+      for (const uuid of uuids) expect(uuid).toMatch(/^[0-9a-f-]{36}$/)
+      yield {
+        type: 'user',
+        session_id: 'session-a',
+        parent_tool_use_id: null,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'read-file', content: 'Done' }] },
+      } as SDKMessage
+      yield {
+        ...finalAssistant('final-answer', [{ type: 'text', text: 'Verified.' }]),
+        session_id: 'session-a',
+      } as SDKMessage
+      const eof = input.next()
+      yield { ...resultMessage('session-a'), user_message_uuid: second.uuid, user_message_uuids: uuids } as SDKMessage
+      expect((await eof).done).toBe(true)
+      expect(getClaudeSessionBinding(run.conversation.id)).toBeNull()
+    })
+    await runClaudeChat({ ...run.args, onSteering, onSteeringFailed })
+    expect(run.events.at(-1)?.kind).toBe('finish')
+    expect(run.a.manager.assertSubscriptionRuntimeAccount).toHaveBeenCalledBefore(onSteering)
+    expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null]])
+    expect(onSteeringFailed).not.toHaveBeenCalled()
+    expect(run.a.manager.createQuery.mock.results[0].value.interrupt).not.toHaveBeenCalled()
+    const conversationId = run.conversation.id
+    expect(getClaudeMessageMapping(conversationId, 'rotation-user')?.sdkUserUuid).toBe(
+      JSON.parse(run.a.received[0]).uuid
+    )
+    expect(getClaudeMessageMapping(conversationId, 'instruction-two')).toMatchObject({
+      sdkUserUuid: expect.any(String),
+      sdkAssistantUuid: 'final-answer',
+    })
+    expect(getClaudeSessionBinding(conversationId)).toMatchObject({
+      lastMessageId: 'instruction-two',
+      sessionId: 'session-a',
+    })
+    upsertChatMessage({
+      conversationId,
+      id: 'next-user',
+      role: 'user',
+      parts: [{ type: 'text', id: 'next', text: 'Continue' }],
+      createdAt: Date.now(),
+    })
+    await runClaudeChat(run.args)
+    expect(run.a.manager.createQuery.mock.calls[1][0].options).toMatchObject({ resume: 'session-a' })
+    expect(run.a.received[1]).not.toContain('Also verify')
+    expect(run.events.at(-1)?.kind).toBe('finish')
+  })
+
+  it('drains late results after input EOF and fails only instructions without receipts', async () => {
+    const onSteering = vi.fn<(port: ActiveSteering | null) => void>()
+    const onSteeringFailed = vi.fn()
+    const run = await setupRotation(async function* (_options, input, initial) {
+      const port = onSteering.mock.calls[0][0]!
+      const sends = Promise.all([port.steer('Late', 'late-message'), port.steer('Dropped', 'dropped-message')])
+      const late = (await input.next()).value
+      const dropped = (await input.next()).value
+      expect(await sends).toEqual(['accepted', 'accepted'])
+      yield { ...resultMessage('session-a'), user_message_uuid: initial.uuid } as SDKMessage
+      expect((await input.next()).done).toBe(true)
+      expect(await port.steer('Too late', 'extra-message')).toBe('target-unavailable')
+      expect(onSteeringFailed).not.toHaveBeenCalled()
+      yield {
+        ...finalAssistant('nested', []),
+        parent_tool_use_id: 'task',
+        user_message_uuids: [dropped.uuid],
+      } as SDKMessage
+      yield { ...resultMessage('session-a'), user_message_uuid: late.uuid, total_cost_usd: 0.03 } as SDKMessage
+    })
+    await runClaudeChat({ ...run.args, onSteering, onSteeringFailed })
+    expect(run.events.at(-1)?.kind).toBe('finish')
+    expect(onSteeringFailed.mock.calls).toEqual([['dropped-message']])
+    // Neither synthetic send created a durable user row. A mapping must not break the binding.
+    const assistant = listChatMessages(run.conversation.id).find((message) => message.role === 'assistant')!
+    expect(getClaudeSessionBinding(run.conversation.id)?.lastMessageId).toBe(assistant.id)
+    expect(getClaudeSessionBinding(run.conversation.id)?.usage).toMatchObject({
+      inputTokens: 240,
+      outputTokens: 16,
+      costUsd: 0.03,
+    })
+  })
+
+  it('retires the failed port and carries only confirmed instructions into fallback context', async () => {
+    const onSteering = vi.fn<(port: ActiveSteering | null) => void>()
+    const onSteeringFailed = vi.fn()
+    const run = await setupRotation(async function* (_options, input) {
+      const port = onSteering.mock.calls[0][0]!
+      const sends = Promise.all([
+        port.steer('Keep the tests', 'instruction-one'),
+        port.steer('Never replay this', 'instruction-two'),
+      ])
+      const first = (await input.next()).value
+      await input.next()
+      expect(await sends).toEqual(['accepted', 'accepted'])
+      yield {
+        ...finalAssistant('answer-a', [{ type: 'text', text: 'Started' }]),
+        session_id: 'session-a',
+        user_message_uuids: [first.uuid],
+      } as SDKMessage
+      yield errorResultMessage(["You've hit your usage limit"], 'session-a')
+    })
+    await runClaudeChat({ ...run.args, onSteering, onSteeringFailed })
+    expect(run.events.at(-1)?.kind).toBe('finish')
+    expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null], [expect.any(Object)], [null]])
+    expect(await onSteering.mock.calls[0][0]!.steer('Late', 'instruction-late')).toBe('target-unavailable')
+    expect(await onSteering.mock.calls[2][0]!.steer('Duplicate', 'instruction-two')).toBe('uncertain')
+    expect(onSteeringFailed.mock.calls).toEqual([['instruction-two']])
+    expect(run.b.received[0].match(/Keep the tests/g)).toHaveLength(1)
+    expect(run.b.received[0]).not.toContain('Never replay this')
+  })
+
+  it.each(['abort', 'error'] as const)('settles outstanding input on %s', async (exit) => {
+    const onSteering = vi.fn<(port: ActiveSteering | null) => void>()
+    const onSteeringFailed = vi.fn()
+    const run = await setupRotation(async function* (_options, input) {
+      yield partialMessage('stream', { type: 'message_stop' })
+      const port = onSteering.mock.calls[0][0]!
+      const read = input.next()
+      await port.steer('Not consumed', 'instruction-one')
+      await read
+      if (exit === 'error') throw new Error('SDK transport closed')
+      const eof = input.next()
+      run.controller.abort()
+      await eof
+    })
+    await runClaudeChat({ ...run.args, onSteering, onSteeringFailed })
+    expect(run.events.at(-1)?.kind).toBe(exit === 'error' ? 'error' : 'aborted')
+    expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null]])
+    expect(onSteeringFailed.mock.calls).toEqual([['instruction-one']])
+    expect(run.b.manager.createQuery).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original one-shot input when a prompt hook must run', async () => {
+    const hooks = await import('../../src/main/chat/plugin-hooks')
+    const hook = vi.spyOn(hooks, 'hasHookEvent').mockReturnValue(true)
+    try {
+      const onSteering = vi.fn()
+      const run = await setupRotation(async function* (_options, input) {
+        expect((await input.next()).done).toBe(true)
+        yield resultMessage('session-a')
+      })
+      await runClaudeChat({ ...run.args, onSteering })
+      expect(run.events.at(-1)?.kind).toBe('finish')
+      expect(hook).toHaveBeenCalledWith(run.conversation.id, run.args.mode, 'UserPromptSubmit')
+      expect(onSteering).not.toHaveBeenCalled()
+    } finally {
+      hook.mockRestore()
+    }
+  })
+
+  it('never exposes input before account validation', async () => {
+    const onSteering = vi.fn()
+    const run = await setupRotation(async function* () {
+      yield resultMessage('session-a')
+    })
+    run.a.manager.assertSubscriptionRuntimeAccount.mockImplementationOnce(() => {
+      throw new Error('Account mismatch')
+    })
+    await runClaudeChat({ ...run.args, onSteering })
+    expect(run.events.at(-1)?.kind).toBe('error')
+    expect(run.a.received).toEqual([])
+    expect(onSteering).not.toHaveBeenCalled()
+  })
+
   it('continues the same bubble with a completed tool missing its SDK acknowledgment', async () => {
     const run = await setupRotation(quotaAfterTool)
     await runClaudeChat(run.args)
@@ -3861,13 +4073,16 @@ describe('Claude account rotation', () => {
       ...messageMeta,
     })
 
+    const onSteering = vi.fn()
     await runClaudeChat({
       ...run.args,
+      onSteering,
       ephemeralSession: true,
       frozenResolvedModelId: 'claude-sonnet',
       messageMeta,
     })
 
+    expect(onSteering).not.toHaveBeenCalled()
     expect(run.resolve).toHaveBeenCalled()
     expect(run.b.manager.createQuery).toHaveBeenCalledOnce()
     expect(run.b.received[0]).toContain('Apply the review findings.')
