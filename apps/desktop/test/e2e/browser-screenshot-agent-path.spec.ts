@@ -158,6 +158,7 @@ test('agent app-tool captures the hidden browser before and after a real scroll'
     const parked = await inspectBrowserView(app)
     expect(parked.bounds.x).toBeLessThan(-10_000)
     expect(parked.ownerCount).toBe(1)
+    await win.evaluate(() => window.api.resetPerformanceCounters())
 
     const [before, concurrentBefore] = await Promise.all([
       callAppTool(app, 'browser_screenshot'),
@@ -188,6 +189,12 @@ test('agent app-tool captures the hidden browser before and after a real scroll'
     expect(afterDecoded.center.green).toBeGreaterThan(afterDecoded.center.red + 80)
     expect(screenshotScrollY(after)).toBeGreaterThanOrEqual(700)
     expect(await inspectBrowserView(app)).toEqual(parked)
+
+    // Once the capture host is gone the parked game must still run at full speed during agent activity.
+    const { timings, governor } = await win.evaluate(() => window.api.getPerformanceDiagnostics())
+    expect(governor.byKind.browser.fullSpeed).toBe(1)
+    expect(timings.screenshotCapture.count).toBe(3)
+    expect(timings.screenshotEncode.count).toBe(3)
 
     const beforeHash = createHash('sha256').update(Buffer.from(before.images[0]!.data, 'base64')).digest('hex')
     const afterHash = createHash('sha256').update(Buffer.from(after.images[0]!.data, 'base64')).digest('hex')

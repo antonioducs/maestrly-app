@@ -11,6 +11,20 @@ type UseAgentStatusesParams = {
   hostId?: HostId
 }
 
+/**
+ * The host can send the status a conversation already has (a compaction inside a running turn reports `working`
+ * again), and a new map renders the whole window: the sidebar and every conversation it keeps mounted. A repeat keeps
+ * the map as it is.
+ */
+export function withStatus(
+  statuses: Record<string, AgentStatus>,
+  agentId: string,
+  status: AgentStatus
+): Record<string, AgentStatus> {
+  if (statuses[agentId] === status) return statuses
+  return { ...statuses, [agentId]: status }
+}
+
 export function applyAttention(attention: Set<string>, conversationId: string): Set<string> {
   if (attention.has(conversationId)) return attention
   return new Set(attention).add(conversationId)
@@ -88,7 +102,7 @@ export function useAgentStatuses({
         if (agentId !== focusedRef.current) setAttention((current) => applyAttention(current, agentId))
         else if (document.hasFocus()) clearOnHost(agentId)
       }
-      setStatuses((prev) => ({ ...prev, [agentId]: status as AgentStatus }))
+      setStatuses((prev) => withStatus(prev, agentId, status as AgentStatus))
     })
     const offAttention = api.onConversationAttention(({ conversationId, attention: marked }) => {
       attentionRevision++

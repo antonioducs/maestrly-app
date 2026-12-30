@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { NativeImage, WebContents } from 'electron'
-import { nativeImage } from 'electron'
-import { MAX_EPHEMERAL_IMAGE_BYTES, decodedBase64ByteSize } from './chat/tool-output'
+import { encodeScreenshot } from './browser-screenshot'
+import { MAX_EPHEMERAL_IMAGE_BYTES } from './chat/tool-output'
+import { recordOperationDuration } from './performance/latency'
 import { incrementPerformanceCounter } from './performance/metrics'
 
 /**
@@ -1483,21 +1484,8 @@ export function readText(wc: BrowserPage, opts: BrowserControlOperationOptions =
   })
 }
 
-// Capture screenshots within the host byte limit. Large/ultrawide native PNGs may exceed
-// MAX_EPHEMERAL_IMAGE_BYTES, so proportionally downscale without cropping until they fit. Prefer native
-// Electron capture for hidden-page rendering; CDP is fallback.
+export { SCREENSHOT_MAX_LONG_SIDE, SCREENSHOT_MAX_PIXELS } from './browser-screenshot'
 
-/** Geometry budgets apply even to highly compressible PNGs that are tiny on the wire. */
-export const SCREENSHOT_MAX_LONG_SIDE = 2560
-export const SCREENSHOT_MAX_PIXELS = 4 * 1024 * 1024
-/**
- * Safety margin over square-root byte scaling because PNG size is not exactly proportional to image
- * area.
- */
-const SCREENSHOT_SCALE_HEADROOM = 0.85
-/** Relative scale floor bounds retries; five percent of original remains inspectable. */
-const SCREENSHOT_MIN_SCALE = 0.05
-const SCREENSHOT_MAX_DOWNSCALE_ATTEMPTS = 5
 /** Central timeout prevents screenshot capture from waiting indefinitely on Chromium. */
 export const SCREENSHOT_TIMEOUT_MS = 10_000
 
@@ -1708,55 +1696,13 @@ function capturePresentedFrame(page: BrowserPage, signal: AbortSignal): Promise<
   })
 }
 
-/**
- * Proportionally resize base64 PNG until within the byte limit. Begin with a square-root estimate plus
- * margin, decrease monotonically, and reencode/measure every attempt.
- */
-function boundPngToBudget(data: string, initialSize: number, maxBytes: number): string {
-  const img = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
-  const sizeOf = img.getSize()
-  if (img.isEmpty() || sizeOf.width <= 0 || sizeOf.height <= 0) {
-    throw new Error('could not decode the screenshot to resize it to the model limit')
-  }
-  const longSide = Math.max(sizeOf.width, sizeOf.height)
-  let scale = Math.min(
-    1,
-    Math.sqrt(maxBytes / Math.max(1, initialSize)) * SCREENSHOT_SCALE_HEADROOM,
-    SCREENSHOT_MAX_LONG_SIDE / longSide,
-    Math.sqrt(SCREENSHOT_MAX_PIXELS / Math.max(1, sizeOf.width * sizeOf.height))
-  )
-  if (
-    initialSize <= maxBytes &&
-    longSide <= SCREENSHOT_MAX_LONG_SIDE &&
-    sizeOf.width * sizeOf.height <= SCREENSHOT_MAX_PIXELS
-  ) {
-    return data
-  }
-  let out = data
-  for (let attempt = 0; attempt < SCREENSHOT_MAX_DOWNSCALE_ATTEMPTS; attempt++) {
-    let width = Math.max(1, Math.round(sizeOf.width * scale))
-    let height = Math.max(1, Math.round(sizeOf.height * scale))
-    // Independent rounding can exceed the area budget by a thin row/column.
-    while (width * height > SCREENSHOT_MAX_PIXELS) {
-      if (width >= height && width > 1) width -= 1
-      else if (height > 1) height -= 1
-      else break
-    }
-    out = img.resize({ width, height, quality: 'best' }).toPNG().toString('base64')
-    const outSize = decodedBase64ByteSize(out)
-    if (outSize !== null && outSize <= maxBytes) return out
-    if (scale <= SCREENSHOT_MIN_SCALE) break
-    scale = Math.max(SCREENSHOT_MIN_SCALE, scale * 0.5)
-  }
-  throw new Error('could not reduce the screenshot below the model byte limit')
-}
-
 /** Full-viewport base64 PNG within the byte ceiling, including when the drawer is hidden. */
 export async function screenshot(wc: BrowserPage, opts: ScreenshotOptions = {}): Promise<string> {
   let stage = 'preparing browser screenshot'
   return settleBrowserOperation(
     async (signal) => {
       const maxBytes = opts.maxBytes ?? MAX_EPHEMERAL_IMAGE_BYTES
+      const captureStarted = performance.now()
       let image: NativeImage
       try {
         stage = 'browser frame capture'
@@ -1766,14 +1712,17 @@ export async function screenshot(wc: BrowserPage, opts: ScreenshotOptions = {}):
       } catch (error) {
         if (error instanceof BrowserControlInterruptedError && error.reason === 'aborted') throw error
         throw new Error(`${stage} failed: ${String((error as Error)?.message ?? error)}`)
+      } finally {
+        recordOperationDuration('screenshotCapture', performance.now() - captureStarted)
       }
       stage = 'serializing browser screenshot as PNG'
+      const encodeStarted = performance.now()
       try {
-        const data = image.toPNG().toString('base64')
-        const size = decodedBase64ByteSize(data)
-        return boundPngToBudget(data, size ?? maxBytes + 1, maxBytes)
+        return await encodeScreenshot(image, Math.min(maxBytes, MAX_EPHEMERAL_IMAGE_BYTES), signal)
       } catch (error) {
         throw new Error(`${stage} failed: ${String((error as Error)?.message ?? error)}`)
+      } finally {
+        recordOperationDuration('screenshotEncode', performance.now() - encodeStarted)
       }
     },
     opts,

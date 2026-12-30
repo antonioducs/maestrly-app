@@ -85,6 +85,22 @@ describe('reclaimer memory-pressure sampler', () => {
     expect(calls).toBe(1)
   })
 
+  it('discards a delayed hard reading across a disable/enable cycle and retries on the next tick', async () => {
+    const sample = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return { workingSetBytes: limits.hard }
+    })
+    registerPressureSampleSource(sample)
+    setMemoryAutoReclaimEnabledForTests(false)
+    setMemoryAutoReclaimEnabledForTests(true)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(sample).toHaveBeenCalledTimes(1)
+    expect(getMemoryReclaimerSnapshot().pressure).toBe('normal')
+    await vi.advanceTimersByTimeAsync(PRESSURE_SAMPLE_INTERVAL_MS)
+    expect(sample).toHaveBeenCalledTimes(2)
+    expect(getMemoryReclaimerSnapshot().pressure).toBe('hard')
+  })
+
   it('normalizes pressure when disabled and samples immediately when reenabled', async () => {
     let calls = 0
     let sample = { workingSetBytes: limits.hard }

@@ -1609,7 +1609,7 @@ export default {
     },
     performance: {
       title: 'Performance diagnostics',
-      desc: 'On-demand local snapshot of counters, renderer PIDs, process metrics, and governor state. Nothing is sent.',
+      desc: 'Check input delays, long tasks, and memory use by process. Measurements stay on this computer.',
       collect: 'Collect snapshot',
       collecting: 'Collecting…',
       reset: 'Reset counters',

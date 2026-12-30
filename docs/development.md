@@ -62,6 +62,36 @@ platforms, and runs as part of `npm run check`. The app pins the React version
 Expo renders with, which differs from the web and desktop apps; its Metro
 configuration resolves `react` from the app. See [Mobile app](mobile.md#develop).
 
+## Investigating desktop responsiveness
+
+Open **Settings → Privacy → Performance diagnostics** and choose **Reset
+counters**. Reproduce the slowdown, then choose **Collect snapshot**. Repeat
+with fewer active conversations for comparison. Snapshots stay local. Review
+process and conversation identifiers before sharing a snapshot.
+
+The `timings` section reports milliseconds. Each count and maximum covers the
+period since reset or startup. Percentiles use the latest 512 samples per
+metric. A null percentile means there were no samples. A null renderer metric
+means the browser cannot observe it.
+
+- `mainEventLoopStall` records how late a 100 ms timer fires when the delay
+  reaches 50 ms. A short block between ticks can go undetected.
+- `uiInputDelay` measures the wait before event processing in the app window.
+  Chromium reports only events meeting the 16 ms total duration threshold.
+  `uiLongTask` measures long tasks in the same window.
+- `screenshotCapture` and `screenshotEncode` separate time spent obtaining a
+  frame from time spent preparing the PNG. Both include time spent waiting.
+  Compare them with stalls to distinguish slow captures from a blocked app.
+- `chatPersist` measures synchronous message upserts, including preparation
+  of tool output for storage.
+
+The memory pressure levels use the app's tracked working set, including
+external processes it owns. Cache bytes are shown separately and already
+count toward the total. The soft and hard thresholds scale with physical RAM
+up to 8 and 12 GiB respectively. Each automatic hard-pressure pass releases
+at most two eligible resources. Active browser tools keep their tabs at full
+speed through the operation and for 30 seconds after the last use.
+
 ## Checks
 
 ```sh

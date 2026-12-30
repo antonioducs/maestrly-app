@@ -62,6 +62,7 @@ import {
   setAccountPool,
   getSubscriptionFailoverRouter,
 } from '../../src/main/chat/subscription-failover'
+import { clipPersistedToolOutput } from '../../src/main/chat/message'
 import { chatDiag } from '../../src/main/chat/diag-log'
 import { BYOK_DEFAULT_RULESET, PermissionBroker } from '../../src/main/chat/permission'
 import { QuestionBroker } from '../../src/main/chat/question-broker'
@@ -1143,6 +1144,138 @@ describe('Codex subscription runner', () => {
     }
   }, 30_000)
 
+  it('batches interleaved command output, draining clipped snapshots before text and tool completion', async () => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, {})
+    persistUser(conversation.id, 'user_commands', 'Run commands', 1)
+    const client = new FakeCodexClient()
+    const emitted: ChatStreamEvent[] = []
+    const ids = { threadId: 'thread_1', turnId: 'turn_commands' }
+    const command = (id: string, extra?: Record<string, unknown>) => ({
+      method: extra ? 'item/completed' : 'item/started',
+      params: { ...ids, item: { id, type: 'commandExecution', command: id, ...extra } },
+    })
+    const delta = (itemId: string, delta: unknown) =>
+      client.emit({ method: 'item/commandExecution/outputDelta', params: { ...ids, itemId, delta } })
+    client.queueTurn({ turnId: ids.turnId, notifications: [command('one'), command('two')] })
+    const running = runCodexSubscriptionChat(
+      runArgs(conversation.id, workspace.id, conversation.cwd, client, (event) => emitted.push(event))
+    )
+    const states = () => emitted.filter((event) => event.kind === 'tool-state')
+    await vi.waitFor(() => expect(states()).toHaveLength(2))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      delta('one', 'first')
+      delta('two', 'second')
+      const first = states().slice(2)
+      // The timed update also crosses the runner's normal persistence interval.
+      vi.advanceTimersByTime(300)
+      const chunks = Array.from({ length: 1000 }, (_, i) => String(i).padEnd(119, 'x') + '\n')
+      for (const chunk of chunks) {
+        delta('one', chunk)
+        delta('two', '.')
+      }
+      const beforeTick = states().length
+      vi.advanceTimersByTime(39)
+      delta('one', 'tail')
+      vi.advanceTimersByTime(1)
+      const tick = states().slice(4)
+      const persisted = assistantMessages(conversation.id)[0].parts[0]
+      delta('two', 'before text')
+      client.emit({ method: 'item/agentMessage/delta', params: { ...ids, itemId: 'text', delta: 'next' } })
+      delta('one', 'end')
+      client.emit(command('one', { status: 'completed', exitCode: 0 }))
+      delta('one', 'late')
+      delta('two', { invalid: true })
+      delta('two', 'more')
+      client.emit(command('two', { status: 'completed', aggregatedOutput: 'authoritative' }))
+      client.emit(completedNotification(ids.threadId, ids.turnId))
+      await running
+      vi.advanceTimersByTime(100)
+      expect(first.map((event) => event.state)).toEqual([
+        { status: 'running', output: 'first' },
+        { status: 'running', output: 'second' },
+      ])
+      expect(beforeTick).toBe(4)
+      const one = 'first' + chunks.join('') + 'tail'
+      const two = 'second' + '.'.repeat(1000)
+      expect(tick.map((event) => [event.toolCallId, event.state])).toEqual([
+        ['one', { status: 'running', output: clipPersistedToolOutput(one) }],
+        ['two', { status: 'running', output: two }],
+      ])
+      expect(persisted).toMatchObject({ type: 'tool', toolCallId: 'one', state: tick[0].state })
+      const completed = [
+        { status: 'completed', output: clipPersistedToolOutput(one + 'end\n\n(exit code 0)') },
+        { status: 'completed', output: 'authoritative' },
+      ]
+      const boundary = emitted.indexOf(tick[1]) + 1
+      expect(emitted.slice(boundary).map((event) => (event.kind === 'tool-state' ? event.state : event.kind))).toEqual([
+        { status: 'running', output: two + 'before text' },
+        'text-start',
+        'text-delta',
+        { status: 'running', output: clipPersistedToolOutput(one + 'end') },
+        completed[0],
+        { status: 'running', output: two + 'before textmore' },
+        completed[1],
+        'finish',
+      ])
+      const parts = assistantMessages(conversation.id)[0].parts
+      expect(parts.filter((part) => part.type === 'tool').map((part) => part.state)).toEqual(completed)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['abort', 'exit'])('drains a pending command before %s without a late running state', async (stop) => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, {})
+    persistUser(conversation.id, 'user_stop', 'Run a command', 1)
+    const client = new FakeCodexClient()
+    const controller = new AbortController()
+    const emitted: ChatStreamEvent[] = []
+    const ids = { threadId: 'thread_1', turnId: 'turn_stop' }
+    const item = { id: 'cmd', type: 'commandExecution', command: 'cmd' }
+    const exit = Promise.withResolvers<never>()
+    client.waitForExit = () => exit.promise
+    client.queueTurn({ turnId: ids.turnId, notifications: [{ method: 'item/started', params: { ...ids, item } }] })
+    const args = runArgs(conversation.id, workspace.id, conversation.cwd, client, (event) => emitted.push(event))
+    const running = runCodexSubscriptionChat({ ...args, signal: controller.signal })
+    await vi.waitFor(() => expect(emitted.at(-1)?.kind).toBe('tool-state'))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const binary = 'A'.repeat(300)
+      for (const delta of ['first ', binary, ' last']) {
+        client.emit({ method: 'item/commandExecution/outputDelta', params: { ...ids, itemId: item.id, delta } })
+      }
+      if (stop === 'abort') {
+        controller.abort()
+        client.emit({ method: 'item/commandExecution/outputDelta', params: { ...ids, itemId: item.id, delta: 'late' } })
+        vi.advanceTimersByTime(50)
+        client.emit(completedNotification(ids.threadId, ids.turnId, 'interrupted'))
+      } else {
+        exit.reject(new Error('Transport lost'))
+      }
+      await running
+      vi.advanceTimersByTime(100)
+      const last = { status: 'running', output: 'first ' + binary + ' last' }
+      expect(emitted.slice(-2)).toMatchObject([
+        { kind: 'tool-state', state: last },
+        { kind: stop === 'abort' ? 'aborted' : 'error' },
+      ])
+      expect(assistantMessages(conversation.id)[0].parts).toMatchObject([
+        {
+          type: 'tool',
+          state:
+            stop === 'abort'
+              ? { status: 'error', error: 'Aborted' }
+              : { status: 'running', output: 'first [binary content omitted] last' },
+        },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('closes a command left running in the background when the turn ends, keeping finished ones as they are', async () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
@@ -1167,11 +1300,15 @@ describe('Codex subscription runner', () => {
         event('item/started', command('galculator')),
         {
           method: 'item/commandExecution/outputDelta',
-          params: { threadId: 'thread_1', turnId: 'turn_background', itemId: 'galculator', delta: 'window opened' },
+          params: { threadId: 'thread_1', turnId: 'turn_background', itemId: 'galculator', delta: 'window ' },
         },
         event('item/started', command('quiet_gui')),
         event('item/started', command('pwd')),
         event('item/completed', command('pwd', { status: 'completed', aggregatedOutput: '/home/bot', exitCode: 0 })),
+        {
+          method: 'item/commandExecution/outputDelta',
+          params: { threadId: 'thread_1', turnId: 'turn_background', itemId: 'galculator', delta: 'opened' },
+        },
         completedNotification('thread_1', 'turn_background'),
       ],
     })

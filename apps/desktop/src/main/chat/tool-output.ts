@@ -816,9 +816,13 @@ export function sanitizeStructuredContentForPersistence(value: unknown): JSONVal
 /** Final persistence projection: refs/metadata only, with binary-looking text removed as a defence in depth. */
 export function sanitizeToolOutputForPersistence(output: ToolOutput): ToolOutput {
   if (typeof output === 'string') return safePersistedText(output)
+  return { text: safePersistedText(output.text), ...sanitizeToolOutputMetadata(output) }
+}
+
+/** Always re-project mutable fields, even if a checkpoint has seen the same text before. */
+export function sanitizeToolOutputMetadata(output: ChatToolOutput): Omit<ChatToolOutput, 'text'> {
   const structuredContent = safeStructuredContent(output.structuredContent)
   return {
-    text: safePersistedText(output.text),
     ...(Array.isArray(output.images)
       ? {
           images: output.images.map((image) => ({

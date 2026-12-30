@@ -60,6 +60,55 @@ export function adoptSavedMessageId(
   return messages.map((message, i) => (i === index ? { ...message, id: savedId } : message))
 }
 
+/**
+ * Levels of objects and arrays compared under a message: its own fields, its parts and their tool state reach a few;
+ * a tool's input or output can nest without bound. Data nested deeper counts as changed, so the message read wins.
+ */
+export const CHAT_MESSAGE_COMPARE_DEPTH = 16
+
+/**
+ * Plain data equal in every field; anything but plain objects, arrays and primitives is equal only to itself. Objects
+ * nested `CHAT_MESSAGE_COMPARE_DEPTH` levels down are not compared, so deep data never exhausts the stack.
+ */
+function sameValue(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (depth >= CHAT_MESSAGE_COMPARE_DEPTH) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let index = 0; index < a.length; index++) if (!sameValue(a[index], b[index], depth + 1)) return false
+    return true
+  }
+  const prototype = Object.getPrototypeOf(a)
+  if ((prototype !== Object.prototype && prototype !== null) || Object.getPrototypeOf(b) !== prototype) return false
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (!Object.hasOwn(b, key)) return false
+    if (!sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], depth + 1)) return false
+  }
+  return true
+}
+
+/**
+ * A history read brings new copies of every message, and each new copy renders its row again, with all its cards,
+ * whenever a conversation is shown or reloaded. Where the copy read equals the message on screen in every field, the
+ * message on screen stays; any difference takes the copy read.
+ */
+export function reuseShownMessages(shown: readonly ChatMessage[], read: readonly ChatMessage[]): ChatMessage[] {
+  if (shown.length === 0) return read.slice()
+  const byId = new Map(shown.map((message) => [message.id, message]))
+  return read.map((message) => {
+    const current = byId.get(message.id)
+    return current && sameValue(current, message) ? current : message
+  })
+}
+
+/** The same messages, in the same order: a window that did not change keeps its identity. */
+export function sameMessageList(a: readonly ChatMessage[], b: readonly ChatMessage[]): boolean {
+  return a.length === b.length && a.every((message, index) => message === b[index])
+}
+
 /** SQLite checkpoints can lag a live stream. Overlay only the current in-memory assistant snapshot. */
 export function mergeLiveChatHistory(
   saved: readonly ChatMessage[], live: readonly ChatMessage[]
