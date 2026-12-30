@@ -20,6 +20,7 @@ export class RealtimeInput {
   private readonly completed = new Set<string>()
   private unclaimed: Promise<Words | null>[] = []
   private stoppedAt = 0
+  private sequence = 0
 
   stopped(itemId?: string) {
     this.stoppedAt = Date.now()
@@ -33,6 +34,7 @@ export class RealtimeInput {
     if (this.completed.has(itemId)) return
     let item = this.items.get(itemId)
     if (!item) {
+      this.sequence++
       item = utterance(this.stoppedAt)
       this.items.set(itemId, item)
       this.unclaimed.push(item.ready)
@@ -55,6 +57,15 @@ export class RealtimeInput {
     } finally {
       this.items.delete(itemId)
     }
+  }
+
+  /** Only new microphone items may answer a question, regardless of when transcription finishes. */
+  get position() {
+    return this.sequence
+  }
+
+  freshSince(position: number) {
+    return this.available && this.sequence - this.unclaimed.length >= position
   }
 
   get available() {
