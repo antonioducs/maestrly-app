@@ -581,6 +581,7 @@ export default {
       'Pergunte algo ou peça uma tarefa… (@ referencia arquivos/pastas, # referencia agents, {{pasteShortcut}} cola imagens)',
     placeholderDisabled: 'Conecte um provedor em Configurações › Maestrly Chat…',
     placeholderQueue: 'Enfileirar mensagem (envia ao terminar)…',
+    placeholderSteer: 'Enviar uma instrução ao trabalho em andamento…',
     placeholderDictating: 'Ditando… você pode continuar digitando',
     dropFiles: 'Solte os arquivos para anexar',
     chipOpenTitle: 'Abrir {{path}} na aba Código',
@@ -597,6 +598,10 @@ export default {
     stop: 'Parar',
     send: 'Enviar',
     queue: 'Enfileirar mensagem',
+    call: 'Falar com esta conversa por voz',
+    calling: 'Abrindo a chamada…',
+    callFailed:
+      'A chamada não abriu. Confira se o assistente está ligado em Configurações → Assistente e tente de novo.',
     kindAction: 'ação',
     kindProject: 'projeto',
     kindSkill: 'skill',
@@ -715,6 +720,9 @@ export default {
     autoCompactBanner: 'Contexto em {{pct}}% da janela — compacte para liberar espaço e reduzir custo.',
     compactButton: 'Compactar',
     dismiss: 'Dispensar',
+    steerUncertain:
+      'Não há confirmação de que o agente recebeu esta instrução. Ele já pode estar seguindo: confira a conversa antes de enviar de novo.',
+    steerUncertainEdit: 'Editar e enviar de novo',
     queueCount: '{{count}} na fila',
     queueMoveUp: 'Mover mensagem para cima',
     queueMoveDown: 'Mover mensagem para baixo',
@@ -855,6 +863,9 @@ export default {
   },
   messages: {
     openMention: 'Abrir {{path}} na aba Código',
+    steeringQueued: 'Entregue ao turno em andamento.',
+    steeringFailed: 'Não foi aplicada ao turno em andamento.',
+    steeringRetry: 'Colocar na fila',
     copy: 'Copiar',
     responseTime: 'Tempo de resposta: {{duration}}',
     compacted: 'compactado',

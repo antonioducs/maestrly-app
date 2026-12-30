@@ -11,6 +11,7 @@ import { makeConversation, makeWorkspace } from '../helpers/factories'
 // Keep the full local table inventory explicit so hosted cleanup cannot silently remove local data.
 const LOCAL_TABLES = [
   'app_settings',
+  'assistant_remote_relays',
   'bot_command_outbox',
   'bot_command_receipts',
   'bot_conversation_allocations',
@@ -68,6 +69,7 @@ const LOCAL_TABLES = [
   'memory_extraction_state',
   'permission_saved',
   'schema_migrations',
+  'voice_drafts',
   'workspace_creations',
   'workspace_groups',
   'workspaces',
@@ -97,6 +99,19 @@ describe('local-only SQLite schema', () => {
     expect(store.getDb().prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
     expect(store.getDb().prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(store.getDb().prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+  })
+
+  it('deletes voice drafts and remote receipts with their original records', () => {
+    const { id } = makeConversation(makeWorkspace().id)
+    const db = store.getDb()
+    db.prepare("INSERT INTO voice_drafts VALUES ('voice', ?, 'Chat', 'Report', 'failed', 1)").run(id)
+    db.prepare("INSERT INTO chat_messages (id, conversation_id, role, seq, created_at) VALUES ('msg', ?, 'user', 1, 1)").run(id)
+    db.exec("INSERT INTO assistant_remote_relays VALUES ('request', 'msg', 'pending')")
+    db.exec("DELETE FROM chat_messages WHERE id='msg'")
+    expect(db.prepare('SELECT * FROM assistant_remote_relays').all()).toEqual([])
+    expect(db.prepare('SELECT * FROM voice_drafts').all()).toHaveLength(1)
+    db.prepare('DELETE FROM conversations WHERE id=?').run(id)
+    expect(db.prepare('SELECT * FROM voice_drafts').all()).toEqual([])
   })
 
   it('reopens a local database without recreating hosted schema or changing local migration history', () => {

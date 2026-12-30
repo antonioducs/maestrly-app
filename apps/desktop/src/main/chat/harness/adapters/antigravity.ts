@@ -7,7 +7,8 @@ import type { ResolvedHarness } from '../types'
 
 /**
  * The Antigravity ACP server keeps its native system prompt and appends Maestrly's instructions via session metadata.
- * It exposes no native compaction, persisted reasoning, steering, or configuration updates.
+ * The static profile has no turn controls. The runner publishes a live steering port only while its
+ * ACP prompt is active, independently of Responses or Codex capabilities.
  */
 export function antigravityAdapterCapabilities(): HarnessCapabilityClaims {
   return { ...NO_HARNESS_CAPABILITIES }

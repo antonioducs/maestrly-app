@@ -301,7 +301,11 @@ export const waitConversationTool = defineTool<typeof waitConversationInputSchem
 
 export const sendToConversationTool = defineTool<typeof sendToConversationInputSchema, ConversationSendResult>({
   name: 'send_to_conversation',
-  description: HOST_SEND_TO_CONVERSATION_GUIDANCE,
+  description:
+    HOST_SEND_TO_CONVERSATION_GUIDANCE +
+    ' For the Maestrly assistant, a local message without reportBack may reach a running turn as steering. ' +
+    'Report the receipt accurately: queued means waiting, delivered means accepted, neither means completed. ' +
+    'Never retry uncertain delivery. Remote sends require a host with queue support and cannot use reportBack.',
   parameters: sendToConversationInputSchema,
   execute: async (args, ctx) => {
     if (!ctx.conversationLink) return unavailable()
@@ -335,4 +339,3 @@ export const reportToSourceTool = defineTool<typeof reportToSourceInputSchema, C
   },
   toModelText: json,
 })
-

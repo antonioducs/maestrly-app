@@ -1,14 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type {
-  ChatAttachmentInput,
-  ChatQueuedMessage,
-  ChatQueuedMessagePayload,
-} from '../../shared/chat'
+import type { ChatAttachmentInput, ChatQueuedMessage, ChatQueuedMessagePayload } from '../../shared/chat'
 import type { StructuredAgentMentionDraft } from '../../shared/chat-agent-mentions'
 
 const MAX_QUEUED_PER_CONVERSATION = 200
 
 interface StoredEntry extends ChatQueuedMessagePayload {
+  /** Host only. Renderer-supplied queue ids must never become persisted message ids. */
+  voice?: boolean
   clientId?: string
 }
 
@@ -34,6 +32,21 @@ function summarize(entry: StoredEntry): ChatQueuedMessage {
 export class ChatMessageQueue {
   private readonly queues = new Map<string, StoredEntry[]>()
 
+  constructor(private readonly onVoiceRemoved?: (id: string, reason: 'cancelled' | 'failed') => void) {}
+
+  hasVoice(conversationId: string): boolean {
+    return this.queues.get(conversationId)?.some((item) => item.voice) ?? false
+  }
+
+  failVoice(conversationId: string): void {
+    const entries = this.queues.get(conversationId)
+    if (!entries) return
+    const remaining = entries.filter((entry) => !entry.voice)
+    if (remaining.length) this.queues.set(conversationId, remaining)
+    else this.queues.delete(conversationId)
+    for (const entry of entries) if (entry.voice) this.onVoiceRemoved?.(entry.id, 'failed')
+  }
+
   list(conversationId: string): ChatQueuedMessage[] {
     const entries = this.queues.get(conversationId)
     return entries ? entries.map(summarize) : []
@@ -46,6 +59,8 @@ export class ChatMessageQueue {
   enqueue(
     conversationId: string,
     input: {
+      voice?: boolean
+      first?: boolean
       id?: string
       text: string
       attachments?: ChatAttachmentInput[]
@@ -77,9 +92,11 @@ export class ChatMessageQueue {
       attachments: [...attachments],
       agentMentions: [...agentMentions],
       createdAt: Date.now(),
+      ...(input.voice ? { voice: true } : {}),
       ...(input.clientId ? { clientId: input.clientId } : {}),
     }
-    entries.push(entry)
+    if (input.first) entries.unshift(entry)
+    else entries.push(entry)
     return { ok: true, entry: summarize(entry), duplicate: false }
   }
 
@@ -124,6 +141,7 @@ export class ChatMessageQueue {
     if (index < 0) return { ok: false, error: 'not-found' }
     const [removed] = entries.splice(index, 1)
     if (entries.length === 0) this.queues.delete(conversationId)
+    if (removed.voice) this.onVoiceRemoved?.(removed.id, 'cancelled')
     return {
       ok: true,
       item: {
@@ -136,31 +154,29 @@ export class ChatMessageQueue {
     }
   }
 
-  shift(conversationId: string): ChatQueuedMessagePayload | null {
+  shift(conversationId: string): StoredEntry | null {
     const entries = this.queues.get(conversationId)
     if (!entries || entries.length === 0) return null
     const head = entries.shift()!
     if (entries.length === 0) this.queues.delete(conversationId)
-    return {
-      id: head.id,
-      text: head.text,
-      attachments: head.attachments,
-      agentMentions: head.agentMentions,
-      createdAt: head.createdAt,
-    }
+    return head
   }
 
-  unshift(conversationId: string, item: ChatQueuedMessagePayload): void {
+  unshift(conversationId: string, item: StoredEntry): void {
     const entries = this.queues.get(conversationId) ?? []
     entries.unshift({ ...item })
     this.queues.set(conversationId, entries)
   }
 
   clear(conversationId: string): boolean {
-    return this.queues.delete(conversationId)
+    const entries = this.queues.get(conversationId)
+    if (!entries) return false
+    this.queues.delete(conversationId)
+    for (const entry of entries) if (entry.voice) this.onVoiceRemoved?.(entry.id, 'cancelled')
+    return true
   }
 
   resetAll(): void {
-    this.queues.clear()
+    for (const id of [...this.queues.keys()]) this.clear(id)
   }
 }

@@ -146,7 +146,14 @@ import { MaestroActivityPill } from './MaestroActivityPill'
 import { SubagentSessionPanel } from './SubagentSessionPanel'
 import { SubagentSessionContext, SubagentSessionsContext, type OpenSubagentSession } from './SubagentSessionContext'
 import { SubagentActivityPill } from './SubagentActivityPill'
-import { routeHarnessComposerSubmit, routeHarnessReasoningChange } from './harness-turn-controls'
+import {
+  type HarnessSteerAnswer,
+  routeHarnessComposerSubmit,
+  routeHarnessReasoningChange,
+  steerOutcome,
+} from './harness-turn-controls'
+import { type SteerReceipt, UnconfirmedSteers } from './UnconfirmedSteers'
+import { ConversationCallButton, useConversationCall } from './ConversationCallButton'
 
 interface Props {
   /** A bot holds this conversation: it created it and the person has not paused or revoked it. */
@@ -406,6 +413,15 @@ export const ChatView = memo(function ChatView({
   const modeChangeSeqRef = useRef(0)
   const [reasoning, setReasoning] = useState<ChatReasoningEffort>('off')
   const [midTurnSteering, setMidTurnSteering] = useState(false)
+  const [steers, setSteers] = useState<SteerReceipt[]>([])
+  const [callFailed, setCallFailed] = useState(false)
+  const callable = useConversationCall(
+    conversationId,
+    visible && !micSlotOverride && !isRemoteHostId(hostId) && !botBlocked && !isRoutineRun,
+    workspaceId === null
+  )
+  // Instructions the turn is known to have taken, even when their receipt was lost on the way back.
+  const steeredIdsRef = useRef(new Set<string>())
   const [liveReasoningUpdate, setLiveReasoningUpdate] = useState(false)
   const [liveReasoningEfforts, setLiveReasoningEfforts] = useState<readonly string[]>([])
   const [liveReasoningReset, setLiveReasoningReset] = useState(false)
@@ -489,6 +505,7 @@ export const ChatView = memo(function ChatView({
     draftMentions.length === 0 &&
     attachments.length === 0 &&
     queue.length === 0 &&
+    steers.length === 0 &&
     pending.length === 0 &&
     editingId === null &&
     !compacting &&
@@ -1248,7 +1265,16 @@ export const ChatView = memo(function ChatView({
       return
     }
     if (event.kind === 'steering-accepted') {
-      if (!hidden) {
+      const { id, steering } = event.message
+      // The same event reports an instruction the turn did not take, or whose delivery nobody can confirm.
+      const failed = steering?.status === 'failed'
+      if (!failed) {
+        steeredIdsRef.current.add(id)
+        setSteers((current) => current.filter((steer) => steer.id !== id))
+      }
+      // One still without a receipt stays in its warning: a message saying it was not applied could be wrong.
+      const unconfirmed = failed && steers.some((steer) => steer.id === id)
+      if (!hidden && !unconfirmed) {
         setMessages((prev) => normalizeHistoryWindow(prev, applyChatEvent(prev, event), 'replace', event.message.id))
       }
       return
@@ -1689,18 +1715,20 @@ export const ChatView = memo(function ChatView({
             attachmentCount: atts.length,
             agentMentionCount: agentMentions.length,
             invokesSkill,
-            maestro: isMaestro,
           }) === 'steer'
         ) {
           const clientUserMessageId = crypto.randomUUID()
-          const enqueueFallback = () =>
-            enqueueMessage(text, [], [], { id: clientUserMessageId, sendIfIdle: true })
-          void api
-            .chatSteer(conversationId, text, clientUserMessageId)
-            .then((result) => {
-              if (!result.ok || !result.accepted) enqueueFallback()
-            })
-            .catch(enqueueFallback)
+          setSteers((current) => [...current, { id: clientUserMessageId, text, status: 'sending' }])
+          const settle = (answer: HarnessSteerAnswer) => {
+            const outcome = steeredIdsRef.current.has(clientUserMessageId) ? 'accepted' : steerOutcome(answer)
+            setSteers((current) =>
+              outcome === 'uncertain'
+                ? current.map((steer) => (steer.id === clientUserMessageId ? { ...steer, status: 'uncertain' } : steer))
+                : current.filter((steer) => steer.id !== clientUserMessageId)
+            )
+            if (outcome === 'queue') enqueueMessage(text, [], [], { id: clientUserMessageId, sendIfIdle: true })
+          }
+          void api.chatSteer(conversationId, text, clientUserMessageId).then(settle, () => settle(null))
           return
         }
         enqueueMessage(text, atts, agentMentions, { sendIfIdle: true })
@@ -1715,7 +1743,7 @@ export const ChatView = memo(function ChatView({
         setAttachments((current) => (current.length ? current : atts))
       })
     },
-    [api, attachments, conversationId, doSend, enqueueMessage, isMaestro, midTurnSteering]
+    [api, attachments, conversationId, doSend, enqueueMessage, midTurnSteering]
   )
 
   /** A dictation or the assistant's voice, sent joined to the draft. */
@@ -2241,6 +2269,22 @@ export const ChatView = memo(function ChatView({
   const experienceTransitionDisabled =
     streaming || compacting || queue.length > 0 || pending.length > 0 || pendingQuestion !== null
 
+  // What the composer promises must be what submitDraft does with the text: it steers only when nothing is ahead.
+  const draftInvocation = parseSlashInvocation(draft)
+  const steersNow =
+    streaming &&
+    !compacting &&
+    queue.length === 0 &&
+    routeHarnessComposerSubmit({
+      streaming: true,
+      midTurnSteering,
+      // An empty composer already says where the next message would go.
+      text: draft.trim() || 'next',
+      attachmentCount: attachments.length,
+      agentMentionCount: draftMentions.length,
+      invokesSkill: !!draftInvocation && remoteCmds.skills.some((skill) => skill.name === draftInvocation.name),
+    }) === 'steer'
+
   return (
     <SubagentSessionContext.Provider value={openSubagentSession}>
       <SubagentSessionsContext.Provider value={subagentSessions}>
@@ -2488,6 +2532,16 @@ export const ChatView = memo(function ChatView({
                 </div>
               )}
 
+              <UnconfirmedSteers
+                steers={steers}
+                onEdit={(steer) => {
+                  setDraft((current) => joinDraft(current, steer.text))
+                  setSteers((current) => current.filter((item) => item.id !== steer.id))
+                  requestAnimationFrame(() => composerRef.current?.focus())
+                }}
+                onDismiss={(id) => setSteers((current) => current.filter((item) => item.id !== id))}
+              />
+
               <HookNotices
                 notices={hookNotices}
                 onDismiss={(id) => setHookNotices((current) => current.filter((notice) => notice.id !== id))}
@@ -2505,6 +2559,25 @@ export const ChatView = memo(function ChatView({
                       onClick={() => setFailoverNotice(null)}
                       className="rounded p-0.5 text-sky-200/80 hover:text-sky-50"
                       aria-label={t('messages.cancel')}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {callFailed && (
+                <div className="mx-auto mb-1.5 w-full max-w-3xl px-1">
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2 rounded-lg border border-red-500/25 bg-red-500/[0.08] px-3 py-1.5 text-[12px] text-red-100"
+                  >
+                    <span className="min-w-0 flex-1">{t('composer.callFailed')}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCallFailed(false)}
+                      className="rounded p-0.5 text-red-200/80 hover:text-red-50"
+                      aria-label={t('view.dismiss')}
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -2560,10 +2633,14 @@ export const ChatView = memo(function ChatView({
                   onMentionsChange={setDraftMentions}
                   structuredAgentMentions={draftMentions}
                   streaming={streaming}
-                  sendWhileStreaming={midTurnSteering}
+                  sendWhileStreaming={steersNow}
                   placeholder={isRoutineRun ? t('run.composerPlaceholderDone', { ns: 'routines' }) : undefined}
                   streamingPlaceholder={
-                    isRoutineRun ? t('run.composerPlaceholderRunning', { ns: 'routines' }) : undefined
+                    isRoutineRun
+                      ? t('run.composerPlaceholderRunning', { ns: 'routines' })
+                      : steersNow
+                        ? t('composer.placeholderSteer')
+                        : undefined
                   }
                   disabled={keyMissing || botBlocked}
                   disabledPlaceholder={botBlocked ? t('bots.managedBy', { ns: 'ui', name: botName }) : undefined}
@@ -2579,6 +2656,15 @@ export const ChatView = memo(function ChatView({
                   onPickCommand={pickCommand}
                   onCycleMode={isMaestro ? undefined : cycleMode}
                   onCycleReasoning={canCycleReasoning ? cycleReasoning : undefined}
+                  callSlot={
+                    callable ? (
+                      <ConversationCallButton
+                        conversationId={conversationId}
+                        disabled={keyMissing}
+                        onFailed={setCallFailed}
+                      />
+                    ) : undefined
+                  }
                   micSlot={
                     micSlotOverride ? (
                       micSlotOverride({ submitText: sendDictation })

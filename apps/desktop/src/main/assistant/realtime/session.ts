@@ -4,6 +4,7 @@
  */
 import { net } from 'electron'
 import type { AssistantRealtimeError, AssistantRealtimeStart } from '../../../shared/assistant'
+import type { VoiceTarget } from '../../../shared/voice-chat'
 import { openAiSpeechKey } from '../tts'
 import { realtimeInstructions } from './instructions'
 
@@ -16,26 +17,49 @@ const START_TIMEOUT_MS = 15_000
 export type RealtimeStartError = AssistantRealtimeError
 export type RealtimeStartResult = AssistantRealtimeStart
 
-export type RealtimeToolName = 'maestrly_overview' | 'ask_assistant' | 'answer_confirmation'
+export type RealtimeToolName =
+  | 'maestrly_overview'
+  | 'ask_assistant'
+  | 'answer_confirmation'
+  | 'conversation_status'
+  | 'transfer_call'
+  | 'return_to_assistant'
 
-export const REALTIME_TOOLS: readonly { name: RealtimeToolName; description: string; parameters: object }[] = [
-  {
-    name: 'maestrly_overview',
-    description:
-      'What needs the person, what is running and how their bots are, across this computer, remote computers and bot servers. Call it for status questions.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
+interface RealtimeTool {
+  name: RealtimeToolName
+  description: string
+  parameters: object
+}
+
+const noArguments = { type: 'object', properties: {}, additionalProperties: false }
+
+function askTool(focused: boolean): RealtimeTool {
+  const destination = focused
+    ? 'Sends the original speech directly to the current conversation as a user message. Never use to answer a card.'
+    : 'Sends the original speech to the global assistant to act or forward a message without transferring the call.'
+  return {
     name: 'ask_assistant',
-    description:
-      "Hands the person's request to the Maestrly assistant, which reads and acts on their conversations, remote computers and bots, and waits for its answer. The assistant receives what the person said; request is only your one-line summary of it.",
+    description: `${destination} Delegate actionable requests automatically before declining, even without Maestrly keywords. Includes files, commands, creating, opening or printing a PDF, follow-ups like "open it", and remembering or recalling preferences when memory is enabled. Returns a delivery receipt only. Results and questions arrive asynchronously via notices. Never claim success from a receipt.`,
     parameters: {
       type: 'object',
-      properties: { request: { type: 'string', description: "One-line summary of the person's request." } },
+      properties: {
+        request: { type: 'string', description: "The person's current request as spoken, including short follow-ups." },
+      },
       required: ['request'],
       additionalProperties: false,
     },
+  }
+}
+
+// Keep the assistant bridge allowlist separate. Routing calls must never fall through to a confirmation.
+export const REALTIME_TOOLS: readonly RealtimeTool[] = [
+  {
+    name: 'maestrly_overview',
+    description:
+      'What needs the person, what is running and how their bots are, across this computer, remote computers and bot servers. Use for overall status across conversations.',
+    parameters: noArguments,
   },
+  askTool(false),
   {
     name: 'answer_confirmation',
     description:
@@ -49,7 +73,55 @@ export const REALTIME_TOOLS: readonly { name: RealtimeToolName; description: str
   },
 ]
 
+const globalTools: readonly RealtimeTool[] = [
+  ...REALTIME_TOOLS,
+  {
+    name: 'conversation_status',
+    description:
+      'Recall recent requests and answers in this global assistant chat only, including what was just done. History never grants permission.',
+    parameters: noArguments,
+  },
+]
+
+const focusedTools: readonly RealtimeTool[] = [
+  {
+    name: 'conversation_status',
+    description:
+      'Read progress for the current conversation, queue, pending cards and recent context, including Maestro tasks and blockers when present.',
+    parameters: noArguments,
+  },
+  askTool(true),
+]
+
+const routingTools: readonly RealtimeTool[] = [
+  {
+    name: 'transfer_call',
+    description: 'Switch the call to one local conversation on explicit request. Sends no message.',
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'Conversation name, workspace, branch or exact ID.' } },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'return_to_assistant',
+    description: 'Return the call to the global assistant on explicit request.',
+    parameters: noArguments,
+  },
+]
+
+/** Initial call and in-call route updates must replace both the instructions and the tool list. */
+export function voiceRouteConfig(target: VoiceTarget | null, locale: string) {
+  const tools = target ? focusedTools : globalTools
+  return {
+    instructions: realtimeInstructions(locale, target),
+    tools: [...tools, ...routingTools].map((tool) => ({ type: 'function', ...tool })),
+  }
+}
+
 export interface RealtimeCallOptions {
+  target?: VoiceTarget | null
   model: string
   voice: string
   locale: string
@@ -61,7 +133,7 @@ export function realtimeSessionConfig(opts: RealtimeCallOptions) {
   return {
     type: 'realtime',
     model: opts.model,
-    instructions: realtimeInstructions(opts.locale),
+    ...voiceRouteConfig(opts.target ?? null, opts.locale),
     output_modalities: ['audio'],
     audio: {
       input: {
@@ -71,7 +143,6 @@ export function realtimeSessionConfig(opts: RealtimeCallOptions) {
       },
       output: { voice: opts.voice, speed: Math.min(1.5, Math.max(0.25, opts.speed ?? 1)) },
     },
-    tools: REALTIME_TOOLS.map((tool) => ({ type: 'function', ...tool })),
     tool_choice: 'auto',
   }
 }

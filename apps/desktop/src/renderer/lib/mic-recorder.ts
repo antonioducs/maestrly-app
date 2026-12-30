@@ -41,14 +41,18 @@ export async function decodeTo16kMono(buf: ArrayBuffer): Promise<Float32Array> {
  */
 export async function openMicStream(
   deviceId?: string | null,
-  processing?: MediaTrackConstraints
+  processing?: MediaTrackConstraints,
+  signal?: AbortSignal
 ): Promise<MediaStream> {
+  signal?.throwIfAborted()
   await window.api.chatEnsureMicAccess().catch(() => {})
+  signal?.throwIfAborted()
   const fallback: MediaTrackConstraints | true = processing ?? true
   const wanted = deviceId ? { ...processing, deviceId: { exact: deviceId } } : fallback
-  return navigator.mediaDevices
-    .getUserMedia({ audio: wanted })
-    .catch(() => navigator.mediaDevices.getUserMedia({ audio: fallback }))
+  return navigator.mediaDevices.getUserMedia({ audio: wanted }).catch(() => {
+    signal?.throwIfAborted()
+    return navigator.mediaDevices.getUserMedia({ audio: fallback })
+  })
 }
 
 export interface MicRecording {

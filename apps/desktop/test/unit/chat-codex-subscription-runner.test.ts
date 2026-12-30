@@ -10760,6 +10760,23 @@ describe('Codex subscription runner', () => {
     await expect(pending).resolves.toBe('target-unavailable')
   })
 
+  it('allows queue fallback only when Codex definitely refused the instruction', async () => {
+    const client = new FakeCodexClient()
+    client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    const { control, finish } = await startControlledTurn(client)
+    try {
+      vi.spyOn(client, 'steerTurn')
+        .mockRejectedValueOnce(new CodexAppServerRpcError('no active turn to steer', -32600, 'turn/steer', 1))
+        .mockRejectedValueOnce(new Error('receipt lost'))
+        .mockResolvedValueOnce({ turnId: 'another' })
+      await expect(control.steer('first', 'client-steer-1')).resolves.toBe('target-unavailable')
+      await expect(control.steer('second', 'client-steer-2')).resolves.toBe('uncertain')
+      await expect(control.steer('third', 'client-steer-3')).resolves.toBe('uncertain')
+    } finally {
+      await finish()
+    }
+  })
+
   it('publishes Astra steering and live-effort controls only for the active turn', async () => {
     const client = new FakeCodexClient()
     client.ensureTurnControls = vi.fn(async () => {

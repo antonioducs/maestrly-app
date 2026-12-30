@@ -275,8 +275,8 @@ function antigravityToolOutputText(part: Extract<MessagePart, { type: 'tool' }>)
   }
 }
 
-function estimateAntigravityPartsTokens(parts: readonly MessagePart[]): number {
-  let tokens = 0
+export function estimateAntigravityMessageTokens(parts: readonly MessagePart[]): number {
+  let tokens = 16 // Per-message overhead.
   for (const part of parts) {
     if (part.type === 'text') {
       if (part.checkpoint !== 'openai-native') tokens += estimateAntigravityTextTokens(part.text)
@@ -328,7 +328,7 @@ export function estimateAntigravityContextTokens(args: {
 }): number {
   const active = activeChatContext([...args.history, args.assistant])
   let messageTokens = active.summary ? estimateAntigravityTextTokens(active.summary) + 24 : 0
-  for (const message of active.messages) messageTokens += estimateAntigravityPartsTokens(message.parts) + 16
+  for (const message of active.messages) messageTokens += estimateAntigravityMessageTokens(message.parts)
   return (
     ANTIGRAVITY_RUNTIME_PROMPT_TOKENS +
     estimateAntigravityTextTokens(args.instructions) +

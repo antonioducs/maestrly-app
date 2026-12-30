@@ -31,6 +31,7 @@ import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
 import type { ChatAgent } from '../agents'
 import { listEffectiveAgents } from '../virtual-subagents'
 import {
+  getChatMessage,
   lastConversationContextMessage,
   runnerContextHistory,
   toPublicChatUsage,
@@ -155,13 +156,15 @@ import {
   type ResolveClaudeTargetResult,
 } from '../subscription-failover/claude-adapter'
 import type { MarkExhaustedInfo } from '../subscription-failover/types'
-import { runnerHookContext, wrapToolSetWithHooks } from '../plugin-hooks'
+import type { SteeringCallbacks } from '../active-steering'
+import { createClaudeSteeringInput, type ClaudeInstruction } from './user-prompt'
+import { hasHookEvent, runnerHookContext, wrapToolSetWithHooks } from '../plugin-hooks'
 
 const MAX_IN_TURN_COMPACTIONS = 2
 const PORTABLE_CONTINUE_PROMPT =
   'Continue the same assistant turn from the imported transcript. Do not repeat completed work or prior progress updates.'
 
-export interface RunClaudeChatArgs {
+export interface RunClaudeChatArgs extends SteeringCallbacks {
   conversationId: string
   projectId: string | null
   permissionScope?: PermissionScope
@@ -245,6 +248,7 @@ interface RunnerState {
   runTask: ClaudeManagedTaskRunner | null
   coordinator: SubagentCoordinator
   queryAbortController: AbortController | null
+  steering?: ReturnType<typeof createClaudeSteeringInput>
   toolJournal?: ClaudeToolJournal
   /**
    * Publish the generated image part (generate_image). Only REAL turns define this; compact omits the tool because it
@@ -502,6 +506,30 @@ function resultModelContextWindow(
   return windows.size === 1 ? [...windows][0] : 0
 }
 
+/** Streaming input can yield another result for a late instruction. Usage is per turn,
+ * while modelUsage and total_cost_usd already cover the whole query. */
+function combineClaudeResults(previous: SDKResultMessage, next: SDKResultMessage): SDKResultMessage {
+  const usage = { ...next.usage }
+  for (const key of [
+    'input_tokens',
+    'output_tokens',
+    'cache_read_input_tokens',
+    'cache_creation_input_tokens',
+  ] as const) {
+    usage[key] = safeTokens(previous.usage[key]) + safeTokens(next.usage[key])
+  }
+  return {
+    // A later success must not hide an earlier execution failure.
+    ...(previous.subtype !== 'success' && next.subtype === 'success' ? previous : next),
+    total_cost_usd: next.total_cost_usd,
+    modelUsage: next.modelUsage,
+    usage,
+    num_turns: previous.num_turns + next.num_turns,
+    duration_ms: previous.duration_ms + next.duration_ms,
+    duration_api_ms: previous.duration_api_ms + next.duration_api_ms,
+  }
+}
+
 function resultError(result: SDKResultMessage | null, modelId?: string): string | null {
   if (!result) return 'Claude ended without a terminal result.'
   if (result.subtype === 'success') return null
@@ -567,6 +595,7 @@ async function prepareRuntime(
   const capabilityMode = capabilityBehaviorFor(args.mode)
   const activateTerminalStep = (toolCallId: string): void => {
     state.planSubmitted = true
+    state.steering?.close()
     state.planToolCallId = toolCallId
     state.planResultAcknowledged = false
     if (state.planAcknowledgementTimer) clearTimeout(state.planAcknowledgementTimer)
@@ -886,7 +915,13 @@ export async function inspectClaudeSessionCompatibility(args: InspectClaudeSessi
       harness: runtime.harness,
     })
     // Resume boundary = MAIN context (isolated rounds never move the conversation binding).
-    const previousMessage = lastConversationContextMessage(args.conversationId)
+    const latest = lastConversationContextMessage(args.conversationId)
+    const previousMessage =
+      latest?.steering?.status === 'failed'
+        ? runnerContextHistory(args.conversationId)
+            .filter((message) => message.steering?.status !== 'failed')
+            .at(-1)
+        : latest
     const mapping =
       previousMessage && binding.lastMessageId !== previousMessage.id
         ? getClaudeMessageMapping(args.conversationId, previousMessage.id)
@@ -982,7 +1017,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
   let history = runnerContextHistory(args.conversationId, {
     ephemeralSession: args.ephemeralSession,
     executionScope: args.messageMeta?.executionScope,
-  })
+  }).filter((message) => message.steering?.status !== 'failed')
   const currentUser = history.at(-1)
   if (currentUser?.role !== 'user') throw new Error('Current user message was not persisted.')
 
@@ -1001,8 +1036,25 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
     },
   ]
   let assistantHistoryIndex: number | null = null
-  const liveHistory = (): StoredChatMessage[] =>
-    historyWithCurrentAssistant(history, messages[0], assistantHistoryIndex)
+  const instructions = new Map<string, ClaudeInstruction>()
+  const liveHistory = (): StoredChatMessage[] => {
+    const transcript = historyWithCurrentAssistant(history, messages[0], assistantHistoryIndex)
+    // The initial history predates steering. Carry only confirmed context into a fresh
+    // session, once, even if a prepared compaction already reloaded the durable rows.
+    for (const [id, instruction] of instructions) {
+      if (!instruction.consumed || transcript.some((message) => message.id === id)) continue
+      transcript.push({
+        conversationId: args.conversationId,
+        id,
+        role: 'user',
+        parts: [{ type: 'text', id: instruction.uuid, text: instruction.text }],
+        createdAt: Date.now(),
+      })
+    }
+    return transcript.filter(
+      (message) => message.steering?.status !== 'failed' && instructions.get(message.id)?.consumed !== false
+    )
+  }
   let dirty = false
   let terminalCommitted = false
   let lastPersistAt = 0
@@ -1206,6 +1258,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
   const closeQuery = (): void => {
     if (queryClosed) return
     queryClosed = true
+    state.steering?.close()
     state.query?.close()
   }
   const onAbort = (): void => {
@@ -1587,7 +1640,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
         )
         .digest('hex')
       nextResume = {}
-      const hasPartial = messages[0].parts.length > 0
+      const hasPartial = messages[0].parts.length > 0 || [...instructions.values()].some((item) => item.consumed)
       nextPrompt = buildClaudeSessionPrompt(
         hasPartial
           ? {
@@ -1620,6 +1673,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
      */
     const retryAfterRefreshContention = async (): Promise<boolean> => {
       if (args.signal.aborted || state.planSubmitted || switchingAccount || messages[0].parts.length > 0) return false
+      if ([...instructions.values()].some((item) => item.consumed)) return false
       const delayMs = claudeRefreshContentionRetryDelay(refreshContentionRetries)
       if (delayMs === null) return false
       refreshContentionRetries += 1
@@ -1677,9 +1731,28 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
         state.queryAbortController = queryAbortController
         intentionalPlanInterruptIssued = false
         intentionalPlanInterruptCaught = false
+        const canSteer = () => !hasHookEvent(args.conversationId, args.mode, 'UserPromptSubmit')
+        const scope = args.messageMeta?.executionScope ?? args.executionScope
+        const steering =
+          args.onSteering &&
+          !args.ephemeralSession &&
+          !args.messageMeta?.internal &&
+          (!scope || scope.kind === 'conversation') &&
+          canSteer()
+            ? createClaudeSteeringInput(nextPrompt.prompt, instructions, {
+                signal: queryAbortController.signal,
+                onSteering: args.onSteering,
+                onSteeringFailed: args.onSteeringFailed,
+                canSend: () => {
+                  attemptTarget.manager.assertAccountIdentity(attemptTarget.accountIdentity)
+                  return !args.signal.aborted && !state.planSubmitted && !queryClosed && canSteer()
+                },
+              })
+            : undefined
+        state.steering = steering
         state.query = args.manager.createQuery(
           {
-            prompt: nextPrompt.prompt,
+            prompt: steering?.prompt ?? nextPrompt.prompt,
             options: buildClaudeChatQueryOptions({
               abortController: queryAbortController,
               cwd: args.cwd,
@@ -1716,6 +1789,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
           args.manager.assertAccountIdentity(args.accountIdentity)
           args.signal.throwIfAborted()
           nextPrompt.release()
+          steering?.open()
         } catch (error) {
           nextPrompt.reject(error)
           throw error
@@ -1792,6 +1866,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
           }
           sessionAccepted = args.onSessionReady?.(sessionId, attemptTarget) ?? true
           if (!sessionAccepted) {
+            steering?.close()
             void activeQuery.interrupt().catch(() => undefined)
             throw new Error('Claude session was discarded because the conversation is being closed.')
           }
@@ -1849,12 +1924,14 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
           if (quota.kind !== 'quota' || state.planSubmitted) return false
           // SDK iterator teardown can itself wait for MCP calls. Publish rejection
           // as soon as its result arrives so those children can select another account.
+          steering?.close()
           settleAccountAttempt('quota', quota.info)
           state.toolJournal?.stopAccepting()
           return failoverEnabled
         }
         try {
           for await (const sdkMessage of activeQuery) {
+            steering?.observe(sdkMessage)
             ensureSession(sdkMessage)
             if (sdkMessage.type === 'rate_limit_event') {
               rateLimitInfo = sdkMessage.rate_limit_info
@@ -1863,7 +1940,10 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
             if (sdkMessage.type === 'stream_event' && !sdkMessage.parent_tool_use_id) {
               applyMappedEvents(streamMapper.pushPartial(sdkMessage))
             } else if (sdkMessage.type === 'assistant' && !sdkMessage.parent_tool_use_id) {
-              if (sdkMessage.error) assistantFailure = sdkMessage
+              if (sdkMessage.error) {
+                steering?.close()
+                assistantFailure = sdkMessage
+              }
               const mapped = streamMapper.pushAssistant(sdkMessage)
               // SDK error envelopes carry synthetic zero usage; they are not context observations.
               if (!sdkMessage.error) {
@@ -1952,7 +2032,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
                 backgroundPrefix.notifyAfterPersist()
               }
             } else if (sdkMessage.type === 'result') {
-              result = sdkMessage
+              result = result && steering ? combineClaudeResults(result, sdkMessage) : sdkMessage
               if (sdkMessage.subtype !== 'success' && observeQuotaFailure(assistantFailure ?? sdkMessage)) break
             }
           }
@@ -1976,6 +2056,8 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
           } else {
             throw error
           }
+        } finally {
+          steering?.finish()
         }
 
         const refreshContention =
@@ -2158,6 +2240,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
         })
         nextResume = {}
       } catch (error) {
+        state.steering?.close()
         nextPrompt.reject(error)
         if (isClaudeOAuthRefreshContention(error) && (await retryAfterRefreshContention())) continue
         if (await performFailover(error)) continue
@@ -2337,7 +2420,15 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
       !args.ephemeralSession &&
       (args.canPersistSession?.(currentTarget) ?? true)
     ) {
-      const userUuid = result?.subtype === 'success' ? (result.user_message_uuid ?? null) : null
+      // A merged prompt's singular echo names the last member, not the original user.
+      const userUuid =
+        result?.subtype === 'success' ? (state.steering?.initialUuid ?? result.user_message_uuid ?? null) : null
+      // A send can be accepted even if the service could not persist its row. The
+      // mapping has a foreign key, and a missing row cannot anchor the next resume.
+      const consumed = [...instructions].filter(
+        ([id, instruction]) => instruction.consumed && getChatMessage(args.conversationId, id)?.role === 'user'
+      )
+      const lastMessageId = consumed.at(-1)?.[0] ?? assistantId
       if (
         attemptedProviderIds.size === 1 &&
         !inTurnCompactions &&
@@ -2359,8 +2450,18 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
         maestrlyMessageId: assistantId,
         sessionId,
         sdkUserUuid: userUuid,
-        sdkAssistantUuid: mapperState.lastAssistantUuid,
+        // Rewinding before a steering row must not reintroduce the removed instruction.
+        sdkAssistantUuid: lastMessageId === assistantId ? mapperState.lastAssistantUuid : null,
       })
+      for (const [id, instruction] of consumed) {
+        putClaudeMessageMapping({
+          conversationId: args.conversationId,
+          maestrlyMessageId: id,
+          sessionId,
+          sdkUserUuid: instruction.initialUuid === state.steering?.initialUuid ? instruction.uuid : null,
+          sdkAssistantUuid: id === lastMessageId ? mapperState.lastAssistantUuid : null,
+        })
+      }
       putClaudeSessionBinding(
         buildClaudeSessionBinding({
           conversationId: args.conversationId,
@@ -2371,7 +2472,7 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
           cwd: args.cwd,
           promptHash: runtime.promptHash,
           toolSignature: runtime.bridge.toolSignature,
-          lastMessageId: assistantId,
+          lastMessageId,
           lastAssistantUuid: mapperState.lastAssistantUuid,
           accountIdentity: args.accountIdentity,
           accountId: args.manager.accountId,

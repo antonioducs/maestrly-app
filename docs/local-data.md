@@ -49,6 +49,22 @@ Each entry records the effective chat `mode` frozen for that work (`agent`,
   as unknown in exports (`mode: null`) and grouped usage aggregation
   (`'unknown'`).
 
+## Desktop voice recovery
+
+During a [Realtime call](chat-context.md#call-a-conversation), Maestrly stages
+transcripts in the local SQLite table `voice_drafts`. It stores the text, local
+conversation ID, destination name, time and delivery state. It does not store
+call audio. Successful delivery leaves the message in chat history. Unresolved
+speech, including speech the voice did not forward, can appear in the
+assistant for review after a disconnect or transfer. Discarding a draft removes
+that copy. Deleting its destination conversation removes its drafts as well.
+
+An interrupted send or a lost queue entry without a matching saved message is
+marked uncertain on restart. Check the destination before resending. A remote
+relay includes a request tag in its attribution line. The sending computer
+keeps the tag and receipt in `assistant_remote_relays` until the originating
+message is deleted. Remote queues are held in memory on the receiving host.
+
 ## Agent Pool routing
 
 Conversation preferences in `conversations.ui_prefs` store an explicit routing

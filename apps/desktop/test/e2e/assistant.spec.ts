@@ -93,6 +93,21 @@ const test = base.extend<{ session: Session }>({
   },
 })
 
+async function stubRealtime(app: ElectronApplication, page: Page) {
+  await app.evaluate(({ net }) => {
+    const original = net.fetch.bind(net)
+    net.fetch = async (input, init) => {
+      const url = new URL(typeof input === 'object' && 'url' in input ? input.url : String(input))
+      if (url.hostname === '127.0.0.1') return original(input, init)
+      if (url.hostname !== 'api.openai.com') throw new Error('External requests disabled for the voice fixture')
+      if (url.pathname === '/v1/models') return Response.json({ data: [] })
+      if (url.pathname === '/v1/realtime/calls') return new Response('v=0 answer')
+      throw new Error('Unexpected voice request')
+    }
+  })
+  expect(await api(page, 'chatSetDictationKey', 'openai', 'fixture-key')).toMatchObject({ ok: true })
+}
+
 async function assistantVisible(app: ElectronApplication): Promise<boolean> {
   return app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows().some((win) => win.webContents.getURL().endsWith('/assistant.html') && win.isVisible())
@@ -153,6 +168,123 @@ test('the assistant registers its shortcut, follows its settings and keeps the a
   await expect.poll(async () => (await api(page, 'assistantSettings')).settings.voice.mode).toBe('realtime')
 })
 
+test('hanging up while connecting releases the microphone before negotiation finishes', async ({ session }) => {
+  const { app, page } = session
+  await stubRealtime(app, page)
+  const target = await api(page, 'createStandaloneConversation', { name: 'Pending call' })
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(editor(assistant)).toBeVisible()
+  // Hold the offer while the real peer owns a Chromium fake-device track.
+  await assistant.evaluate(() => {
+    const w = window as any
+    w.RTCPeerConnection.prototype.createOffer = function (this: RTCPeerConnection) {
+      w.callTrack = this.getSenders()[0].track
+      return new Promise<RTCSessionDescriptionInit>((resolve) => {
+        w.finishOffer = () => resolve({ type: 'offer', sdp: 'v=0 fixture' })
+      })
+    }
+  })
+  expect(await api(page, 'assistantCallConversation', target.id)).toBe(true)
+  await assistant.waitForFunction(() => (window as any).callTrack?.readyState === 'live')
+  await assistant.getByRole('button', { name: 'End the call (Esc)', exact: true }).click()
+  expect(await assistant.evaluate(() => (window as any).callTrack.readyState)).toBe('ended')
+  await assistant.evaluate(() => (window as any).finishOffer())
+  await expect(assistant.getByText('You ended the call.', { exact: true })).toBeVisible()
+})
+
+test('a live call routes file follow-ups to the selected chat and returns to the assistant', async ({ session }) => {
+  const { app, page, requests } = session
+  await stubRealtime(app, page)
+  const target = await api(page, 'createStandaloneConversation', { name: 'Voice checkout' })
+  await api(page, 'chatSetMode', target.id, 'agent')
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(editor(assistant)).toBeVisible()
+  // Keep the real fake-device microphone and renderer. Only the provider-side channel is synthetic.
+  await assistant.evaluate(() => {
+    const w = window as any
+    const channel = Object.assign(new EventTarget(), {
+      readyState: 'open',
+      send(data: string) {
+        w.sent.push(JSON.parse(data))
+      },
+      close() {},
+    })
+    w.sent = []
+    w.RTCPeerConnection = class extends EventTarget {
+      addTrack() {}
+      createDataChannel() {
+        return channel
+      }
+      async createOffer() {
+        return { type: 'offer', sdp: 'v=0 fixture' }
+      }
+      async setLocalDescription() {}
+      async setRemoteDescription() {
+        w.connected = true
+      }
+      close() {}
+    }
+    w.say = (id: string, name: string, text: string) => {
+      const emit = (event: unknown) =>
+        channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }))
+      emit({ type: 'input_audio_buffer.speech_started', item_id: id })
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: id })
+      emit({ type: 'input_audio_buffer.committed', item_id: id })
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: text })
+      emit({ type: 'response.created', response: { id: 'r' + id } })
+      emit({
+        type: 'response.function_call_arguments.done',
+        response_id: 'r' + id,
+        name,
+        call_id: 'c' + id,
+        arguments: JSON.stringify(name === 'ask_assistant' ? { request: text } : {}),
+      })
+      emit({ type: 'response.done', response: { id: 'r' + id, status: 'completed' } })
+    }
+  })
+  expect(await api(page, 'assistantCallConversation', target.id)).toBe(true)
+  await assistant.waitForFunction(() => (window as any).connected)
+  await expect(assistant.getByText('Voice checkout', { exact: false }).first()).toBeVisible()
+  const say = (id: string, name: string, text: string) =>
+    assistant.evaluate(({ id, name, text }) => (window as any).say(id, name, text), { id, name, text })
+  const output = (id: string) =>
+    assistant.evaluate((id) => {
+      const item = (window as any).sent.find((event: any) => event.item?.call_id === 'c' + id)?.item
+      return item ? JSON.parse(item.output) : null
+    }, id)
+  await say('a', 'ask_assistant', 'Create a PDF')
+  await expect.poll(() => output('a')).toMatchObject({ status: 'started' })
+  await expect.poll(() => requests.length).toBe(1)
+  await expect.poll(async () => (await api(page, 'chatRuntime', target.id)).streaming).toBe(false)
+  await say('b', 'ask_assistant', 'Open it')
+  await expect.poll(() => output('b')).toMatchObject({ status: 'started' })
+  await expect.poll(() => requests.length).toBe(2)
+  const context = JSON.stringify(requests[1].messages)
+  expect(context).toContain('Create a PDF')
+  expect(context).toContain('Assistant reply 1.')
+  expect(context).toContain('Open it')
+  expect(context).not.toContain('Maestrly copilot')
+  await say('c', 'return_to_assistant', 'Go back')
+  await expect
+    .poll(() =>
+      assistant.evaluate(() =>
+        (window as any).sent.some(
+          (event: any) =>
+            event.type === 'session.update' &&
+            event.session.tools.some((tool: any) => tool.name === 'maestrly_overview')
+        )
+      )
+    )
+    .toBe(true)
+  await say('d', 'conversation_status', 'What did I ask?')
+  await expect.poll(() => output('d')).toMatchObject({ lastAnswer: null, recentVoiceRequests: [] })
+  expect(requests).toHaveLength(2)
+})
+
 test('the assistant window opens its own pinned conversation, streams a reply and hides', async ({ session }) => {
   const { app, page, requests } = session
   const opened = app.waitForEvent('window')
@@ -195,16 +327,53 @@ test('the assistant window opens its own pinned conversation, streams a reply an
 
   // Realtime voice: what the person said reaches the assistant as their own message, a human turn with the
   // assistant's tools, and the reply comes back to be spoken.
-  const spoken = await assistant.evaluate(() =>
-    (window as any).api.assistantRealtimeTool({
-      name: 'ask_assistant',
-      arguments: JSON.stringify({ request: 'status check' }),
-      heard: ['como estão as coisas?'],
+  // Use an isolated call with a synthetic key and SDP response. A tool without a live route cannot act.
+  expect(
+    JSON.parse(
+      await api(assistant, 'assistantRealtimeTool', {
+        name: 'ask_assistant',
+        arguments: '{}',
+        heard: ['unscoped'],
+      })
+    )
+  ).toHaveProperty('error')
+  await stubRealtime(app, page)
+  await api(page, 'createPersonalMemory', {
+    title: 'Report layout',
+    content: 'Use synthetic A4 paper for reports.',
+    type: 'preference',
+    pinned: true,
+  })
+  const { route } = await api(assistant, 'assistantRealtimeStart', 'v=0 offer')
+  expect(route.target).toBeNull()
+  const { routeId } = route
+  await assistant.evaluate(() => {
+    const w = window as any
+    w.voiceNotices = []
+    w.api.onAssistantVoiceNotice((notice: unknown) => w.voiceNotices.push(notice))
+  })
+  await api(assistant, 'assistantVoiceTranscript', { routeId, id: 'speech', text: 'como estão as coisas?' })
+  const spoken = await api(assistant, 'assistantRealtimeTool', {
+    routeId,
+    requestId: 'request',
+    transcriptIds: ['speech'],
+    name: 'ask_assistant',
+    arguments: JSON.stringify({ request: 'status check' }),
+    heard: ['como estão as coisas?'],
+  })
+  expect(JSON.parse(spoken)).toMatchObject({ status: 'started', messageId: expect.any(String) })
+  await expect
+    .poll(() => assistant.evaluate(() => (window as any).voiceNotices))
+    .toContainEqual({
+      routeId,
+      kind: 'result',
+      text: expect.stringMatching(/^Assistant reply \d+\.$/),
     })
-  )
-  expect(JSON.parse(spoken as string)).toEqual({ reply: expect.stringMatching(/^Assistant reply \d+\.$/) })
+  await api(assistant, 'assistantRealtimeStop', routeId)
   const voiced = requests.find((request) => JSON.stringify(request.messages.at(-1)).includes('🎙 como estão as coisas?'))
   expect(voiced).toBeTruthy()
+  expect(JSON.stringify(voiced!.messages)).toContain('Use synthetic A4 paper for reports.')
+  expect(JSON.stringify(voiced!.messages)).toContain('Assistant reply 1.')
   const offered = ((voiced as { tools?: Array<{ function?: { name?: string } }> }).tools ?? []).map(
     (tool) => tool.function?.name
   )
@@ -271,4 +440,98 @@ test('the voice takes the assistant window, with the conversation one key away',
   await expect(assistant.getByRole('button', { name: 'Open Settings' })).toBeVisible()
   await expect(assistant.getByRole('button', { name: 'Call again' })).toBeVisible()
   await api(page, 'setAssistantSettings', { voice: { mode: 'agent' } })
+})
+
+test('the first request to listen is heard, though the window is still opening', async ({ session }) => {
+  const { app, page } = session
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow', true)
+  const assistant = await opened
+  await expect(assistant.locator('[data-voice-stage]')).toBeVisible()
+  // The microphone is on, not just the screen, and stays on once the assistant's conversation loads.
+  const main = assistant.locator('[data-voice-stage] [data-voice-main]')
+  await expect(main).not.toHaveAttribute('data-voice-main', 'idle')
+  await expect(assistant.locator('[data-assistant-chat]')).toBeAttached()
+  await assistant.waitForTimeout(300)
+  await expect(main).not.toHaveAttribute('data-voice-main', 'idle')
+})
+
+test('a chat calls itself by voice in the assistant window; messages nobody confirmed wait there', async ({
+  session,
+}) => {
+  const { app, page } = session
+  // What the two windows ask of the main process is under test, not the call itself: that needs OpenAI.
+  await app.evaluate(({ ipcMain }) => {
+    const voice = {
+      calls: [] as unknown[],
+      retries: [] as unknown[],
+      drafts: [
+        { id: 'd1', status: 'failed', text: 'Rerun the tax tests' },
+        { id: 'd2', status: 'uncertain', text: 'Stop the release' },
+      ].map((draft, i) => ({ ...draft, conversationId: 'gone', targetName: 'Checkout', createdAt: 1000 + i })),
+    }
+    ;(globalThis as any).__voice = voice
+    const replace = (channel: string, handler: (event: unknown, input: any) => unknown) => {
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, handler)
+    }
+    replace('assistant:call-conversation', (_event, id) => {
+      voice.calls.push(id)
+      return voice.calls.length > 1
+    })
+    replace('assistant:voice-drafts', () => voice.drafts)
+    replace('assistant:voice-retry', (_event, input) => {
+      voice.retries.push(input)
+      voice.drafts = voice.drafts.filter((draft) => draft.id !== input.id)
+      return { status: 'queued', messageId: 'm1' }
+    })
+    replace('assistant:voice-discard', (_event, id) => {
+      voice.drafts = voice.drafts.filter((draft) => draft.id !== id)
+    })
+  })
+  const voice = () => app.evaluate(() => (globalThis as any).__voice)
+
+  const chat = (await api(page, 'createStandaloneConversation', { name: 'Release notes' })) as { id: string }
+  const { conversationId } = (await api(page, 'assistantInfo')) as { conversationId: string }
+  // The chat was created through the API: reload so the sidebar lists it.
+  await page.reload()
+  await page.waitForFunction(() => Boolean((window as any).api))
+  await page.getByRole('tab', { name: 'Chats', exact: true }).click()
+  await page.locator('li.conv-item', { hasText: 'Release notes' }).first().click()
+  const call = page.locator('[data-testid="conversation-call"]:visible')
+  await expect(call).toHaveAttribute('aria-label', 'Talk to this conversation by voice')
+  await expect(page.getByRole('button', { name: /dictat/i }).first()).toBeVisible()
+  // Refused: the chat says so, and nothing else opens.
+  await call.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'The call could not open.' })).toBeVisible()
+  await call.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'The call could not open.' })).toHaveCount(0)
+  expect((await voice()).calls).toEqual([chat.id, chat.id])
+  // The assistant's own chat is not a destination.
+  expect(conversationId).not.toBe(chat.id)
+  await page.locator('li.conv-item', { hasText: 'Assistant' }).first().click()
+  await expect(editor(page)).toBeVisible()
+  await expect(call).toHaveCount(0)
+
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(assistant.getByText('2 voice messages were not confirmed')).toBeVisible()
+  await assistant.getByRole('button', { name: 'Review', exact: true }).click()
+  const list = assistant.getByRole('region', { name: 'Voice messages' })
+  await expect(list.getByRole('heading', { name: 'Voice messages' })).toBeFocused()
+  await expect(list.getByText(/It may have arrived\. Check Checkout/)).toBeVisible()
+  const failed = list.locator('[data-voice-draft="d1"]')
+  await failed.getByRole('textbox').fill('Rerun the tax tests with the new rates')
+  await failed.getByRole('button', { name: 'Send to Checkout', exact: true }).click()
+  await expect(failed).toHaveCount(0)
+  await expect(list.getByRole('status')).toHaveText('Waiting in the queue of Checkout.')
+  expect((await voice()).retries).toEqual([{ id: 'd1', text: 'Rerun the tax tests with the new rates' }])
+  await list.getByRole('button', { name: 'Discard' }).click()
+  await expect(list.getByText('No voice message is waiting.')).toBeVisible()
+  // Esc closes the list and leaves the window open.
+  await assistant.keyboard.press('Escape')
+  await expect(list).toHaveCount(0)
+  await expect(assistant.getByText(/voice messages? w/)).toHaveCount(0)
+  expect(await assistantVisible(app)).toBe(true)
 })

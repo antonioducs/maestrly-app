@@ -9,7 +9,8 @@ export type ConversationPeerMessagePhase = 'queued' | 'delivered' | 'reported' |
 
 /**
  * Durable journal entry for one message between conversations. `queued` waits for the target to be free;
- * `delivered` started a turn there; `reported` delivered and its requested result was already sent back.
+ * `delivered` started a turn there or reached its running turn; `reported` delivered and its requested result was
+ * already sent back.
  */
 export interface ConversationPeerMessageRecord {
   messageId: string
@@ -31,7 +32,10 @@ export interface ConversationPeerMessageRecord {
   updatedAt: number
 }
 
-export type NewConversationPeerMessage = Omit<ConversationPeerMessageRecord, 'phase' | 'error' | 'createdAt' | 'updatedAt'>
+export type NewConversationPeerMessage = Omit<
+  ConversationPeerMessageRecord,
+  'phase' | 'error' | 'createdAt' | 'updatedAt'
+>
 
 type Row = Omit<ConversationPeerMessageRecord, 'reportBack'> & { reportBack: number }
 
@@ -131,6 +135,47 @@ export function transitionPeerMessage(
     )
     .run(to, error, Date.now(), messageId, ...from)
   return Number(changed.changes) > 0
+}
+
+/** startPeerTurn persists the attributed bubble before returning. A crash in between must not start a
+ * second turn for a direct message, including one that fell back from steering to the durable queue. */
+export function recoverAdmittedDirectMessages(): void {
+  getDb()
+    .prepare(
+      `UPDATE conversation_peer_messages AS pm SET phase='delivered', updated_at=?
+       WHERE phase='queued' AND kind='message' AND report_back=0 AND EXISTS (
+         SELECT 1 FROM chat_messages AS m
+         WHERE m.conversation_id=pm.to_conversation_id AND m.role='user' AND json_valid(m.meta_json)
+           AND json_extract(m.meta_json, '$.source')='conversation-message'
+           AND json_extract(m.meta_json, '$.peer.messageId')=pm.message_id
+           AND json_extract(m.meta_json, '$.peer.fromConversationId')=pm.from_conversation_id
+       )`
+    )
+    .run(Date.now())
+}
+
+/** Remote targets have no local conversation row. Keep only an opaque request id and its receipt, scoped
+ * to the initiating user message. An interrupted request can be checked, never automatically resubmitted. */
+export function reserveRemoteRelay(
+  sourceMessageId: string,
+  requestId: string
+): 'new' | 'pending' | 'delivered' | 'refused' {
+  const db = getDb()
+  const inserted = db
+    .prepare(`INSERT INTO assistant_remote_relays (request_id, source_message_id, status)
+              VALUES (?, ?, 'pending') ON CONFLICT(request_id) DO NOTHING`)
+    .run(requestId, sourceMessageId)
+  if (inserted.changes) return 'new'
+  const row = db.prepare('SELECT status FROM assistant_remote_relays WHERE request_id=?').get(requestId) as
+    | { status: 'pending' | 'delivered' | 'refused' }
+    | undefined
+  return row?.status ?? 'pending'
+}
+
+export function finishRemoteRelay(requestId: string, status: 'delivered' | 'refused'): void {
+  getDb()
+    .prepare("UPDATE assistant_remote_relays SET status=? WHERE request_id=? AND status='pending'")
+    .run(status, requestId)
 }
 
 /** Messages waiting for a busy target, oldest first. */

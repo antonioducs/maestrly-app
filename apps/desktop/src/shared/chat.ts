@@ -1113,8 +1113,8 @@ export interface ChatMessage {
 
   memoryContext?: import('./memory').MemoryContextMeta
 
-  /** User input accepted into an already-running Astra turn. */
-  steering?: { status: 'queued' | 'failed' }
+  /** Input offered to a live execution. A lost receipt is unsafe to retry automatically. */
+  steering?: { status: 'queued' | 'failed'; unconfirmed?: true }
 }
 
 /** Whether a tool part still waits for its outcome. */

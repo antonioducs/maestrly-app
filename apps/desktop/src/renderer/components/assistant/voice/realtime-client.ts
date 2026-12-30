@@ -5,6 +5,18 @@
  * person's words to the assistant conversation.
  */
 import { openMicStream } from '@/lib/mic-recorder'
+import type { VoiceNotice, VoiceRoute } from '../../../../shared/voice-chat'
+import { RealtimeInput } from './realtime-input'
+import {
+  allowedTool,
+  announcement,
+  generation,
+  handoffResult,
+  parseObject,
+  RealtimeHistory,
+  serverEvent,
+  spokenQuestion,
+} from './realtime-protocol'
 
 export type RealtimeState = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'muted'
 
@@ -45,6 +57,8 @@ export interface RealtimeClient {
   setMuted(muted: boolean): void
   /** Stops the voice at once. */
   interrupt(): void
+  /** Switch the live call back to the global assistant without handing it any previous speech. */
+  returnToAssistant(): void
   /** Counts as someone talking: the two minutes of silence start over. */
   keepAlive(): void
   levels(): RealtimeLevels
@@ -63,30 +77,8 @@ export const REALTIME_IDLE_CLOSE_MS = 120_000
 export const REALTIME_IDLE_WARN_MS = 15_000
 /** After an interruption, audio still playing past this closes the call: the voice must stop. */
 const INTERRUPT_GRACE_MS = 300
-/** The person's words are transcribed after their turn; a tool call waits this long for them. */
-const TRANSCRIPT_WAIT_MS = 4000
 /** The voice plays through the speakers while the microphone is open: without echo cancellation it hears itself. */
 const CALL_AUDIO: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-
-interface ServerEvent {
-  type: string
-  item_id?: string
-  transcript?: string
-  delta?: string
-  call_id?: string
-  name?: string
-  arguments?: string
-  error?: { code?: string; message?: string }
-}
-
-function parseArgs(json: string | undefined): Record<string, unknown> {
-  try {
-    const value = JSON.parse(json ?? '{}')
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch {
-    return {}
-  }
-}
 
 /** Loudness meters for the call's two streams; none where Web Audio is missing. */
 function createMeters(input: MediaStream) {
@@ -126,7 +118,11 @@ function createMeters(input: MediaStream) {
 }
 
 export async function startRealtimeClient(opts: {
+  signal?: AbortSignal
   deviceId?: string | null
+  conversationId?: string
+  onRoute?(route: VoiceRoute): void
+  onNotice?(notice: VoiceNotice): void
   onState(state: RealtimeState): void
   onError(code: string): void
   onClosed(reason: RealtimeCloseReason): void
@@ -138,12 +134,15 @@ export async function startRealtimeClient(opts: {
   onIdleWarning?(closesAt: number | null): void
 }): Promise<RealtimeClient> {
   opts.onState('connecting')
-  const stream = await openMicStream(opts.deviceId, CALL_AUDIO).catch(() => {
+  const stream = await openMicStream(opts.deviceId, CALL_AUDIO, opts.signal).catch(() => {
+    opts.signal?.throwIfAborted()
     throw new RealtimeStartError('mic')
   })
+  // getUserMedia cannot be cancelled while the system permission prompt is open.
   const [track] = stream.getAudioTracks()
-  if (!track) {
+  if (!track || opts.signal?.aborted) {
     for (const t of stream.getTracks()) t.stop()
+    opts.signal?.throwIfAborted()
     throw new RealtimeStartError('mic')
   }
   const peer = new RTCPeerConnection()
@@ -165,25 +164,40 @@ export async function startRealtimeClient(opts: {
   let muted = false
   /** The server hears the person talking (between speech_started and speech_stopped). */
   let personSpeaking = false
-  /** A response is on its way: from the end of the person's turn, or its creation, until it is done. */
-  let responding = false
-  let speaking = false
-  let tools = 0
+  let speakingItem: string | undefined
+  let route: VoiceRoute | undefined
+  let unsubscribe: (() => void) | undefined
+  const input = new RealtimeInput()
+  // Order actionable speech by its audio turn. Status queries and agent execution never block the microphone.
+  let instructionReady = Promise.resolve()
+  const history = new RealtimeHistory()
+  const partial = new Map<string, string>()
+  const seenCalls = new Set<string>()
+  const tools = new Map<
+    string,
+    { tool: RealtimeToolEvent; pending: ReturnType<typeof generation> | null; silent: boolean }
+  >()
+  let transferring = false
+  let pendingSession: Record<string, unknown> | undefined
+  let confirmation: { after: number; answering: boolean } | undefined
+  // Generation and playback can finish in either order. An empty ID means the event omitted it.
+  let response: ReturnType<typeof generation> | null = null
+  let playing: string | null = null
+  let waiting = false
+  let interrupted = false
+  let announcing: string | undefined
+  let reply = false
+  let questionDue: ReturnType<typeof announcement> | undefined
+  const announcements: ReturnType<typeof announcement>[] = []
   let lastActivity = Date.now()
   let idleWarning: number | null = null
-  let speechStoppedAt = 0
   let interruptTimer: ReturnType<typeof setTimeout> | null = null
-  const heard: string[] = []
-  const transcribing = new Set<string>()
-  const settled: Array<() => void> = []
-  /** The transcripts still coming in, by item. */
-  const partial = new Map<string, string>()
 
   const current = (): RealtimeState => {
     if (personSpeaking && !muted) return 'listening'
-    if (speaking) return 'speaking'
+    if (playing !== null) return 'speaking'
     if (muted) return 'muted'
-    return tools > 0 || responding ? 'thinking' : 'listening'
+    return tools.size || transferring || waiting || response !== null ? 'thinking' : 'listening'
   }
   const refresh = () => {
     if (closed || !connected) return
@@ -195,24 +209,21 @@ export async function startRealtimeClient(opts: {
   const send = (event: Record<string, unknown>) => {
     if (channel.readyState === 'open') channel.send(JSON.stringify(event))
   }
-  const transcriptDone = (itemId: string | undefined) => {
-    if (itemId) transcribing.delete(itemId)
-    if (!transcribing.size) for (const resolve of settled.splice(0)) resolve()
-  }
-  const transcriptsSettled = () =>
-    transcribing.size
-      ? new Promise<void>((resolve) => {
-          settled.push(resolve)
-          setTimeout(resolve, TRANSCRIPT_WAIT_MS)
-        })
-      : Promise.resolve()
-
+  // A rejected deletion/update would leave the old destination in context. Tag those operations so we can fail closed.
+  const sendBoundary = (event: Record<string, unknown>) =>
+    send({ ...event, event_id: `handoff_${crypto.randomUUID()}` })
+  const abort = () => close('hangup')
   const close = (reason: RealtimeCloseReason) => {
     if (closed) return
     closed = true
+    opts.signal?.removeEventListener('abort', abort)
+    peer.ontrack = null
     clearInterval(idleTimer)
     if (interruptTimer) clearTimeout(interruptTimer)
-    for (const resolve of settled.splice(0)) resolve()
+    unsubscribe?.()
+    response?.settle()
+    input.clear()
+    tools.clear()
     try {
       channel.close()
     } catch {
@@ -222,13 +233,14 @@ export async function startRealtimeClient(opts: {
     for (const t of stream.getTracks()) t.stop()
     audio.srcObject = null
     meters?.close()
-    window.api.assistantRealtimeStop()
+    if (route) window.api.assistantRealtimeStop(route.routeId)
+    else if (connected) window.api.assistantRealtimeStop()
     opts.onClosed(reason)
   }
 
   const checkIdle = () => {
     if (closed || !connected) return
-    const busy = speaking || tools > 0 || personSpeaking
+    const busy = playing !== null || tools.size || transferring || personSpeaking
     const closesAt = lastActivity + REALTIME_IDLE_CLOSE_MS
     if (!busy && Date.now() >= closesAt) return close('idle')
     const warning = !busy && closesAt - Date.now() <= REALTIME_IDLE_WARN_MS ? closesAt : null
@@ -237,123 +249,309 @@ export async function startRealtimeClient(opts: {
     opts.onIdleWarning?.(warning)
   }
 
-  const transcript = (who: 'you' | 'voice', event: ServerEvent, final: boolean) => {
-    const id = event.item_id ?? ''
-    const text = final ? (event.transcript ?? partial.get(id) ?? '') : (partial.get(id) ?? '') + (event.delta ?? '')
-    if (final) partial.delete(id)
-    else partial.set(id, text)
-    if (!text.trim()) return
-    opts.onTranscript?.({
-      who,
-      id,
-      text: text.trim(),
-      final,
-      ...(who === 'you' ? { turnEndedAt: speechStoppedAt } : {}),
-    })
+  // Reserve the slot before sending. In particular, response.done can precede the last audio by seconds.
+  const flush = () => {
+    if (closed || channel.readyState !== 'open' || personSpeaking || tools.size || transferring) return
+    if (pendingSession) {
+      sendBoundary({ type: 'session.update', session: pendingSession })
+      pendingSession = undefined
+    }
+    if (waiting || response || playing !== null || interrupted) return
+    // Speak the delivery receipt first. Questions take precedence over other queued notices.
+    const next = reply ? undefined : (questionDue ?? announcements.shift())
+    if (!reply && !next) return
+    if (next && next === questionDue) {
+      questionDue = undefined
+      if (next.conversation === 'auto') confirmation = { after: input.position, answering: false }
+    }
+    waiting = true
+    announcing = next?.conversation
+    send(next ? { type: 'response.create', response: next } : { type: 'response.create' })
+    reply = false
   }
 
-  const runTool = async (event: ServerEvent) => {
-    tools++
-    refresh()
-    const name = event.name ?? ''
-    const callId = event.call_id ?? ''
-    const args = parseArgs(event.arguments)
-    opts.onTool?.({ callId, name, args, done: false })
-    await transcriptsSettled()
-    if (closed) return
-    // A request or an answer consumes what the person said; the overview leaves it for the next one.
-    const words = name === 'maestrly_overview' ? [...heard] : heard.splice(0)
-    let output: string
-    try {
-      output = await window.api.assistantRealtimeTool({ name, arguments: event.arguments ?? '{}', heard: words })
-    } catch (error) {
-      output = JSON.stringify({ error: error instanceof Error ? error.message : String(error) })
+  const cancelTools = (bargeIn = false) => {
+    for (const work of tools.values()) {
+      // A completed request can still be waiting for transcription or its receipt. Only silence its follow-up.
+      if (bargeIn && work.tool.name === 'ask_assistant' && (!work.pending || work.pending.completed)) {
+        work.silent = true
+      } else {
+        opts.onTool?.({ ...work.tool, done: true, output: '{"error":"Interrupted"}' })
+      }
     }
-    tools--
+    tools.clear()
+  }
+
+  const interrupt = (manual = true) => {
     if (closed) return
+    interrupted = true
+    history.interrupt()
+    response?.settle()
+    audio.muted = true
+    if (manual && (response !== null || waiting)) send({ type: 'response.cancel' })
+    if (!manual) waiting = false
+    reply = false
+    partial.clear()
+    cancelTools(!manual && personSpeaking)
+    if (manual) {
+      questionDue = undefined
+      announcements.length = 0
+      input.discard()
+      if (playing !== null) {
+        send({ type: 'output_audio_buffer.clear' })
+        if (interruptTimer) clearTimeout(interruptTimer)
+        const cancelled = playing
+        interruptTimer = setTimeout(() => {
+          if (playing === cancelled) close('error')
+        }, INTERRUPT_GRACE_MS)
+      }
+    }
+    refresh()
+  }
+
+  const switchRoute = (next: NonNullable<ReturnType<typeof handoffResult>>, announce: boolean) => {
+    interrupt()
+    input.clear()
+    instructionReady = Promise.resolve()
+    confirmation = undefined
+    history.reset(sendBoundary)
+    sendBoundary({ type: 'input_audio_buffer.clear' })
+    if (personSpeaking) opts.onPersonSpeaking?.(false)
+    personSpeaking = false
+    speakingItem = undefined
+    route = next.route
+    pendingSession = next.session
+    opts.onRoute?.(route)
+    if (announce) {
+      interrupted = false
+      announcements.push(announcement({ destination: route.target?.name ?? 'Maestrly assistant' }))
+    }
+  }
+
+  const runTool = async (name: string, callId: string, json: string, fromButton = false) => {
+    if (closed || !callId || seenCalls.has(callId)) return
+    seenCalls.add(callId)
+    if (transferring || !allowedTool(name, route)) return
+    if (!fromButton && (interrupted || announcing || personSpeaking || (route && !input.available))) return
+    const answer = name === 'answer_confirmation' ? confirmation : undefined
+    if (route && name === 'answer_confirmation' && (!answer || answer.answering || !input.freshSince(answer.after)))
+      return
+    const args = json.length <= 20_000 && parseObject(json)
+    if (!args) return
+    const source = route
+    const requestId = crypto.randomUUID()
+    const tool = { name, callId, args, done: false }
+    const changingRoute = name === 'transfer_call' || name === 'return_to_assistant'
+    const work = { tool, pending: response, silent: false }
+    tools.set(callId, work)
+    opts.onTool?.(tool)
+    refresh()
+    const words = fromButton ? Promise.resolve([]) : input.take()
+    if (name === 'ask_assistant') {
+      instructionReady = Promise.all([instructionReady, words, work.pending?.done]).then(() => undefined)
+      await instructionReady
+    } else if (work.pending && !fromButton) await work.pending.done
+    const batch = await words
+    if (closed || (!tools.has(callId) && !work.silent) || source !== route) return
+    if (transferring) {
+      tools.delete(callId)
+      opts.onTool?.({ ...tool, done: true, output: '{"error":"Transfer in progress"}' })
+      return
+    }
+    let output: string
+    if (!batch) {
+      output = '{"error":"The audio was not saved. Ask the person to repeat."}'
+    } else if (answer && (confirmation !== answer || answer.answering)) {
+      output = '{"error":"The confirmation changed. Wait for a new spoken answer."}'
+    } else {
+      if (changingRoute) transferring = true
+      if (answer) answer.answering = true
+      try {
+        output = await window.api.assistantRealtimeTool({
+          name,
+          arguments: json,
+          heard: batch.map((item) => item.text),
+          ...(source && { routeId: source.routeId, requestId, transcriptIds: batch.map((item) => item.id) }),
+        })
+      } catch {
+        output = '{"error":"The voice tool failed. Do not retry automatically."}'
+      }
+      if (answer) answer.answering = false
+      if (changingRoute) transferring = false
+    }
+    const result = parseObject(output)
+    const next = changingRoute && result && handoffResult(result)
+    if (closed) {
+      if (next) window.api.assistantRealtimeStop(next.route.routeId)
+      return
+    }
+    if (source !== route) return
+    if (answer && confirmation === answer && result?.status === 'answered') confirmation = undefined
+    if (work.silent) {
+      opts.onTool?.({ ...tool, done: true, output })
+      return
+    }
+    const currentCall = tools.delete(callId)
+    if (next && next.route.routeId !== source?.routeId) {
+      // A committed transfer also takes effect if the person interrupted it while IPC was in flight.
+      if (currentCall) opts.onTool?.({ ...tool, done: true, output: '{"transferred":true}' })
+      switchRoute(next, currentCall && !interrupted && !personSpeaking)
+    } else if (currentCall) {
+      if (changingRoute && result?.route) output = '{"error":"Invalid transfer."}'
+      if (
+        result?.needsConfirmation &&
+        !source?.target &&
+        !questionDue &&
+        (name === 'ask_assistant' || name === 'answer_confirmation')
+      ) {
+        confirmation = { after: input.position, answering: false }
+      }
+      opts.onTool?.({ ...tool, done: true, output })
+      if (fromButton) {
+        opts.onError('error')
+      } else {
+        const id = source ? crypto.randomUUID().replaceAll('-', '') : undefined
+        if (id) history.remember(id)
+        send({ type: 'conversation.item.create', item: { id, type: 'function_call_output', call_id: callId, output } })
+        reply = true
+      }
+    } else if (!changingRoute) return
     lastActivity = Date.now()
-    opts.onTool?.({ callId, name, args, done: true, output })
-    send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: event.call_id, output } })
-    send({ type: 'response.create' })
+    flush()
     refresh()
     checkIdle()
   }
 
-  channel.addEventListener('message', ({ data }) => {
-    let event: ServerEvent
-    try {
-      event = JSON.parse(String(data))
-    } catch {
-      return
+  const transcribe = (who: 'you' | 'voice', id: string, text: string, final: boolean) => {
+    if (who === 'voice' && (interrupted || personSpeaking)) return
+    const utterance = who === 'you' ? input.add(id) : undefined
+    if (who === 'you' && !utterance) return
+    if (final) partial.delete(id)
+    else partial.set(id, text)
+    text = text.trim()
+    const routeId = route?.routeId
+    if (final && who === 'you') {
+      void input
+        .complete(id, text, routeId ? (words) => window.api.assistantVoiceTranscript({ routeId, ...words }) : undefined)
+        .catch(() => {
+          if (!closed && routeId === route?.routeId) opts.onError('error')
+        })
     }
+    if (!text) return
+    opts.onTranscript?.({ who, id, text, final, ...(utterance && { turnEndedAt: utterance.turnEndedAt }) })
+  }
+
+  channel.onopen = flush
+  channel.addEventListener('message', ({ data }) => {
+    if (closed) return
+    const event = serverEvent(data)
+    if (!event || !history.accept(event, sendBoundary)) return
+    const id = event.item_id
+    const responseId = event.response_id ?? event.response?.id
     switch (event.type) {
       case 'input_audio_buffer.speech_started':
-        // Talking over the voice interrupts it: the server cancels the response and clears its audio.
+        // Server VAD cancels the response and clears its audio. Invalidate any pending local follow-up too.
         personSpeaking = true
+        speakingItem = id
+        interrupt(false)
         lastActivity = Date.now()
         opts.onPersonSpeaking?.(true)
         break
       case 'input_audio_buffer.speech_stopped':
-        // The person's turn ended; the server answers it.
+        if (id && speakingItem && id !== speakingItem) return
         personSpeaking = false
-        responding = true
+        speakingItem = undefined
+        interrupted = false
+        announcing = undefined
+        waiting = true
         lastActivity = Date.now()
-        speechStoppedAt = lastActivity
+        input.stopped(id)
         opts.onPersonSpeaking?.(false)
         break
       case 'input_audio_buffer.committed':
-        if (event.item_id) transcribing.add(event.item_id)
+        if (id) input.add(id)
+        if (!personSpeaking) interrupted = false
+        announcing = undefined
         break
       case 'conversation.item.input_audio_transcription.delta':
-        transcript('you', event, false)
+        if (id) transcribe('you', id, (partial.get(id) ?? '') + (event.delta ?? ''), false)
         break
       case 'conversation.item.input_audio_transcription.completed':
-        if (event.transcript?.trim()) heard.push(event.transcript.trim())
-        transcript('you', event, true)
-        transcriptDone(event.item_id)
+        if (id) transcribe('you', id, event.transcript ?? '', true)
         break
       case 'conversation.item.input_audio_transcription.failed':
-        partial.delete(event.item_id ?? '')
-        transcriptDone(event.item_id)
+        if (id) transcribe('you', id, '', true)
         break
       case 'response.output_audio_transcript.delta':
       case 'response.audio_transcript.delta':
-        transcript('voice', event, false)
+        if (id) transcribe('voice', id, (partial.get(id) ?? '') + (event.delta ?? ''), false)
         break
       case 'response.output_audio_transcript.done':
       case 'response.audio_transcript.done':
-        transcript('voice', event, true)
+        if (id) transcribe('voice', id, event.transcript ?? partial.get(id) ?? '', true)
         break
       case 'response.created':
-        responding = true
+        if (response) {
+          if (response.id && response.id === responseId) return
+          // A replacement generation is not proof the previous one completed successfully.
+          response.settle()
+          if (!history.stale(response.id)) cancelTools()
+        }
+        response = generation(responseId)
+        if (announcing && responseId) history.announce(responseId, announcing)
+        if (interrupted) {
+          history.interrupt()
+          send({ type: 'response.cancel' })
+        }
+        waiting = false
         break
       case 'response.done':
-        responding = false
+        if (response?.id && responseId && response.id !== responseId) return
+        if (history.stale(responseId) && !response) return
+        if (!response) waiting = false
+        if (response) {
+          response.completed = !event.response?.status || event.response.status === 'completed'
+          response.settle()
+        }
+        response = null
+        if (!history.stale(responseId)) {
+          if (event.response?.status && event.response.status !== 'completed') interrupt(false)
+          else if (!announcing && !interrupted) input.discard()
+        }
+        announcing = undefined
         lastActivity = Date.now()
         break
       case 'output_audio_buffer.started':
-        speaking = true
+        if (interrupted || personSpeaking) return
+        audio.muted = false
+        playing = responseId ?? ''
         lastActivity = Date.now()
         break
       case 'output_audio_buffer.stopped':
       case 'output_audio_buffer.cleared':
-        speaking = false
+        if (playing && responseId && playing !== responseId) return
+        if (playing === null && history.stale(responseId)) return
+        playing = null
         lastActivity = Date.now()
         if (interruptTimer) clearTimeout(interruptTimer)
         interruptTimer = null
         break
       case 'response.function_call_arguments.done':
-        void runTool(event)
+        if (responseId && response?.id && response.id !== responseId) return
+        void runTool(event.name ?? '', event.call_id ?? '', event.arguments ?? '{}')
         break
       case 'error':
-        responding = false
+        if (event.error?.event_id?.startsWith('handoff_')) return close('error')
+        waiting = false
         opts.onError(event.error?.code ?? 'error')
         break
     }
+    flush()
     refresh()
     checkIdle()
   })
   peer.addEventListener('connectionstatechange', () => {
+    if (closed) return
     if (peer.connectionState === 'failed') {
       opts.onError('network')
       close('network')
@@ -362,13 +560,25 @@ export async function startRealtimeClient(opts: {
 
   // Every second, so the warning counts down and the call closes on time.
   const idleTimer = setInterval(checkIdle, 1000)
+  opts.signal?.addEventListener('abort', abort, { once: true })
 
   try {
     const offer = await peer.createOffer()
+    if (closed) throw new RealtimeStartError('network')
     await peer.setLocalDescription(offer)
-    const result = await window.api.assistantRealtimeStart(peer.localDescription?.sdp ?? offer.sdp ?? '')
+    if (closed) throw new RealtimeStartError('network')
+    const result = await window.api.assistantRealtimeStart(
+      peer.localDescription?.sdp ?? offer.sdp ?? '',
+      opts.conversationId
+    )
     if (!result.ok) throw new RealtimeStartError(result.error)
+    route = result.route
+    if (closed) {
+      if (route) window.api.assistantRealtimeStop(route.routeId)
+      throw new RealtimeStartError('network')
+    }
     await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp })
+    if (closed) throw new RealtimeStartError('network')
   } catch (error) {
     close('network')
     throw error instanceof RealtimeStartError ? error : new RealtimeStartError('network')
@@ -377,13 +587,39 @@ export async function startRealtimeClient(opts: {
   lastActivity = Date.now()
   refresh()
 
-  const interrupt = () => {
-    send({ type: 'response.cancel' })
-    send({ type: 'output_audio_buffer.clear' })
-    if (interruptTimer) clearTimeout(interruptTimer)
-    interruptTimer = setTimeout(() => {
-      if (speaking) close('error')
-    }, INTERRUPT_GRACE_MS)
+  if (route) {
+    opts.onRoute?.(route)
+    unsubscribe = window.api.onAssistantVoiceNotice((notice) => {
+      if (
+        closed ||
+        transferring ||
+        notice?.routeId !== route?.routeId ||
+        typeof notice.text !== 'string' ||
+        !notice.text.trim()
+      )
+        return
+      opts.onNotice?.(notice)
+      if (notice.kind === 'question') {
+        confirmation = undefined
+        const question = !route?.target && spokenQuestion(notice.text)
+        questionDue = announcement(question ? { needsConfirmation: question } : { card: notice.text.slice(0, 500) })
+      } else {
+        if (
+          notice.kind === 'progress' &&
+          (!route?.target?.maestro ||
+            state !== 'listening' ||
+            personSpeaking ||
+            input.available ||
+            interrupted ||
+            questionDue ||
+            announcements.length)
+        )
+          return
+        announcements.push(announcement({ notice: notice.text.slice(0, 500) }))
+      }
+      flush()
+      refresh()
+    })
   }
 
   return {
@@ -401,6 +637,10 @@ export async function startRealtimeClient(opts: {
       checkIdle()
     },
     interrupt,
+    returnToAssistant() {
+      if (closed || !route?.target || transferring) return
+      void runTool('return_to_assistant', crypto.randomUUID(), '{}', true)
+    },
     keepAlive() {
       lastActivity = Date.now()
       checkIdle()

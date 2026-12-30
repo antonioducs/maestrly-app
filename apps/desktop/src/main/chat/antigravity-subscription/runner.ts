@@ -3,7 +3,7 @@
  *
  * Built-in Antigravity tools are disabled; Maestrly's tool set is served to the session over a loopback MCP server
  * that also emits the tool events. Text streams from `session/update`. A session is reused (in memory) or resumed
- * (after a process restart) only while its account, instructions, tool signature, and last assistant message still
+ * (after a process restart) only while its account, instructions, tool signature, and last message still
  * match; otherwise a new session starts with the conversation transcript as a seed.
  */
 import { randomUUID } from 'node:crypto'
@@ -42,6 +42,7 @@ import {
   MAESTRO_SWARM_TOOL_NAMES,
   ROUTINE_PROPOSE_TOOL_NAME,
 } from '../tool-policy'
+import type { SteeringCallbacks } from '../active-steering'
 import { AcpRpcError } from '../acp/client'
 import {
   ACP_RESOURCE_NOT_FOUND_CODE,
@@ -121,6 +122,7 @@ import {
   buildAntigravitySeedTranscript,
   buildAntigravitySystemPrompt,
   estimateAntigravityContextTokens,
+  estimateAntigravityMessageTokens,
   pruneAntigravitySeedHistory,
 } from './session'
 import {
@@ -144,7 +146,7 @@ import {
   ANTIGRAVITY_TOOL_SCHEMAS_TOOL,
   type HostToolSpec,
 } from './tool-catalog'
-import { createAntigravityTurnPrompt } from './turn-prompt'
+import { type AntigravityTurnPromptController, createAntigravityTurnPrompt } from './turn-prompt'
 import { SubagentCoordinator } from '../subagent-coordinator'
 import { createExplicitSubagentTurnState } from '../subagent-selection-guard'
 import { detectExplicitSubagentsForTurn } from '../subagent-turn-request'
@@ -187,7 +189,7 @@ export type AntigravityManagedTaskRunner = (
   update: (state: AntigravityManagedTaskUpdate) => void
 ) => Promise<AntigravityManagedTaskResult>
 
-export interface RunAntigravitySubscriptionChatArgs {
+export interface RunAntigravitySubscriptionChatArgs extends SteeringCallbacks {
   conversationId: string
   /** Null for standalone chats, which have no workspace; permissionScope then carries the isolation. */
   projectId: string | null
@@ -224,7 +226,7 @@ export interface RunAntigravitySubscriptionChatArgs {
   /** Host-managed subagent executor; built per turn when absent (see task-runtime.ts). */
   runTask?: AntigravityManagedTaskRunner
   ephemeralSession?: boolean
-  /** Override for the initial mid-turn media acknowledgment threshold (primarily for tests). */
+  /** Override for the initial mid-turn steering acknowledgment threshold (primarily for tests). */
   steerAckTimeoutMs?: number
   messageMeta?: {
     source?: ChatMessageSource
@@ -445,6 +447,7 @@ export async function runAntigravitySubscriptionChat(
   let sessionId: string | null = null
   let sessionCreated = false
   let sessionKept = false
+  let turnPrompt: AntigravityTurnPromptController | undefined
   let removePermissionPolicy: (() => void) | undefined
   let unsubscribe: (() => void) | null = null
   let mcpClose: (() => Promise<void>) | null = null
@@ -1051,7 +1054,24 @@ export async function runAntigravitySubscriptionChat(
     // The turn itself.
     const mapper = createAntigravityStreamMapper(assistantId)
     const mediaReply = createMediaReplyTracker(() => mapper.state.text)
-    const turnPrompt = createAntigravityTurnPrompt({
+    // The service persists each accepted user instruction after the in-progress assistant row.
+    let lastBindingMessageId: string = assistantId
+    let steeringTokens = 0
+    let executionError = null as AntigravityExecutionError | null
+    turnPrompt = createAntigravityTurnPrompt({
+      onSteering: args.onSteering,
+      canSteerText: () => {
+        try {
+          args.manager.assertAccountIdentity(args.accountIdentity)
+          return client.alive && !executionError && canPersistSession()
+        } catch {
+          return false
+        }
+      },
+      onTextAccepted: (text, messageId) => {
+        lastBindingMessageId = messageId
+        steeringTokens += estimateAntigravityMessageTokens([{ type: 'text', id: messageId, text }])
+      },
       client,
       sessionId: session.sessionId,
       signal: args.signal,
@@ -1103,7 +1123,6 @@ export async function runAntigravitySubscriptionChat(
     })
     const observeContext = contextProgress.observeAttempt()
     // The server ends a failed turn normally and sends the failure as its last text, which must not read as the answer.
-    let executionError = null as AntigravityExecutionError | null
     const apiFailure = createAntigravityApiFailureHold<AcpSessionUpdate>()
     const readUsage = createAntigravityUsageReader()
     const contextTracker = createAntigravityContextUsageTracker()
@@ -1112,14 +1131,16 @@ export async function runAntigravitySubscriptionChat(
     unsubscribe = connection.subscribe(session.sessionId, (update) => {
       const reported = readAntigravityContextUsage(update)
       if (reported) {
-        const estimated = estimateAntigravityContextTokens({
-          // Include the latest catalogs even when this prompt reused them from a previous turn.
-          instructions: [instructions, currentGuidance, ...Object.values(turnSections), environment].join('\n'),
-          toolCatalog: activeToolset.catalog,
-          toolDeclarationBytes: activeToolset.declaredBytes,
-          history,
-          assistant: messages[0],
-        })
+        const estimated =
+          steeringTokens +
+          estimateAntigravityContextTokens({
+            // Include the latest catalogs even when this prompt reused them from a previous turn.
+            instructions: [instructions, currentGuidance, ...Object.values(turnSections), environment].join('\n'),
+            toolCatalog: activeToolset.catalog,
+            toolDeclarationBytes: activeToolset.declaredBytes,
+            history,
+            assistant: messages[0],
+          })
         const usage = readUsage(reported.used)
         const sample = contextTracker.observe({ reportedUsed: reported.used, estimated })
         const windowSize = contextWindowFor(reported.size)
@@ -1161,7 +1182,12 @@ export async function runAntigravitySubscriptionChat(
     })
     const outcome = await turnPrompt.run(prompt)
     const aborted = args.signal.aborted || outcome.result?.stopReason === 'cancelled'
-    const usage = buildAntigravityTurnUsage(outcome.result?.usage, subagentUsage, lastContextUsed, lastContextWindow)
+    const usage = buildAntigravityTurnUsage(
+      outcome.result?.usage ?? turnPrompt.supersededUsage,
+      subagentUsage,
+      lastContextUsed,
+      lastContextWindow
+    )
     executionError ??= apiFailure.settle()
 
     if (!aborted && executionError) {
@@ -1267,7 +1293,7 @@ export async function runAntigravitySubscriptionChat(
         toolSignature: session.toolSignature,
         instructionHash: session.instructionHash,
         memoryHash,
-        lastMessageId: assistantId,
+        lastMessageId: lastBindingMessageId,
       })
       session.turnSections =
         terminal.kind === 'finish' ? { ...turnSections, guidance: currentGuidance, permMode } : undefined
@@ -1286,7 +1312,7 @@ export async function runAntigravitySubscriptionChat(
     return { planSubmitted, sessionId: session.sessionId }
   } catch (error) {
     const translated = args.manager.translateError(error)
-    const usage = subagentOnlyUsage(subagentUsage)
+    const usage = buildAntigravityTurnUsage(turnPrompt?.supersededUsage, subagentUsage, 0, 0)
     if (args.signal.aborted) {
       apply({ kind: 'aborted', messageId: assistantId, ...(usage ? { usage } : {}) }, true)
     } else {

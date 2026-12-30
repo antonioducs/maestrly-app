@@ -494,6 +494,25 @@ function initializeSchema(): void {
     -- Reads by creation time (a bot transcript's pages), whatever order the stamps took against seq.
     CREATE INDEX IF NOT EXISTS idx_chat_msg_conv_created ON chat_messages(conversation_id, created_at, seq);
 
+    -- Local recovery for spoken requests. Never store audio or credentials here.
+    CREATE TABLE IF NOT EXISTS voice_drafts (
+      id              TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      target_name     TEXT NOT NULL,
+      text            TEXT NOT NULL,
+      state           TEXT NOT NULL CHECK (state IN ('heard','sending','queued','failed','uncertain')),
+      created_at      INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_voice_drafts_conversation ON voice_drafts(conversation_id);
+
+    CREATE TABLE IF NOT EXISTS assistant_remote_relays (
+      request_id TEXT PRIMARY KEY,
+      source_message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending','delivered','refused'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_remote_relays_source ON assistant_remote_relays(source_message_id);
+
     -- Optional incremental compaction keeps one activation-ready candidate alongside one resumable job.
     -- The candidate may outlive a cancelled job, while conversation deletion cleans both atomically.
     CREATE TABLE IF NOT EXISTS chat_background_compaction (

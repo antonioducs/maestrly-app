@@ -5,8 +5,8 @@
  * Authorization is decided by the caller's turn provenance (see chat/conversation-link-authorization): a turn the
  * person typed may read any conversation and message any of them (the first message to one not linked to it needs
  * the person's confirmation); a turn started by another conversation only reaches linked conversations. Every
- * message is journaled first, so a repeated call replays it, a busy target receives it when its
- * turn ends, and queued messages survive a restart. A target never runs two turns at once: one drain per target.
+ * message is journaled first. A human assistant turn can steer a running target. Otherwise a busy target
+ * receives the message when its turn ends. Queued messages survive a restart, with one drain per target.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { selectMaestroResultBatch } from './chat/maestro-result-batch'
@@ -53,6 +53,7 @@ import {
   latestPeerSender,
   listPeerMessagesInPhases,
   listQueuedPeerMessagesTo,
+  recoverAdmittedDirectMessages,
   relationBetween,
   reservePeerMessage,
   transitionPeerMessage,
@@ -87,6 +88,13 @@ export interface ConversationLinkServiceDeps {
   workspaceName(workspaceId: string | null): string | null
   isRunning(conversationId: string): boolean
   startPeerTurn(input: ConversationPeerTurnInput): Promise<{ ok: true } | { ok: false; error: string }>
+  trySteerAssistantMessage?(input: {
+    conversationId: string
+    text: string
+    messageId: string
+    fromConversationId: string
+    fromConversationName: string
+  }): Promise<'accepted' | 'target-unavailable' | 'uncertain'>
   waitForSlot(conversationId: string): Promise<void>
   messagesPage(
     conversationId: string,
@@ -117,6 +125,12 @@ const UNAVAILABLE_ERRORS = new Set(['chat-unavailable', 'desktop-window-unavaila
 const UNAVAILABLE_RETRY_MS = 2_000
 const UNAVAILABLE_MAX_RETRIES = 30
 const WAIT_POLL_MS = 1_000
+const STEER_TIMEOUT_MS = 10_000
+const STEER_UNCONFIRMED = 'assistant-steering-unconfirmed'
+
+function unconfirmedSteer(): ConversationLinkError {
+  return fail('delivery-uncertain', 'The running turn may already have received this message. Do not resend it.')
+}
 
 function fail(code: ConversationLinkErrorCode, error: string): ConversationLinkError {
   return { ok: false, code, error }
@@ -209,6 +223,7 @@ export function latestConversationReply(conversationId: string): { text: string;
 
 export function createConversationLinkService(deps: ConversationLinkServiceDeps) {
   const draining = new Map<string, Promise<void>>()
+  const starting = new Set<string>()
   const wakeDrain = new Map<string, () => void>()
 
   function summarize(conversation: Conversation, relation: ConversationRelation | null): ConversationSummary {
@@ -374,6 +389,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
   }
 
   function replayed(record: ConversationPeerMessageRecord): ConversationSendResult {
+    if (record.phase === 'failed' && record.error === STEER_UNCONFIRMED) return unconfirmedSteer()
     if (record.phase === 'cancelled' || record.phase === 'dismissed')
       return fail('delivery-failed', `This return was ${record.phase}. Do not resend it.`)
     if (record.phase === 'failed')
@@ -511,7 +527,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
 
   /** Deliver queued messages to `to` in order, each once its current turn has ended. */
   function enqueue(to: string): void {
-    if (draining.has(to)) return
+    if (draining.has(to) || starting.has(to)) return
     const run = Promise.resolve().then(async () => {
       try {
         let unavailable = 0
@@ -545,26 +561,72 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     draining.set(to, run)
   }
 
+  /** The journal has no in-flight phase. Fail closed before calling the provider so neither a concurrent
+   * drain nor crash recovery can replay a possibly accepted steer or grant a link on an uncertain send.
+   * Only an explicit refusal before delivery makes the record eligible for the ordinary peer queue again. */
+  async function steer(
+    record: ConversationPeerMessageRecord,
+    trySteer: NonNullable<ConversationLinkServiceDeps['trySteerAssistantMessage']>
+  ): Promise<ConversationSendResult | null> {
+    const { conversationId, body, messageId, fromConversationId, fromConversationName } = peerInput(record)
+    if (!transitionPeerMessage(messageId, ['queued'], 'failed', STEER_UNCONFIRMED)) return unconfirmedSteer()
+    const timer = new AbortController()
+    try {
+      // A stuck provider must not block every subsequent message for this target. Late replies cannot requeue.
+      const result = await Promise.race([
+        trySteer({ conversationId, text: body, messageId, fromConversationId, fromConversationName }),
+        abortableSleep(STEER_TIMEOUT_MS, timer.signal),
+      ])
+      if (result === 'accepted') {
+        transitionPeerMessage(messageId, ['failed'], 'delivered')
+        return sent(record, 'delivered', { note: 'The running turn accepted the message as steering.' })
+      }
+      if (result === 'target-unavailable') {
+        const target = deps.getConversation(conversationId)
+        if (!target) return fail('not-found', 'The conversation no longer exists.')
+        if (target.archived) {
+          transitionPeerMessage(messageId, ['failed'], 'failed', 'archived')
+          return fail('archived', 'The conversation was archived before sending.')
+        }
+        if (transitionPeerMessage(messageId, ['failed'], 'queued')) return null
+      }
+    } catch {
+      // A lost acknowledgement is not a refusal.
+    } finally {
+      timer.abort()
+    }
+    return unconfirmedSteer()
+  }
+
   /** Try a newly recorded message now, unless older messages are already waiting for the same target. */
-  async function deliver(record: ConversationPeerMessageRecord): Promise<ConversationSendResult> {
+  async function deliver(record: ConversationPeerMessageRecord, allowSteer = false): Promise<ConversationSendResult> {
     if (swarmTask(record)) {
       notifyMaestroSwarmChanged(record.toConversationId)
       if (!queue.isMaestroQueuePaused(record.toConversationId)) enqueue(record.toConversationId)
       return sent(record, 'queued')
     }
-    const waiting = ready(record.toConversationId)
-    if (draining.has(record.toConversationId) || waiting[0]?.messageId !== record.messageId) {
-      enqueue(record.toConversationId)
-      return sent(record, 'queued', { note: 'The conversation is busy; it receives the message when its turn ends.' })
+    const to = record.toConversationId
+    const queued = () => sent(record, 'queued', { note: 'Queued for a separate turn when the conversation is free.' })
+    if (starting.has(to) || draining.has(to) || ready(to)[0]?.messageId !== record.messageId) {
+      enqueue(to)
+      return queued()
     }
-    const outcome = await attempt(record)
-    if (outcome === 'delivered') return sent(record, 'delivered')
-    if (outcome === 'busy' || outcome === 'unavailable') {
-      enqueue(record.toConversationId)
-      return sent(record, 'queued', { note: 'The conversation is busy; it receives the message when its turn ends.' })
+    // Keep later arrivals behind the direct attempt, even while steering temporarily takes it out of the queue.
+    starting.add(to)
+    try {
+      if (allowSteer && deps.trySteerAssistantMessage && deps.isRunning(to)) {
+        const receipt = await steer(record, deps.trySteerAssistantMessage)
+        if (receipt) return receipt
+      }
+      const outcome = await attempt(record)
+      if (outcome === 'delivered') return sent(record, 'delivered', allowSteer ? { note: 'Started a new turn.' } : {})
+      if (outcome === 'busy' || outcome === 'unavailable') return queued()
+      const latest = getPeerMessage(record.messageId)
+      return fail('delivery-failed', `Could not deliver the message: ${latest?.error ?? 'unknown error'}.`)
+    } finally {
+      starting.delete(to)
+      if (ready(to).length) enqueue(to)
     }
-    const latest = getPeerMessage(record.messageId)
-    return fail('delivery-failed', `Could not deliver the message: ${latest?.error ?? 'unknown error'}.`)
   }
 
   function guarded(caller: ConversationLinkCaller): ConversationLinkError | null {
@@ -576,9 +638,12 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     }
   }
 
-  async function record(value: Omit<NewConversationPeerMessage, 'messageId'>): Promise<ConversationSendResult> {
+  async function record(
+    value: Omit<NewConversationPeerMessage, 'messageId'>,
+    allowSteer = false
+  ): Promise<ConversationSendResult> {
     const { record: entry, created } = reservePeerMessage({ messageId: randomUUID(), ...value })
-    return created ? deliver(entry) : replayed(entry)
+    return created ? deliver(entry, allowSteer) : replayed(entry)
   }
 
   /**
@@ -621,17 +686,23 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     }
     const ended = guarded(caller)
     if (ended) return ended
-    return record({
-      fromConversationId: caller.conversationId,
-      toConversationId: conversation.id,
-      originKey: caller.originKey,
-      dedupeKey: sha256('message', conversation.id, input.message, String(reportBack)),
-      kind: 'message',
-      body: input.message,
-      hop: caller.hop + 1,
-      reportBack,
-      resultStatus: null,
-    })
+    const current = deps.getConversation(conversation.id)
+    if (!current) return fail('not-found', 'The conversation no longer exists.')
+    if (current.archived) return fail('archived', 'The conversation was archived before sending.')
+    return record(
+      {
+        fromConversationId: caller.conversationId,
+        toConversationId: conversation.id,
+        originKey: caller.originKey,
+        dedupeKey: sha256('message', conversation.id, input.message, String(reportBack)),
+        kind: 'message',
+        body: input.message,
+        hop: caller.hop + 1,
+        reportBack,
+        resultStatus: null,
+      },
+      caller.kind === 'human' && caller.isAssistant === true && !reportBack
+    )
   }
 
   function reportTarget(caller: ConversationLinkCaller): Conversation | null {
@@ -851,6 +922,7 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
   async function reconcile(): Promise<void> {
     deps.rehydrateMaestroPendingPlans?.()
     queue.recoverMaestroAttempts()
+    recoverAdmittedDirectMessages()
     for (const record of listPeerMessagesInPhases(['delivered']))
       if (record.reportBack)
         transitionPeerMessage(record.messageId, ['delivered'], 'failed', 'interrupted-before-result')
@@ -907,6 +979,7 @@ async function buildDefaultConversationLinkService(): Promise<ConversationLinkSe
     workspaceName: (workspaceId) => (workspaceId ? (store.getWorkspace(workspaceId)?.name ?? null) : null),
     isRunning: chat.isChatConversationRunning,
     startPeerTurn: chat.startConversationPeerTurn,
+    trySteerAssistantMessage: chat.trySteerAssistantMessage,
     waitForSlot: chat.waitForChatConversationSlot,
     messagesPage: (conversationId, opts) =>
       chatStore.listSequencedChatMessagesBefore(conversationId, opts.beforeSeq, opts.limit),
