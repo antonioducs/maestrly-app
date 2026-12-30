@@ -3,15 +3,18 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
   Check,
+  CircleHelp,
   Clock,
   Keyboard,
   Loader2,
+  MessageSquareText,
   Mic,
   MicOff,
   Phone,
   PhoneOff,
   Square,
   TriangleAlert,
+  Undo2,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -22,9 +25,11 @@ import { hostApi } from '@/lib/hosts/host-context'
 import { cn } from '@/lib/utils'
 import { LOCAL_HOST_ID } from '../../../../shared/host-key'
 import type { PendingChatQuestion } from '../../../../shared/chat'
-import type { VoiceCallEnd, VoiceSession } from './use-voice-session'
+import type { VoiceNotice } from '../../../../shared/voice-chat'
+import type { VoiceSession } from './use-voice-session'
 import { captionTicking, captionView, type VoiceCaption } from './voice-caption'
 import type { VoiceActivityItem } from './voice-activity'
+import type { VoiceCallEnd, VoiceDestination } from './voice-call'
 import { useElapsed } from './VoiceButton'
 import { type StaffMode, VoiceStaff } from './VoiceStaff'
 
@@ -97,6 +102,109 @@ function useNow(active: boolean, every = 250): number {
   return active ? now : Date.now()
 }
 
+// ---------- where the call goes ----------
+
+/** Who the person talks to: the assistant, or a conversation by name once the call reached it. */
+export function destinationName(destination: VoiceDestination | null, t: TFunction): string {
+  if (!destination) return t('assistant.voice.stage.assistant')
+  if (!destination.target) return t('assistant.voice.stage.route.selected')
+  const { name, maestro } = destination.target
+  return maestro ? t('assistant.voice.stage.route.maestro', { name }) : name
+}
+
+function Destination({ session }: { session: VoiceSession }) {
+  const { t } = useTranslation('ui')
+  const name = destinationName(session.destination, t)
+  const workspace = session.destination?.target?.workspaceName
+  return (
+    <p
+      role="status"
+      data-voice-destination={session.destination?.conversationId ?? 'assistant'}
+      title={workspace ? `${name} · ${workspace}` : name}
+      className="mx-auto mb-1.5 flex max-w-[372px] items-baseline justify-center gap-1.5 text-[13px]"
+    >
+      <span className="sr-only">{t('assistant.voice.stage.route.with')}</span>
+      <strong className="min-w-0 truncate font-semibold">{name}</strong>
+      {workspace && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">{workspace}</span>}
+    </p>
+  )
+}
+
+function ReturnButton({ session, compact = false }: { session: VoiceSession; compact?: boolean }) {
+  const { t } = useTranslation('ui')
+  const label = t(session.returning ? 'assistant.voice.stage.route.returning' : 'assistant.voice.stage.route.back')
+  return (
+    <button
+      type="button"
+      data-voice-return
+      aria-label={label}
+      title={label}
+      aria-busy={session.returning}
+      // Not `disabled` on the way back: the focus would be lost.
+      aria-disabled={session.returning}
+      disabled={session.call === 'connecting'}
+      onClick={session.returnToAssistant}
+      className={cn(
+        'flex items-center justify-center gap-2 rounded-full bg-white/[0.06] text-foreground/75 transition-colors hover:bg-white/[0.1] hover:text-foreground disabled:opacity-45 aria-disabled:opacity-45',
+        compact ? 'size-8 shrink-0' : 'h-11 min-w-0 px-3 text-[13px] min-[420px]:px-4'
+      )}
+    >
+      {session.returning ? (
+        <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin motion-reduce:animate-none" />
+      ) : (
+        <Undo2 aria-hidden="true" className="size-4 shrink-0" />
+      )}
+      {!compact && <span className="truncate">{t('assistant.voice.stage.assistant')}</span>}
+    </button>
+  )
+}
+
+const NOTICE_LOOK: Record<VoiceNotice['kind'], { icon: LucideIcon; tone: string }> = {
+  question: { icon: CircleHelp, tone: 'text-[var(--voice-you)]' },
+  result: { icon: Check, tone: 'text-status-ready' },
+  error: { icon: TriangleAlert, tone: 'text-destructive' },
+  progress: { icon: MessageSquareText, tone: 'text-muted-foreground' },
+}
+
+/** What the conversation on the call said on its own: a result, a question that waits on its card, an error. */
+function CallNotices({ notices, name }: { notices: VoiceNotice[]; name: string }) {
+  const { t } = useTranslation('ui')
+  const last = useRef<HTMLDivElement>(null)
+  // In a low window the news may land below the fold.
+  useEffect(() => {
+    // Chromium answers with a promise, which an effect must not return.
+    void last.current?.scrollIntoView({ block: 'nearest' })
+  }, [notices])
+  return (
+    <div role="log" aria-label={t('assistant.voice.stage.news.label', { name })} className="mx-auto max-w-[372px]">
+      {notices.map((notice, index) => {
+        const { icon: Icon, tone } = NOTICE_LOOK[notice.kind]
+        return (
+          <div
+            key={`${notice.routeId}:${index}:${notice.text}`}
+            ref={index === notices.length - 1 ? last : undefined}
+            data-voice-notice={notice.kind}
+            className="voice-rise mt-3 flex gap-2.5 rounded-xl bg-white/[0.04] px-3.5 py-3 text-left shadow-[0_0_0_0.5px_var(--border-strong)]"
+          >
+            <Icon aria-hidden="true" className={cn('mt-0.5 size-3.5 shrink-0', tone)} />
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] text-muted-foreground">{t(`assistant.voice.stage.news.${notice.kind}`)}</p>
+              <p className="line-clamp-4 break-words text-[13px] leading-snug" title={notice.text}>
+                {notice.text}
+              </p>
+              {notice.kind === 'question' && (
+                <p className="mt-1.5 text-[11.5px] text-muted-foreground">
+                  {t('assistant.voice.stage.news.answer', { name })}
+                </p>
+              )}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 // ---------- the activity's labels ----------
 
 /** The assistant's own tools, said the way the person thinks of them. */
@@ -112,6 +220,9 @@ const VOICE_TOOLS = new Set([
   'start_conversations',
   'ask_assistant',
   'answer_confirmation',
+  'conversation_status',
+  'transfer_call',
+  'return_to_assistant',
 ])
 
 const text = (value: unknown, max = 80): string | null => {
@@ -123,13 +234,20 @@ const text = (value: unknown, max = 80): string | null => {
 export function activityLabel(item: VoiceActivityItem, t: TFunction, tChat: TFunction): string {
   const name = baseToolName(item.toolName)
   const tense = item.status === 'running' || item.status === 'waiting' ? 'live' : 'done'
+  // On a call with a conversation the words go straight there, and the receipt says how they arrived.
+  if (name === 'ask_assistant' && item.target) {
+    const outcome = tense === 'live' ? 'sending' : (item.receipt ?? (item.status === 'done' ? 'started' : 'failed'))
+    return t(`assistant.voice.stage.delivery.${outcome}`, { name: item.target })
+  }
   if (VOICE_TOOLS.has(name)) {
     const input = (item.input ?? {}) as Record<string, unknown>
     const request = name === 'ask_assistant' ? text(input.request) : null
     const option = name === 'answer_confirmation' ? text(input.option, 40) : null
     if (request) return t(`assistant.voice.stage.tool.${name}.${tense}Request`, { request })
     if (option) return t(`assistant.voice.stage.tool.${name}.${tense}Option`, { option })
-    return t(`assistant.voice.stage.tool.${name}.${tense}`)
+    // A move that failed did not happen: its line must not say the call went anywhere.
+    const moved = name === 'transfer_call' || name === 'return_to_assistant'
+    return t(`assistant.voice.stage.tool.${name}.${moved && item.status !== 'done' ? 'live' : tense}`)
   }
   const part = {
     type: 'tool' as const,
@@ -158,6 +276,7 @@ function StatusGlyph({ status }: { status: VoiceActivityItem['status'] }) {
     waiting: Clock,
     done: Check,
     failed: TriangleAlert,
+    uncertain: TriangleAlert,
     cancelled: X,
   }
   const Icon = icons[status]
@@ -168,7 +287,7 @@ function StatusGlyph({ status }: { status: VoiceActivityItem['status'] }) {
       className={cn(
         'size-3.5',
         status === 'done' && 'text-status-ready',
-        status === 'waiting' && 'text-[var(--voice-you)]',
+        (status === 'waiting' || status === 'uncertain') && 'text-[var(--voice-you)]',
         status === 'failed' && 'text-destructive',
         status === 'cancelled' && 'text-muted-foreground'
       )}
@@ -176,7 +295,7 @@ function StatusGlyph({ status }: { status: VoiceActivityItem['status'] }) {
   )
 }
 
-function ActivityList({ items, onOpenConversation }: { items: VoiceActivityItem[]; onOpenConversation(): void }) {
+function ActivityList({ items, onOpenConversation }: { items: VoiceActivityItem[]; onOpenConversation?(): void }) {
   const { t, i18n } = useTranslation('ui')
   const { t: tChat } = useTranslation('chat')
   const recent = items.slice(-3)
@@ -205,7 +324,7 @@ function ActivityList({ items, onOpenConversation }: { items: VoiceActivityItem[
             >
               {label}
             </span>
-            {item.status === 'waiting' ? (
+            {item.status === 'waiting' && onOpenConversation ? (
               <button
                 type="button"
                 onClick={onOpenConversation}
@@ -298,7 +417,16 @@ function ConfirmCard({
 
 // ---------- caption ----------
 
-function Caption({ caption, phase, size }: { caption: VoiceCaption | null; phase: Phase; size: 'full' | 'line' }) {
+function Caption({
+  caption,
+  phase,
+  size,
+}: {
+  caption: VoiceCaption | null
+  phase: Phase
+  /** `small` leaves room for the news of the conversation on the call. */
+  size: 'full' | 'small' | 'line'
+}) {
   const now = useNow(captionTicking(caption, Date.now()), 80)
   if (!caption) return size === 'full' ? <p aria-hidden="true" className="min-h-[1.32em] text-[22px]" /> : null
   const view = captionView(caption, now)
@@ -312,7 +440,8 @@ function Caption({ caption, phase, size }: { caption: VoiceCaption | null; phase
       aria-hidden="true"
       data-who={caption.who}
       className={cn(
-        'mx-auto max-w-[400px] text-balance text-[22px] font-medium leading-[1.32] tracking-[-0.012em] transition-opacity duration-500',
+        'mx-auto max-w-[400px] text-balance font-medium leading-[1.32] tracking-[-0.012em] transition-opacity duration-500',
+        size === 'small' ? 'text-[16px]' : 'text-[22px]',
         !current && 'opacity-50',
         // What the person said stays bright a moment before it steps back.
         !current && caption.who === 'you' && 'delay-1000'
@@ -496,6 +625,7 @@ const REASON_KEY: Record<VoiceCallEnd['reason'], string> = {
   'key-missing': 'keyMissing',
   'key-rejected': 'keyRejected',
   'bad-offer': 'badOffer',
+  target: 'target',
 }
 
 function CallEnded({
@@ -516,6 +646,12 @@ function CallEnded({
   const done = connected ? session.activity.done : []
   const duration = connected ? formatClock(end.endedAt - (end.startedAt ?? end.endedAt)) : null
   const prefix = 'assistant.voice.stage.ended'
+  const { destination } = session
+  const heading = useRef<HTMLHeadingElement>(null)
+  // The button that ended the call is gone: the focus goes to what happened, not to calling again.
+  useEffect(() => {
+    if (document.activeElement === document.body) heading.current?.focus()
+  }, [])
   const title = !end ? t(`${prefix}.ready`) : failed ? t(`${prefix}.${key}`) : t(`${prefix}.title`)
   const detail = !end ? t(`${prefix}.readyDesc`) : failed ? t(`${prefix}.${key}Desc`) : t(`${prefix}.${key}`)
   return (
@@ -525,7 +661,18 @@ function CallEnded({
           {end.reason === 'mic' ? <MicOff className="size-4" /> : <TriangleAlert className="size-4" />}
         </div>
       )}
-      <h2 className="text-[21px] font-semibold tracking-[-0.012em]">{title}</h2>
+      <h2
+        ref={heading}
+        tabIndex={-1}
+        className="text-[21px] font-semibold tracking-[-0.012em] focus-visible:outline-none"
+      >
+        {title}
+      </h2>
+      {destination?.target && (
+        <p className="mx-auto mt-1 max-w-[330px] truncate text-[13px] text-foreground/75">
+          {destinationName(destination, t)}
+        </p>
+      )}
       <p className="mx-auto mt-1.5 max-w-[330px] text-[12.5px] leading-snug text-muted-foreground">
         {duration && (
           <>
@@ -554,10 +701,10 @@ function CallEnded({
           </Button>
         ) : (
           <Button variant="secondary" onClick={onShowChat}>
-            {t('assistant.voice.stage.ended.showConversation')}
+            {t(destination ? 'assistant.voice.stage.route.back' : 'assistant.voice.stage.ended.showConversation')}
           </Button>
         )}
-        <Button data-voice-redial onClick={session.tap}>
+        <Button data-voice-redial onClick={session.redial}>
           <Phone />
           {t(end ? 'assistant.voice.stage.ended.redial' : 'assistant.voice.stage.ended.call')}
         </Button>
@@ -622,6 +769,8 @@ export function VoiceStage({
   const { t } = useTranslation('ui')
   const phase = phaseOf(session)
   const over = callOver(session)
+  const direct = session.destination !== null
+  const news = direct && session.callNotices.length > 0
   const hint = over ? null : hintOf(session, phase)
   const staff: StaffMode = over
     ? session.callEnd && !['hangup', 'idle'].includes(session.callEnd.reason)
@@ -633,16 +782,18 @@ export function VoiceStage({
     <section
       aria-label={t('assistant.voice.stage.label')}
       data-voice-stage={over ? 'ended' : phase}
-      className="grid h-full grid-rows-[minmax(96px,1fr)_auto_auto] bg-[var(--voice-canvas)]"
+      className="grid h-full grid-rows-[minmax(72px,1fr)_minmax(0,auto)_auto] bg-[var(--voice-canvas)]"
     >
-      <div className="relative min-h-24">
+      <div className="relative min-h-0">
         <VoiceStaff mode={staff} levels={session.levels} className="absolute inset-0 size-full" />
       </div>
       {over ? (
         <CallEnded session={session} onShowChat={onExit} onOpenSettings={onOpenSettings} />
       ) : (
         <>
-          <div className="min-h-0 px-8 text-center">
+          {/* The bottom padding holds what rises into place: without it, a scrollbar flashes. */}
+          <div className="min-h-0 overflow-y-auto px-8 pb-1 text-center">
+            {session.call && <Destination session={session} />}
             <p
               role="status"
               className={cn(
@@ -652,7 +803,7 @@ export function VoiceStage({
             >
               {t(`assistant.voice.stage.phase.${phase}`)}
             </p>
-            <Caption caption={session.caption} phase={phase} size="full" />
+            <Caption caption={session.caption} phase={phase} size={news ? 'small' : 'full'} />
             <SpokenAloud caption={session.caption} />
             {hint && (
               <p
@@ -675,6 +826,7 @@ export function VoiceStage({
               </button>
             )}
             {session.idleClosesAt && <IdleWarning closesAt={session.idleClosesAt} onKeep={session.keepCall} />}
+            {news && <CallNotices notices={session.callNotices} name={destinationName(session.destination, t)} />}
             {session.question ? (
               <ConfirmCard
                 question={session.question}
@@ -682,21 +834,33 @@ export function VoiceStage({
                 onOpenConversation={() => onOpenConversation()}
               />
             ) : (
-              <ActivityList items={session.activity.items} onOpenConversation={() => onOpenConversation()} />
+              <ActivityList
+                items={session.activity.items}
+                onOpenConversation={direct ? undefined : () => onOpenConversation()}
+              />
             )}
           </div>
-          <div className="flex items-center justify-center gap-[30px] pb-6 pt-4">
-            <button
-              type="button"
-              aria-label={t('assistant.voice.stage.write')}
-              title={t('assistant.voice.stage.write')}
-              onClick={() => onOpenConversation(true)}
-              className="grid size-11 place-items-center rounded-full bg-white/[0.06] text-foreground/75 transition-colors hover:bg-white/[0.1] hover:text-foreground"
-            >
-              <Keyboard aria-hidden="true" className="size-4" />
-            </button>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3.5 px-3 pb-6 pt-4 min-[420px]:gap-[30px]">
+            <div className="flex min-w-0 justify-end">
+              {direct ? (
+                // What is typed here would go to the assistant, not to the conversation on the call.
+                <ReturnButton session={session} />
+              ) : (
+                <button
+                  type="button"
+                  aria-label={t('assistant.voice.stage.write')}
+                  title={t('assistant.voice.stage.write')}
+                  onClick={() => onOpenConversation(true)}
+                  className="grid size-11 place-items-center rounded-full bg-white/[0.06] text-foreground/75 transition-colors hover:bg-white/[0.1] hover:text-foreground"
+                >
+                  <Keyboard aria-hidden="true" className="size-4" />
+                </button>
+              )}
+            </div>
             <MainButton session={session} />
-            <EndButton session={session} onExit={onExit} />
+            <div className="flex min-w-0 justify-start">
+              <EndButton session={session} onExit={onExit} />
+            </div>
           </div>
         </>
       )}
@@ -709,17 +873,21 @@ export function VoiceStrip({ session, onBack, onExit }: { session: VoiceSession;
   const { t } = useTranslation('ui')
   const phase = phaseOf(session)
   const over = callOver(session)
+  const direct = session.destination !== null
   return (
     <section
       aria-label={t('assistant.voice.stage.label')}
       data-voice-strip={over ? 'ended' : phase}
-      className="hairline-b grid h-[60px] shrink-0 grid-cols-[104px_minmax(0,1fr)_auto] items-center gap-2 pl-2.5 pr-3"
+      className={cn(
+        'hairline-b grid h-[60px] shrink-0 items-center gap-2 pl-2.5 pr-3',
+        direct ? 'grid-cols-[64px_minmax(0,1fr)_auto]' : 'grid-cols-[104px_minmax(0,1fr)_auto]'
+      )}
     >
       <VoiceStaff
         mode={over ? 'off' : staffMode(session, phase)}
         levels={session.levels}
         compact
-        className="h-10 w-[104px]"
+        className={cn('h-10', direct ? 'w-16' : 'w-[104px]')}
       />
       <button
         type="button"
@@ -727,19 +895,23 @@ export function VoiceStrip({ session, onBack, onExit }: { session: VoiceSession;
         title={t('assistant.voice.stage.backToVoice')}
         className="flex min-w-0 flex-col items-stretch gap-0.5 rounded-md px-1.5 py-1 text-left hover:bg-white/[0.04]"
       >
+        {direct && (
+          <span className="truncate text-[13px] font-semibold">{destinationName(session.destination, t)}</span>
+        )}
         <span
           className={cn(
-            'text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground',
+            'truncate text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground',
             !over && EYEBROW_TONE[phase]
           )}
         >
           {over ? t('assistant.voice.stage.ended.title') : t(`assistant.voice.stage.phase.${phase}`)}
         </span>
-        {!over && <Caption caption={session.caption} phase={phase} size="line" />}
+        {!over && !direct && <Caption caption={session.caption} phase={phase} size="line" />}
         <span className="sr-only">{t('assistant.voice.stage.backToVoice')}</span>
       </button>
       {!over && (
         <div className="flex items-center gap-2">
+          {direct && <ReturnButton session={session} compact />}
           <MainButton session={session} compact />
           <EndButton session={session} onExit={onExit} compact />
         </div>
@@ -762,11 +934,13 @@ export function VoiceCallChip({ session }: { session: VoiceSession }) {
           live && !session.muted ? 'bg-status-ready' : 'bg-muted-foreground'
         )}
       />
-      <strong className="font-semibold text-foreground">
-        {t(session.mode === 'realtime' ? 'assistant.voice.stage.chipRealtime' : 'assistant.voice.stage.chipVoice')}
+      <strong className="min-w-0 truncate font-semibold text-foreground">
+        {session.destination
+          ? destinationName(session.destination, t)
+          : t(session.mode === 'realtime' ? 'assistant.voice.stage.chipRealtime' : 'assistant.voice.stage.chipVoice')}
       </strong>
       {elapsed && (
-        <span className="font-mono tabular-nums" title={t('assistant.voice.realtimeTimer')}>
+        <span className="shrink-0 font-mono tabular-nums" title={t('assistant.voice.realtimeTimer')}>
           · {elapsed}
         </span>
       )}

@@ -53,6 +53,9 @@ interface Props {
   metaSlot?: ReactNode
 
   micSlot?: ReactNode
+
+  /** Beside the microphone; it gives way to a dictation. */
+  callSlot?: ReactNode
   attachments?: UIAttachment[]
   onAddFiles?: (files: File[]) => void
   onRemoveAttachment?: (id: string) => void
@@ -97,6 +100,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     leftSlot,
     metaSlot,
     micSlot,
+    callSlot,
     attachments = [],
     onAddFiles,
     onRemoveAttachment,
@@ -406,6 +410,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             {/* Hidden, not unmounted: the pickers keep their state through a dictation. */}
             <div className={cn('flex min-w-0 flex-1 items-center gap-0.5', dictating && 'hidden')}>{leftSlot}</div>
             <div className={cn('flex items-center gap-2', dictating ? 'min-w-0 flex-1' : 'shrink-0')}>
+              {!dictating && callSlot}
               {micSlot}
               {!dictating &&
                 (stopMode ? (

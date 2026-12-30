@@ -2,22 +2,20 @@
  * Runs the assistant's voice in its window: the microphone with end-of-speech, transcription with the dictation
  * engine, the message sent through the composer, and the answer read aloud as it streams.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantVoiceSettings } from '../../../../shared/assistant'
 import { dictationLanguage } from '../../../../shared/asr'
 import type { ChatStreamEvent, PendingChatQuestion } from '../../../../shared/chat'
 import { LOCAL_HOST_ID } from '../../../../shared/host-key'
 import type { SupportedLocale } from '../../../../shared/locale'
+import type { VoiceNotice } from '../../../../shared/voice-chat'
 import { MIC_DEVICE_KEY, readLanguageMode } from '@/lib/dictation'
 import { createEndOfSpeechDetector } from '@/lib/end-of-speech'
 import { hostApi } from '@/lib/hosts/host-context'
 import { type MicRecording, startMicRecording } from '@/lib/mic-recorder'
 import {
-  type RealtimeClient,
-  type RealtimeCloseReason,
   type RealtimeLevels,
-  RealtimeStartError,
   type RealtimeState,
   type RealtimeTranscript,
   startRealtimeClient,
@@ -30,9 +28,11 @@ import {
   questionsSettled,
   startVoiceCall,
   type VoiceActivity,
+  voiceActivityForCall,
   voiceActivityFromCall,
   voiceActivityFromChat,
 } from './voice-activity'
+import { createVoiceCalls, type VoiceCallEnd, type VoiceCalls, type VoiceDestination } from './voice-call'
 import type { VoiceCaption } from './voice-caption'
 import {
   createVoiceMachine,
@@ -49,17 +49,12 @@ const NOTICE_MS = 6000
 /** The voice's state as the window shows it; `muted` only happens during a Realtime call. */
 export type VoiceSessionState = VoiceState | 'muted'
 
-/** How the last Realtime call ended, or the code of the error that kept it from starting. */
-export interface VoiceCallEnd {
-  reason: RealtimeCloseReason | 'mic' | 'key-missing' | 'key-rejected' | 'bad-offer'
-  /** Null when it never connected. */
-  startedAt: number | null
-  endedAt: number
-}
-
 export interface VoiceSession {
   state: VoiceSessionState
-  /** The mode in Settings: tap to talk with the assistant's agent, or a Realtime call. */
+  /**
+   * How the voice works now: tap to talk with the assistant's agent, or a Realtime call. It follows Settings, except
+   * that calling a conversation always takes a Realtime call, until its end is dismissed.
+   */
   mode: 'agent' | 'realtime'
   /** The Realtime call's own state while one is open, connecting included; null without one. */
   call: RealtimeState | null
@@ -81,6 +76,12 @@ export interface VoiceSession {
   question: PendingChatQuestion | null
   /** How the last call ended, until another starts. */
   callEnd: VoiceCallEnd | null
+  /** The conversation the call goes to, or went to once it ended; null when it is the assistant. */
+  destination: VoiceDestination | null
+  /** The call is on its way back to the assistant, not there yet. */
+  returning: boolean
+  /** What the conversation on the call said on its own, oldest first. */
+  callNotices: VoiceNotice[]
   /** When the call closes for silence, during its last seconds; null otherwise. */
   idleClosesAt: number | null
   /** Answers are read aloud (agent mode). */
@@ -92,6 +93,14 @@ export interface VoiceSession {
   setMuted(muted: boolean): void
   /** Stops the voice while it talks; the turn goes on. */
   interrupt(): void
+  /** Calls a conversation, whatever the mode in Settings; a call that goes elsewhere ends first. */
+  callConversation(conversationId: string): void
+  /** Sends the call back to the assistant. */
+  returnToAssistant(): void
+  /** Calls again where the last call went. */
+  redial(): void
+  /** Leaves the end of the last call: the voice goes back to the mode in Settings. */
+  dismissCall(): void
   /** Keeps the call open: the silence starts over. */
   keepCall(): void
   /** Ends the Realtime call. */
@@ -316,6 +325,8 @@ export function useVoiceSession(opts: {
   // A new session (or leaving the window) stops the voice and starts the screen over.
   useEffect(
     () => () => {
+      // The first session arriving is not a new one: the voice may already listen by then.
+      if (!conversationId) return
       dispatchRef.current({ type: 'escape' })
       questions.current = new Set()
       setCaption(null)
@@ -325,20 +336,7 @@ export function useVoiceSession(opts: {
     [conversationId]
   )
 
-  // Realtime mode: a voice call with OpenAI, which hands requests to the assistant conversation.
-  const realtime = useRef<RealtimeClient | null>(null)
-  const connecting = useRef(false)
-  const [realtimeState, setRealtimeState] = useState<RealtimeState | null>(null)
-  const [realtimeStartedAt, setRealtimeStartedAt] = useState<number | null>(null)
-  const callStartedAt = useRef<number | null>(null)
-  const [muted, setMutedState] = useState(false)
-  const [personSpeaking, setPersonSpeaking] = useState(false)
-  const [callEnd, setCallEnd] = useState<VoiceCallEnd | null>(null)
-  const [idleClosesAt, setIdleClosesAt] = useState<number | null>(null)
-  const closeRealtime = useCallback(() => {
-    realtime.current?.close()
-    realtime.current = null
-  }, [])
+  // A voice call with OpenAI: with the assistant (Realtime mode), or straight with a conversation from its chat.
   /** The voice's answer on screen: its item, and when its first words came. */
   const voiceTurn = useRef<{ id: string; startedAt: number } | null>(null)
   /** The call's transcripts: the voice's words as it says them, and the person's once their turn is transcribed. */
@@ -365,66 +363,56 @@ export function useVoiceSession(opts: {
         : { who: 'you', text: said.text, streaming: !said.final, startedAt: now, durationMs: null, charIndex: null }
     )
   }, [])
-  const tapRealtime = useCallback(() => {
-    const client = realtime.current
-    if (!client) {
-      if (connecting.current) return
-      connecting.current = true
+  const callsRef = useRef<VoiceCalls | null>(null)
+  callsRef.current ??= createVoiceCalls({
+    start: startRealtimeClient,
+    deviceId: () => localStorage.getItem(MIC_DEVICE_KEY),
+    onStart: () => {
       showNotice(null)
-      setCallEnd(null)
       setCaption(null)
-      setActivity(startVoiceCall)
-      void startRealtimeClient({
-        deviceId: localStorage.getItem(MIC_DEVICE_KEY),
-        onState: setRealtimeState,
-        onError: (code) => showNotice(`realtime-${code === 'network' ? 'network' : 'error'}`),
-        onClosed: (reason) => {
-          realtime.current = null
-          setRealtimeState(null)
-          setRealtimeStartedAt(null)
-          setMutedState(false)
-          setPersonSpeaking(false)
-          setIdleClosesAt(null)
-          setActivity((current) => endVoiceCall(current, Date.now()))
-          setCallEnd({ reason, startedAt: callStartedAt.current, endedAt: Date.now() })
-          callStartedAt.current = null
-        },
-        onTranscript,
-        onTool: (event) => setActivity((current) => voiceActivityFromCall(current, event, Date.now())),
-        onPersonSpeaking: setPersonSpeaking,
-        onIdleWarning: setIdleClosesAt,
-      })
-        .then((started) => {
-          realtime.current = started
-          callStartedAt.current = started.startedAt
-          setRealtimeStartedAt(started.startedAt)
-        })
-        .catch((error: unknown) => {
-          const code = error instanceof RealtimeStartError ? error.code : 'network'
-          setRealtimeState(null)
-          setCallEnd({ reason: code as VoiceCallEnd['reason'], startedAt: null, endedAt: Date.now() })
-          showNotice(`realtime-${code}`)
-        })
-        .finally(() => {
-          connecting.current = false
-        })
-      return
-    }
-    if (realtimeState === 'speaking') client.interrupt()
-    else {
-      client.setMuted(!client.muted)
-      setMutedState(client.muted)
-    }
-  }, [realtimeState, showNotice, onTranscript])
-  useEffect(() => closeRealtime, [closeRealtime, conversationId])
+      setActivity((current) => startVoiceCall(newVoiceTurn(current)))
+    },
+    onRouteChange: () => {
+      setCaption(null)
+      setActivity(newVoiceTurn)
+    },
+    onTranscript,
+    onTool: (event) => {
+      const target = callsRef.current?.snapshot().destination?.target ?? null
+      setActivity((current) => voiceActivityFromCall(current, event, Date.now(), target?.name ?? null))
+    },
+    onEnd: () => setActivity((current) => endVoiceCall(current, Date.now())),
+    onNotice: showNotice,
+  })
+  const calls = callsRef.current
+  const call = useSyncExternalStore(calls.subscribe, calls.snapshot)
+  const realtimeMode = voice?.mode === 'realtime'
+  const realtimeModeRef = useRef(realtimeMode)
+  realtimeModeRef.current = realtimeMode
+  // The call was asked for from a conversation, so the mode in Settings neither starts it nor ends it.
+  const [chosen, setChosenState] = useState(false)
+  const chosenRef = useRef(false)
+  const setChosen = useCallback((next: boolean) => {
+    chosenRef.current = next
+    setChosenState(next)
+  }, [])
+
+  useEffect(() => () => void calls.hangUp(), [calls])
+  // A new session of the assistant ends its call; a call with another conversation goes on.
+  const assistantConversation = useRef(conversationId)
+  useEffect(() => {
+    const previous = assistantConversation.current
+    assistantConversation.current = conversationId
+    if (previous && previous !== conversationId && !calls.snapshot().destination) calls.hangUp()
+  }, [calls, conversationId])
   // Leaving Realtime mode in Settings ends the call.
   useEffect(() => {
-    if (voice?.mode !== 'realtime') closeRealtime()
-  }, [voice?.mode, closeRealtime])
-  const realtimeMode = voice?.mode === 'realtime'
-  const inCall = realtimeMode && realtimeState !== null
-  const shownState: VoiceSessionState =
-    inCall && realtimeState ? (realtimeState === 'connecting' ? 'thinking' : realtimeState) : state
+    if (!realtimeMode && !chosenRef.current) calls.hangUp()
+  }, [calls, realtimeMode])
+
+  const inCall = call.state !== null
+  const shownState: VoiceSessionState = call.state ? (call.state === 'connecting' ? 'thinking' : call.state) : state
+  const destination = call.destination ?? call.end?.destination ?? null
 
   useEffect(
     () => () => {
@@ -441,54 +429,73 @@ export function useVoiceSession(opts: {
     window.api.assistantHold('speaking', shownState === 'speaking')
   }, [inCall, shownState])
 
-  const tapRef = useRef(tapRealtime)
-  tapRef.current = tapRealtime
-  const realtimeModeRef = useRef(realtimeMode)
-  realtimeModeRef.current = realtimeMode
   return {
     state: shownState,
-    mode: realtimeMode ? 'realtime' : 'agent',
-    call: inCall ? realtimeState : null,
-    muted: inCall && muted,
-    personSpeaking: inCall && personSpeaking,
+    mode: realtimeMode || chosen ? 'realtime' : 'agent',
+    call: call.state,
+    muted: call.muted,
+    personSpeaking: call.personSpeaking,
     level,
-    levels: useCallback(() => {
-      if (realtime.current) return realtime.current.levels()
-      return { input: micLevel.current, output: speaker.current?.speaker.level() ?? 0 }
-    }, []),
+    levels: useCallback(
+      () => calls.levels() ?? { input: micLevel.current, output: speaker.current?.speaker.level() ?? 0 },
+      [calls]
+    ),
     notice,
-    realtimeStartedAt,
+    realtimeStartedAt: call.startedAt,
     caption,
-    activity,
-    question,
-    callEnd,
-    idleClosesAt: inCall ? idleClosesAt : null,
+    // The assistant's own conversation has no part in a call with another one.
+    activity: destination ? voiceActivityForCall(activity) : activity,
+    question: destination ? null : question,
+    callEnd: call.end,
+    destination,
+    returning: call.returning,
+    callNotices: call.notices,
+    idleClosesAt: call.idleClosesAt,
     reads: voice?.autoSpeak ?? true,
     tap: useCallback(() => {
-      if (realtimeModeRef.current) tapRef.current()
-      else dispatchRef.current({ type: 'tap' })
-    }, []),
-    setMuted: useCallback((next: boolean) => {
-      const client = realtime.current
-      if (!client) return
-      client.setMuted(next)
-      setMutedState(client.muted)
-    }, []),
-    interrupt: useCallback(() => {
-      if (realtime.current) realtime.current.interrupt()
-      else if (machine.current.state === 'speaking') dispatchRef.current({ type: 'tap' })
-    }, []),
-    keepCall: useCallback(() => realtime.current?.keepAlive(), []),
-    hangUp: closeRealtime,
-    escape: useCallback(() => {
-      if (realtime.current) {
-        closeRealtime()
-        return true
+      // An open call takes the tap in any mode: a second microphone would send the same words elsewhere.
+      if (calls.tap()) return
+      setChosen(false)
+      if (realtimeModeRef.current) {
+        calls.call(null)
+        return
       }
+      calls.dismissEnd()
+      dispatchRef.current({ type: 'tap' })
+    }, [calls, setChosen]),
+    setMuted: calls.setMuted,
+    interrupt: useCallback(() => {
+      if (calls.active()) calls.interrupt()
+      else if (machine.current.state === 'speaking') dispatchRef.current({ type: 'tap' })
+    }, [calls]),
+    callConversation: useCallback(
+      (target: string) => {
+        // Only the call listens from here on.
+        dispatchRef.current({ type: 'escape' })
+        setChosen(true)
+        calls.call(target)
+      },
+      [calls, setChosen]
+    ),
+    returnToAssistant: calls.returnToAssistant,
+    redial: useCallback(() => {
+      const last = calls.snapshot().end?.destination?.conversationId ?? null
+      if (last !== null || !realtimeModeRef.current) setChosen(true)
+      calls.call(last)
+    }, [calls, setChosen]),
+    dismissCall: useCallback(() => {
+      if (calls.active()) return
+      setChosen(false)
+      calls.dismissEnd()
+    }, [calls, setChosen]),
+    keepCall: calls.keepAlive,
+    hangUp: calls.hangUp,
+    escape: useCallback(() => {
+      if (calls.hangUp()) return true
       if (machine.current.state === 'idle') return false
       dispatchRef.current({ type: 'escape' })
       return true
-    }, [closeRealtime]),
+    }, [calls]),
     dismissNotice: useCallback(() => showNotice(null), [showNotice]),
     setSubmit: useCallback((submit) => {
       submitRef.current = submit

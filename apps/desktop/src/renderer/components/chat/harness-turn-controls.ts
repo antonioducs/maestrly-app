@@ -9,7 +9,6 @@ export interface HarnessComposerRouteInput {
   attachmentCount: number
   agentMentionCount: number
   invokesSkill: boolean
-  maestro: boolean
 }
 
 /** Composer routing is capability-based: it never infers a harness from the selected model string. */
@@ -20,11 +19,22 @@ export function routeHarnessComposerSubmit(input: HarnessComposerRouteInput): 's
     input.text.trim() &&
     input.attachmentCount === 0 &&
     input.agentMentionCount === 0 &&
-    !input.invokesSkill &&
-    !input.maestro
+    !input.invokesSkill
   )
     return 'steer'
   return 'queue'
+}
+
+/** What `chatSteer` answered; null when the call itself failed and no answer came back. */
+export type HarnessSteerAnswer = { ok: boolean; accepted?: boolean; error?: string } | null
+
+/**
+ * What to do with a steered instruction once its receipt is known. Only a definite refusal goes to the queue: when
+ * nobody can tell whether the running turn took it, sending it again could make the agent act twice.
+ */
+export function steerOutcome(answer: HarnessSteerAnswer): 'accepted' | 'queue' | 'uncertain' {
+  if (!answer || answer.error === 'uncertain') return 'uncertain'
+  return answer.ok && answer.accepted ? 'accepted' : 'queue'
 }
 
 export interface HarnessReasoningRouteInput {

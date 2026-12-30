@@ -7,12 +7,20 @@ import { Button } from '@/components/ui/button'
 import { SettingsProvider, type OpenSettings } from '@/lib/use-settings'
 import { hostApi } from '@/lib/hosts/host-context'
 import { LOCAL_HOST_ID } from '../../../shared/host-key'
+import { createShownInbox } from './shown-inbox'
 import { useVoiceSession } from './voice/use-voice-session'
 import { VoiceButton } from './voice/VoiceButton'
-import { mainAction, VoiceCallChip, VoiceStage, VoiceStrip } from './voice/VoiceStage'
+import { useVoiceDrafts, VoiceDraftsBar, VoiceDraftsPanel } from './voice/VoiceDrafts'
+import type { VoiceDraftDestination } from './voice/voice-drafts'
+import { destinationName, mainAction, VoiceCallChip, VoiceStage, VoiceStrip } from './voice/VoiceStage'
 import { shouldListen, startWakeListener } from './voice/wake-listener'
 import { MIC_DEVICE_KEY } from '@/lib/dictation'
 import { cn } from '@/lib/utils'
+
+// While this module loads, not when the screen mounts: the first request comes in between.
+const shown = createShownInbox<{ listen: boolean; conversationId?: string }>((listener) =>
+  window.api.onAssistantShown(listener)
+)
 
 /** Statuses that wait for the person: the window stays up while it loses focus, so the card can be answered. */
 const NEEDS_PERSON = new Set(['asking', 'waiting'])
@@ -34,34 +42,65 @@ export function AssistantApp() {
   const [voiceSettings, setVoiceSettings] = useState<AssistantVoiceSettings | null>(null)
   const locale = (i18n.resolvedLanguage ?? i18n.language).toLowerCase().startsWith('pt') ? 'pt-BR' : 'en'
   const voice = useVoiceSession({ conversationId: info?.conversationId ?? null, voice: voiceSettings, locale })
-  const { tap: voiceTap, escape: voiceEscape } = voice
+  const { tap: voiceTap, escape: voiceEscape, callConversation, dismissCall } = voice
+  const messages = useVoiceDrafts()
   const [wake, setWake] = useState({ listening: false })
 
   // The voice screen takes the window from the moment the voice starts, however it started, until the person
-  // leaves it; the conversation opens over it as a sheet while the voice goes on in a bar.
+  // leaves it; the conversation opens over it as a sheet while the voice goes on in a bar, and so do the voice
+  // messages that were not delivered, which open over the chat too.
   const [voiceMode, setVoiceMode] = useState(false)
-  const [sheet, setSheet] = useState(false)
+  const [sheet, setSheet] = useState<'chat' | 'messages' | null>(null)
   const voiceActive = voice.state !== 'idle' || voice.call !== null
   useEffect(() => {
     if (voiceActive) setVoiceMode(true)
   }, [voiceActive])
   const covered = voiceMode && !sheet
+  // The main button takes no focus while a call connects.
+  const connecting = voice.call === 'connecting'
+  // A call with another conversation: the chat in this window is still the assistant's, and it is not on the call.
+  const { destination } = voice
+  const direct = voiceMode && destination !== null
+  const [lastTarget, setLastTarget] = useState<VoiceDraftDestination | null>(null)
+  const target = destination?.target
+  useEffect(() => {
+    if (target) setLastTarget({ conversationId: target.conversationId, name: target.name })
+  }, [target])
   const leaveVoice = useCallback(() => {
     voiceEscape()
+    dismissCall()
     setVoiceMode(false)
-    setSheet(false)
-  }, [voiceEscape])
+    setSheet(null)
+  }, [voiceEscape, dismissCall])
   const openConversation = useCallback((write?: boolean) => {
-    setSheet(true)
+    setSheet('chat')
     if (write) requestAnimationFrame(focusComposer)
   }, [])
-  const closeConversation = useCallback(() => setSheet(false), [])
+  const closeSheet = useCallback(() => setSheet(null), [])
+  const closeMessages = useCallback(() => {
+    setSheet(null)
+    // Over the voice screen, its main button takes the focus.
+    if (!keys.current.voiceMode)
+      requestAnimationFrame(() => {
+        const opener = document.querySelector<HTMLElement>('[data-voice-drafts-open]')
+        if (opener) opener.focus()
+        else focusComposer()
+      })
+  }, [])
   useEffect(() => {
     if (!covered) return
     requestAnimationFrame(() =>
       document.querySelector<HTMLElement>('[data-voice-stage] [data-voice-main], [data-voice-redial]')?.focus()
     )
   }, [covered])
+  // A control that had the focus went away with the change of call: the microphone takes it.
+  useEffect(() => {
+    if (!covered || connecting) return
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        document.querySelector<HTMLElement>('[data-voice-stage] [data-voice-main]')?.focus()
+    })
+  }, [covered, connecting, direct])
   const keys = useRef({ voice, voiceMode, sheet, covered })
   keys.current = { voice, voiceMode, sheet, covered }
 
@@ -102,24 +141,45 @@ export function AssistantApp() {
       .then((state) => setVoiceSettings(state.settings.voice))
       .catch(() => {})
   }, [])
+  const settingsLoaded = useRef(false)
+  const listenOnceLoaded = useRef(false)
+  useEffect(() => {
+    if (!voiceSettings) return
+    settingsLoaded.current = true
+    if (!listenOnceLoaded.current) return
+    listenOnceLoaded.current = false
+    voiceTap()
+  }, [voiceSettings, voiceTap])
   useEffect(() => {
     loadVoiceSettings()
     window.addEventListener('focus', loadVoiceSettings)
-    const off = window.api.onAssistantShown(({ listen }) => {
+    const off = shown.listen(({ listen, conversationId: called }) => {
       loadVoiceSettings()
-      // Opened again with the voice quiet: the chat, unless it opens to listen.
-      const { voice: current } = keys.current
-      if (!listen && current.state === 'idle' && !current.call) {
-        setVoiceMode(false)
-        setSheet(false)
+      // A conversation asked for a call: it takes the window, whatever the voice was doing.
+      if (listen && called) {
+        listenOnceLoaded.current = false
+        setSheet(null)
+        setVoiceMode(true)
+        callConversation(called)
+        return
       }
-      if (listen) voiceTap()
+      // Opened again with the voice quiet: the chat, unless it opens to listen.
+      const { voice: current, sheet: open } = keys.current
+      if (!listen && current.state === 'idle' && !current.call) {
+        dismissCall()
+        setVoiceMode(false)
+        // Messages being edited stay open.
+        if (open !== 'messages') setSheet(null)
+      }
+      // The mode in Settings says how to listen: the first time, it is still on its way.
+      if (listen && settingsLoaded.current) voiceTap()
+      else if (listen) listenOnceLoaded.current = true
     })
     return () => {
       window.removeEventListener('focus', loadVoiceSettings)
       off()
     }
-  }, [loadVoiceSettings, voiceTap])
+  }, [loadVoiceSettings, voiceTap, callConversation, dismissCall])
 
   const load = useCallback(() => {
     setError(null)
@@ -129,15 +189,23 @@ export function AssistantApp() {
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
   }, [])
 
-  useEffect(() => {
-    load()
-    return window.api.onAssistantConversationChanged((next) => {
+  const showSession = useCallback(
+    (next: AssistantInfo) => {
       setStatus(undefined)
       setInfo(next)
+      // A call with another conversation has nothing to do with the assistant's session, and goes on.
+      const { voice: current } = keys.current
+      if (current.call && current.destination) return
+      dismissCall()
       setVoiceMode(false)
-      setSheet(false)
-    })
-  }, [load])
+      setSheet(null)
+    },
+    [dismissCall]
+  )
+  useEffect(() => {
+    load()
+    return window.api.onAssistantConversationChanged(showSession)
+  }, [load, showSession])
 
   const conversationId = info?.conversationId
   useEffect(() => {
@@ -157,10 +225,15 @@ export function AssistantApp() {
       if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return
       const { voice: current, voiceMode: inVoice, sheet: sheetOpen, covered: onStage } = keys.current
       if (event.key === 'Escape') {
-        // Esc closes the conversation, then stops the voice talking, then the voice; once quiet, it hides the window.
+        // Esc closes the open sheet, then stops the voice talking, then the voice; once quiet, it hides the window.
+        if (sheetOpen === 'messages') {
+          event.preventDefault()
+          closeMessages()
+          return
+        }
         if (inVoice && sheetOpen) {
           event.preventDefault()
-          setSheet(false)
+          setSheet(null)
           return
         }
         if (current.call && current.state === 'speaking') {
@@ -180,14 +253,14 @@ export function AssistantApp() {
         if (current.mode === 'realtime' && !current.call) return
         event.preventDefault()
         mainAction(current)
-      } else if ((event.key === 'c' || event.key === 'C') && !event.repeat) {
+      } else if ((event.key === 'c' || event.key === 'C') && !event.repeat && sheetOpen !== 'messages') {
         event.preventDefault()
-        setSheet((open) => !open)
+        setSheet((open) => (open ? null : 'chat'))
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [voiceEscape])
+  }, [voiceEscape, closeMessages])
 
   const openSettings = useCallback<OpenSettings>((sectionOrEvent) => {
     void window.api.assistantOpenSettings(typeof sectionOrEvent === 'string' ? sectionOrEvent : undefined)
@@ -196,14 +269,9 @@ export function AssistantApp() {
   const newSession = useCallback(() => {
     void window.api
       .assistantNewSession()
-      .then((next) => {
-        setStatus(undefined)
-        setInfo(next)
-        setVoiceMode(false)
-        setSheet(false)
-      })
+      .then(showSession)
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
-  }, [])
+  }, [showSession])
 
   return (
     <SettingsProvider openSettings={openSettings}>
@@ -221,25 +289,35 @@ export function AssistantApp() {
               <Button
                 variant="ghost"
                 size="sm"
-                className={cn('h-7 gap-1.5 px-2 text-[12.5px] font-normal text-foreground/75', sheet && 'bg-accent')}
-                title={t('assistant.voice.stage.conversationKey')}
-                aria-expanded={sheet}
-                onClick={() => (sheet ? closeConversation() : openConversation())}
+                className={cn(
+                  'h-7 gap-1.5 px-2 text-[12.5px] font-normal text-foreground/75',
+                  sheet === 'chat' && 'bg-accent'
+                )}
+                title={t(
+                  direct ? 'assistant.voice.stage.route.assistantChatKey' : 'assistant.voice.stage.conversationKey'
+                )}
+                aria-expanded={sheet === 'chat'}
+                onClick={() => (sheet === 'chat' ? closeSheet() : openConversation())}
               >
                 <MessageSquareText />
-                {t('assistant.voice.stage.conversation')}
+                {/* In a narrow window the name of who is on the call matters more. */}
+                <span className={cn(direct && 'max-[440px]:sr-only')}>
+                  {t(direct ? 'assistant.voice.stage.route.assistantChat' : 'assistant.voice.stage.conversation')}
+                </span>
               </Button>
             )}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-8"
-              title={t('assistant.newSession')}
-              aria-label={t('assistant.newSession')}
-              onClick={newSession}
-            >
-              <SquarePen />
-            </Button>
+            {!(direct && voice.call) && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8"
+                title={t('assistant.newSession')}
+                aria-label={t('assistant.newSession')}
+                onClick={newSession}
+              >
+                <SquarePen />
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon"
@@ -262,7 +340,18 @@ export function AssistantApp() {
             </Button>
           </div>
         </header>
-        {voiceMode && sheet && <VoiceStrip session={voice} onBack={closeConversation} onExit={leaveVoice} />}
+        {voiceMode && sheet && <VoiceStrip session={voice} onBack={closeSheet} onExit={leaveVoice} />}
+        {direct && sheet === 'chat' && (
+          <p
+            data-assistant-not-on-call
+            className="hairline-b shrink-0 px-3 py-1.5 text-xs leading-snug text-muted-foreground"
+          >
+            {t('assistant.voice.stage.route.notThisChat', { name: destinationName(destination, t) })}
+          </p>
+        )}
+        {sheet !== 'messages' && (
+          <VoiceDraftsBar drafts={messages.state.drafts} showPending={voiceMode} onOpen={() => setSheet('messages')} />
+        )}
         {voice.notice && !covered && (
           <div role="status" className="hairline-b flex items-start gap-2 px-3 py-1.5 text-xs text-muted-foreground">
             <span className="flex-1">{t(`assistant.voice.notice.${voice.notice}`)}</span>
@@ -280,7 +369,7 @@ export function AssistantApp() {
         <main className="relative min-h-0 flex-1">
           {info ? (
             // Under the voice screen the chat stays mounted: the voice sends through its composer.
-            <div data-assistant-chat className="contents" inert={covered || undefined}>
+            <div data-assistant-chat className="contents" inert={covered || sheet === 'messages' || undefined}>
               <ChatView
                 key={info.conversationId}
                 conversationId={info.conversationId}
@@ -289,7 +378,10 @@ export function AssistantApp() {
                 experience="standard"
                 visible
                 status={status}
-                micSlotOverride={({ submitText }) => <VoiceButton session={voice} submitText={submitText} />}
+                micSlotOverride={({ submitText }) =>
+                  // The microphone is on a call with another conversation: this composer has no part in it.
+                  direct && voice.call ? null : <VoiceButton session={voice} submitText={submitText} />
+                }
               />
             </div>
           ) : (
@@ -314,6 +406,16 @@ export function AssistantApp() {
                 onOpenConversation={openConversation}
                 onExit={leaveVoice}
                 onOpenSettings={() => void window.api.assistantOpenSettings('assistant')}
+              />
+            </div>
+          )}
+          {sheet === 'messages' && (
+            <div className="absolute inset-0 z-20">
+              <VoiceDraftsPanel
+                state={messages.state}
+                store={messages.store}
+                current={lastTarget}
+                onClose={closeMessages}
               />
             </div>
           )}
