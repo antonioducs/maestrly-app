@@ -73,6 +73,18 @@ describe('local voice transfers', () => {
     })
   })
 
+  it('keeps a requested Maestro distinct from the workers in its workspace', async () => {
+    const ws = makeWorkspace({ name: 'Checkout' })
+    makeConversation(ws.id, { name: 'API' })
+    expect(await byName('Maestro do Checkout')).toHaveProperty('error')
+    const root = makeConversation(ws.id, { name: 'Payments', experience: 'maestro' })
+    expect(await byName('Checkout')).toHaveProperty('options')
+    expect(await byName('Maestro do Checkout')).toEqual(await byId(root.id))
+    expect(await byName('the Maestro for Checkout')).toEqual(await byId(root.id))
+    makeConversation(ws.id, { name: 'Billing', experience: 'maestro' })
+    expect(await byName('Maestro do Checkout')).toHaveProperty('options')
+  })
+
   it('offers distinct actionable choices even for identical names and branches, never picking by recency', async () => {
     const ws = makeWorkspace({ name: 'Café' })
     const first = makeConversation(ws.id, { name: 'Build' })

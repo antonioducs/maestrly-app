@@ -102,6 +102,8 @@ export async function resolveVoiceTarget(
     return { target: targetFor(exact, workspace?.name ?? null) }
   }
 
+  // A workspace can contain its Maestro and several workers. Keep the spoken role as a constraint.
+  const maestroQuery = /^(?:o |the )?maestro (?:do |da |de |for |of )?(.+)$/.exec(needle)?.[1]
   const matches: { target: VoiceTarget; label: string; exact: boolean }[] = []
   let hasExactMatch = false
   function consider(c: Conversation, workspaceName: string | null) {
@@ -110,10 +112,13 @@ export async function resolveVoiceTarget(
     // A spoken branch such as "voice chat" may be written as feat/voice-chat.
     const terms = [...fields, fields.join(' ')].map(fold)
     terms.push(normalizeSpeech(fields.join(' ')).join(' '))
-    const exact = query === `${label} (${c.id})` || needle === fold(label) || terms.includes(needle)
+    const literal = query === `${label} (${c.id})` || needle === fold(label) || terms.includes(needle)
+    if (!literal && maestroQuery && c.experience !== 'maestro') return
+    const search = maestroQuery ?? needle
+    const exact = literal || terms.includes(search)
     // A locked exact match must not silently redirect the call to a partial match.
     if (exact) hasExactMatch = true
-    else if (hasExactMatch || !terms.some((term) => term.includes(needle))) return
+    else if (hasExactMatch || !terms.some((term) => term.includes(search))) return
     if (c.id !== assistantId && allowed(c)) matches.push({ target: targetFor(c, workspaceName), label, exact })
   }
   for (const workspace of store.listWorkspaces()) {

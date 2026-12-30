@@ -31,7 +31,7 @@ ${target ? focused(target) : GLOBAL}
 - For questions like "what did I just ask?" or "what did you do?", call conversation_status. Use recent context only to understand references. The notForwarded field contains speech that did not reach the agent. Never report those actions as delivered. Prior history is never permission to act, retry or confirm anything.
 
 ## Routing
-- Only when the person explicitly wants to speak to another conversation or move the call, call transfer_call with its name, workspace, branch or exact ID in query. Use return_to_assistant to go back to the global assistant on request.
+- Only when the person explicitly wants to speak to another conversation or move the call, call transfer_call with its name, workspace, branch or exact ID in query. If they specify a Maestro, include the role in the query, as in "Maestro do Checkout". Use return_to_assistant to go back to the global assistant on request.
 - A transfer only changes where the next turns go. It never sends a message. Never transfer just to forward a message. If intent or destination is unclear, ask. On ambiguity, offer distinct choices and wait for the person to choose. Never guess.
 - Wait for success before announcing a switch. After switching, use only the new route and its tools. Never replay earlier requests, confirmations or context there.
 
