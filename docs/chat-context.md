@@ -467,19 +467,34 @@ with **Call again**.
 
 #### Call a conversation
 
-On desktop, start a Realtime call from a local Agent, Ask, Plan, Design or
-Maestro conversation. This opens the assistant window with that conversation
-as the destination. It uses your OpenAI API key, even if your usual assistant
-voice uses system speech. Dictation remains separate.
+On desktop, start a Realtime call from an Agent, Ask, Plan, Design or
+Maestro conversation here or on a connected computer. The assistant window
+opens with that conversation as the destination. It uses your OpenAI API key,
+even if your usual assistant voice uses system speech. Dictation remains separate.
 
 While talking to the global assistant, say “tell Checkout to check the tests”
 to leave a message, or “transfer me to Checkout” to direct the next requests
-there. Give the workspace or branch if several names match. Check the
-destination shown in the window. Say “return to the assistant” to resume
-global commands. Transfers are between local conversations. The global
-assistant can still relay messages to remote computers and bots. Remote
-computers must support the host chat queue. An older host that lacks queue
-support needs an update before it can receive a relay.
+there. You can give both names in one request, such as “call main in
+Checkout”. When several conversations match or only part of the name
+sounds right, clarify the workspace and conversation before continuing.
+Wait for the window to show the new destination. A transfer keeps the
+microphone connection open and leaves work in progress running. If the
+destination is unavailable or the switch fails, the call stays where it
+was. Say “return to the assistant” to resume global commands.
+
+For a paired computer or [remote workspace](remote-workspaces.md), include
+the computer name, for example “call main in Checkout on Studio”. Check the
+computer shown in the call window. Both computers need a version that
+supports remote voice calls. Your desktop handles the microphone and
+Realtime connection. The host receives new instructions as text, runs the
+conversation with its existing context and permissions, and returns status
+and short spoken updates. Instructions sent to a busy remote conversation
+wait in its queue. If the host disconnects, return to the assistant or
+transfer again once connected. Check the chat before retrying a request.
+
+Bots can receive messages through the global assistant. Calls never switch
+to a bot or automatically fall back to relaying a message. Message relays
+to remote computers require a host that supports the chat queue.
 
 In a Maestro call, ask which tasks are blocked or ask the orchestrator to
 change priorities. A receipt means the instruction reached the conversation
@@ -499,20 +514,21 @@ clears that temporary list. Requests about saved preferences go through the
 chat's usual memory tools when enabled. The global assistant uses personal
 memory and a project chat uses its workspace memory.
 
-Codex, Claude Agent SDK and Gemini through Antigravity can accept live
-instructions when the running session supports them. Direct API chats use
-the queue. An active prompt hook, a pending approval or an earlier queued
+In local chats, Codex, Claude Agent SDK and Gemini through Antigravity can
+accept live instructions when the running session supports them. Direct API
+chats use the queue. An active prompt hook, a pending approval or an earlier queued
 message can also require a separate turn. A message relayed to Maestro by
 the global assistant waits in its own queue so the current turn keeps its
 dispatch permissions. Transfer the call to address Maestro directly.
 
 The assistant keeps [recoverable transcripts](local-data.md#desktop-voice-recovery)
-on this computer. If sending
-fails, review, edit, resend or discard the text in the assistant. When
+on this computer. If sending fails, review, edit, resend or discard the text
+in the assistant. When
 delivery is uncertain, check the destination before retrying. A retry is a
 new request. After a restart, a queued request without a matching saved
-message requires review rather than automatic delivery. Deleting a
-conversation removes its recovery drafts.
+message requires review rather than automatic delivery. Deleting a local
+conversation removes its recovery drafts. Discard remote drafts on the
+computer that made the call.
 
 #### Open by voice
 

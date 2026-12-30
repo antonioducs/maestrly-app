@@ -115,7 +115,8 @@ export function destinationName(destination: VoiceDestination | null, t: TFuncti
 function Destination({ session }: { session: VoiceSession }) {
   const { t } = useTranslation('ui')
   const name = destinationName(session.destination, t)
-  const workspace = session.destination?.target?.workspaceName
+  const target = session.destination?.target
+  const workspace = [target?.hostName, target?.workspaceName].filter(Boolean).join(' · ')
   return (
     <p
       role="status"

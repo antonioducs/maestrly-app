@@ -4,6 +4,7 @@
  */
 import * as electron from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { assistantApi } from '../../src/preload/api-assistant'
 import { appApi } from '../../src/preload/api-app'
 import { artifactsApi } from '../../src/preload/api-artifacts'
 import { chatLocalApi } from '../../src/preload/api-chat'
@@ -83,6 +84,7 @@ describe('host channel policy', () => {
     vi.spyOn(electron.ipcRenderer, 'send').mockImplementation((channel: string) => void seen.push(channel))
     const local = {
       ...appApi,
+      ...assistantApi,
       ...performanceApi,
       ...drawerApi,
       ...popupApi,

@@ -149,26 +149,31 @@ describe('a direct voice call', () => {
     expect(calls.snapshot().state).toBe('listening')
   })
 
-  it('ends an open call before it calls somewhere else', async () => {
+  it('uses an existing connection for a direct call and waits for the destination', async () => {
+    const { calls, call, starts, log } = setup()
+    await call(null)
+    starts[0].client.transferTo = vi.fn()
+    await starts[0].connect()
+    await call('checkout')
+    expect(starts[0].client.transferTo).toHaveBeenCalledExactlyOnceWith('checkout')
+    expect(log).toEqual(['start assistant'])
+    expect(calls.snapshot().destination).toBeNull()
+    starts[0].opts.onRoute?.(routeTo('checkout'))
+    expect(calls.snapshot().destination?.conversationId).toBe('checkout')
+  })
+
+  it('keeps the current call when the client cannot transfer', async () => {
     const { calls, call, starts, log, deps } = setup()
     await call(null)
     await starts[0].connect()
     await call('checkout')
-    expect(log).toEqual(['start assistant', 'close assistant', 'start checkout'])
-    // The replaced call says nothing more, not even that it ended.
-    starts[0].opts.onTranscript?.({ who: 'you', id: 'a', text: 'late', final: true })
-    starts[0].opts.onRoute?.(routeTo(null, 'late'))
-    starts[0].opts.onState('speaking')
-    expect(deps.onTranscript).not.toHaveBeenCalled()
-    expect(calls.snapshot()).toMatchObject({
-      state: 'connecting',
-      end: null,
-      destination: { conversationId: 'checkout' },
-    })
+    expect(log).toEqual(['start assistant'])
+    expect(deps.onNotice).toHaveBeenCalledWith('realtime-target')
+    expect(calls.snapshot()).toMatchObject({ state: 'listening', end: null, destination: null })
   })
 
   it('waits for a call still connecting to close, so its end cannot reach the new one', async () => {
-    const { calls, call, starts, log } = setup()
+    const { calls, call, starts, log, deps } = setup()
     await call('payments')
     await call('checkout')
     expect(starts[0].opts.signal?.aborted).toBe(true)
@@ -176,6 +181,11 @@ describe('a direct voice call', () => {
     await starts[0].connect()
     expect(log).toEqual(['start payments', 'close payments', 'start checkout'])
     await starts[1].connect()
+    // The cancelled connection must not update the new call.
+    starts[0].opts.onTranscript?.({ who: 'you', id: 'a', text: 'late', final: true })
+    starts[0].opts.onRoute?.(routeTo(null, 'late'))
+    starts[0].opts.onState('speaking')
+    expect(deps.onTranscript).not.toHaveBeenCalled()
     expect(calls.snapshot()).toMatchObject({ state: 'listening', destination: { conversationId: 'checkout' } })
   })
 
@@ -266,22 +276,24 @@ describe('where an open call goes', () => {
     expect(deps.onNotice).toHaveBeenLastCalledWith('realtime-return')
   })
 
-  it('opens a new call when it is asked for the conversation it is leaving', async () => {
+  it('keeps the connection while a return is pending', async () => {
     const { call, calls, starts, log } = setup()
     await call('checkout')
     await starts[0].connect()
     calls.returnToAssistant()
     await call('checkout')
-    expect(log).toEqual(['start checkout', 'close checkout', 'start checkout'])
+    expect(log).toEqual(['start checkout'])
+    expect(calls.snapshot().returning).toBe(true)
   })
 
-  it('calls the assistant again when the client cannot move its call', async () => {
+  it('keeps the destination when the client cannot return to the assistant', async () => {
     const { calls, call, starts, log, flush } = setup({ canReturn: false })
     await call('checkout')
     await starts[0].connect()
     calls.returnToAssistant()
     await flush()
-    expect(log).toEqual(['start checkout', 'close checkout', 'start assistant'])
+    expect(log).toEqual(['start checkout'])
+    expect(calls.snapshot().destination?.conversationId).toBe('checkout')
   })
 })
 

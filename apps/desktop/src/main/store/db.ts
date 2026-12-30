@@ -506,6 +506,16 @@ function initializeSchema(): void {
 
     CREATE INDEX IF NOT EXISTS idx_voice_drafts_conversation ON voice_drafts(conversation_id);
 
+    -- Remote IDs belong to another profile. Never cascade or reconcile them against a local chat.
+    CREATE TABLE IF NOT EXISTS remote_voice_drafts (
+      id              TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL CHECK (conversation_id LIKE 'host:%'),
+      target_name     TEXT NOT NULL,
+      text            TEXT NOT NULL,
+      state           TEXT NOT NULL CHECK (state IN ('heard','sending','queued','failed','uncertain')),
+      created_at      INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS assistant_remote_relays (
       request_id TEXT PRIMARY KEY,
       source_message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,

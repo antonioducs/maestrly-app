@@ -2,6 +2,7 @@ import type { VoiceRoute } from '../../../../shared/voice-chat'
 
 export interface ServerEvent {
   type: string
+  session?: { instructions?: string; tools?: unknown[] }
   item_id?: string
   item?: { id?: string }
   response_id?: string
@@ -74,7 +75,13 @@ export function handoffResult(result: Record<string, unknown>) {
   if (target !== null && (!target || typeof target.conversationId !== 'string' || typeof target.name !== 'string'))
     return
   if (typeof instructions !== 'string' || !instructions || !Array.isArray(tools)) return
-  return { route, session: { type: 'realtime', instructions, tools } }
+  const previous = result.previous as Record<string, unknown> | undefined
+  if (typeof previous?.instructions !== 'string' || !Array.isArray(previous.tools)) return
+  return {
+    route,
+    session: { type: 'realtime', instructions, tools },
+    previous: { type: 'realtime', instructions: previous.instructions, tools: previous.tools },
+  }
 }
 
 interface SpokenQuestion {
@@ -96,12 +103,17 @@ export function spokenQuestion(text: string): SpokenQuestion | undefined {
 }
 
 type Announcement =
-  { destination: string } | { notice: string } | { needsConfirmation: SpokenQuestion } | { card: string }
+  | { transferFailed: true }
+  | { destination: string; workspace?: string | null; computer?: string }
+  | { notice: string }
+  | { needsConfirmation: SpokenQuestion }
+  | { card: string }
 
 /** Only the spoken question needs to remain in the conversation for the next human turn. */
 export function announcement(data: Announcement) {
   let task = 'Summarize the notification aloud in one short sentence.'
-  if ('destination' in data) task = 'Briefly announce the new call destination.'
+  if ('transferFailed' in data) task = 'Say the transfer failed and the call is still at its original destination.'
+  if ('destination' in data) task = 'Briefly announce the new call destination including the computer when provided.'
   if ('card' in data) task = 'Briefly tell the person to use the card in the app. Never solicit a spoken approval.'
   if ('needsConfirmation' in data) {
     task =
@@ -138,11 +150,15 @@ export class RealtimeHistory {
     this.items.add(id)
   }
 
+  deleted(id: string) {
+    this.items.delete(id)
+  }
+
   accept(event: ServerEvent, send: (event: Record<string, unknown>) => void) {
     const id = event.item_id ?? event.item?.id
     const response = event.response_id ?? event.response?.id
     if (event.type === 'conversation.item.deleted') {
-      if (id) this.items.delete(id)
+      if (id) this.deleted(id)
       return false
     }
     if (id && this.retired.has(id)) {
@@ -199,6 +215,6 @@ export class RealtimeHistory {
       this.retired.add(id)
       send({ type: 'conversation.item.delete', item_id: id })
     }
-    this.items.clear()
+    // Retry until the server confirms deletion or reports that the item is already absent.
   }
 }

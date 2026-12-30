@@ -24,6 +24,8 @@ exports[`preload API — exposure > preserves the public preload API inventory 1
   "assistantTestVoice",
   "assistantTts",
   "assistantTtsCancel",
+  "assistantVoiceCommit",
+  "assistantVoiceConnect",
   "assistantVoiceDiscard",
   "assistantVoiceDrafts",
   "assistantVoiceRetry",

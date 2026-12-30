@@ -209,6 +209,7 @@ export default {
     confirmRespond: 'Aprovar isto em “{{target}}”?\n\n{{preview}}',
     voiceCheckDelivery: 'Não consegui confirmar a entrega. Confira o recado salvo antes de reenviar.',
     voiceQueueStarted: 'A conversa começou a processar o recado da fila.',
+    voiceHostDisconnected: 'O computador remoto desconectou. Ligue de novo para a conversa ou volte ao assistente.',
     voiceCard: 'Abra a conversa para responder no cartão.',
     voiceInterrupted: 'O turno foi interrompido. Confira a conversa antes de tentar novamente.',
     confirmAnswer: 'Responder “{{target}}” com isto?\n\n{{preview}}',

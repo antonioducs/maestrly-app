@@ -68,6 +68,7 @@ const LOCAL_TABLES = [
   'memory_consolidation_state',
   'memory_extraction_state',
   'permission_saved',
+  'remote_voice_drafts',
   'schema_migrations',
   'voice_drafts',
   'workspace_creations',

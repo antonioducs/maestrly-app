@@ -532,7 +532,7 @@ import { isChatMode, normalizeChatMode } from '../../shared/chat-mode'
 import type { MaestroOrchestratorProfileV1, MaestroTurnSnapshotV1, PoolRoutingTurn } from '../../shared/maestro'
 import { tFor, tMain } from '../i18n'
 import { getMainWebContents, sendToConversation } from '../window-ipc'
-import { isRemoteUiTarget, sendToRemoteMains } from '../remote-ui-targets'
+import { isRemoteMain, isRemoteUiTarget, sendToRemoteMains } from '../remote-ui-targets'
 import { registerSubagentProfileIpc } from './subagent-profile-ipc'
 import { registerMaestroIpc } from './maestro-ipc'
 import { maestroSwarmStatePart, reconcileSwarmMerges } from './maestro-swarm'
@@ -12628,7 +12628,7 @@ async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: ()
   const routing = new AbortController()
   routingVoice.set(conversationId, routing)
   try {
-    if (active.has(conversationId)) {
+    if (!isRemoteUiTarget(wc) && active.has(conversationId)) {
       const result = await steerInstruction(input, 'voice')
       if (result === 'accepted') return { status: 'steered', messageId: id }
       if (result !== 'target-unavailable') return { status: 'uncertain', error: 'steering-uncertain' }
@@ -12636,7 +12636,9 @@ async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: ()
     if (routing.signal.aborted) return { status: 'failed', error: 'cancelled' }
     if (!isChatConversationRunning(conversationId)) {
       // The assistant window is not necessarily the renderer subscribed to a transferred chat.
-      const target = chatSubscribersOf(conversationId).find((sub) => !isRemoteUiTarget(sub) && !sub.isDestroyed()) ?? wc
+      const target = isRemoteUiTarget(wc)
+        ? wc
+        : (chatSubscribersOf(conversationId).find((sub) => !isRemoteUiTarget(sub) && !sub.isDestroyed()) ?? wc)
       const result = await startVoice(target, input, routing.signal, admitted)
       if (result.ok) return { status: 'started', messageId: id }
       if (routing.signal.aborted) return { status: 'failed', error: 'cancelled' }
@@ -12650,6 +12652,13 @@ async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: ()
     if (chatMessageQueue.has(conversationId) && !isChatConversationRunning(conversationId))
       setImmediate(() => void drainChatQueue(conversationId))
   }
+}
+
+// The authenticated desktop bridge can start a turn or queue it. Never steer a running host turn.
+export async function deliverRemoteVoiceInstruction(wc: WebContents, input: VoiceInstruction): Promise<VoiceReceipt> {
+  if (!validInstruction(input) || !isRemoteMain(wc) || wc.isDestroyed())
+    return { status: 'failed', error: 'remote-unavailable' }
+  return deliverOnce(input, (admitted) => routeVoice(wc, input, admitted))
 }
 
 export async function deliverVoiceInstruction(wc: WebContents, input: VoiceInstruction): Promise<VoiceReceipt> {

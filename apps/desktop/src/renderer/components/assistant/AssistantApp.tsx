@@ -64,7 +64,11 @@ export function AssistantApp() {
   const [lastTarget, setLastTarget] = useState<VoiceDraftDestination | null>(null)
   const target = destination?.target
   useEffect(() => {
-    if (target) setLastTarget({ conversationId: target.conversationId, name: target.name })
+    if (target)
+      setLastTarget({
+        conversationId: target.conversationId,
+        name: [target.name, target.hostName].filter(Boolean).join(' · '),
+      })
   }, [target])
   const leaveVoice = useCallback(() => {
     voiceEscape()

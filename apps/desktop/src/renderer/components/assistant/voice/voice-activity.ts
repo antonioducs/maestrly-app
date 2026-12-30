@@ -157,7 +157,7 @@ export function voiceActivityFromCall(
     })
   }
   const outcome = voiceOutcome(event.output)
-  let next = settle(activity, event.callId, outcome, now)
+  let next = settle(activity, event.callId, { ...outcome, toolName: event.name }, now)
   // The person's answer let the request it waited on go on.
   if (event.name === 'answer_confirmation' && outcome.status === 'done') next = questionsSettled(next, now)
   return next

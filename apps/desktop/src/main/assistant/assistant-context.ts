@@ -6,6 +6,8 @@ import type { HostInvoker } from '../remote-host/host-invoker'
 /** How the assistant's tools reach remote workspaces hosts: wired by the window process at startup. */
 export interface AssistantHostAccess {
   invoker: HostInvoker
+  onEvent?(listener: (hostId: HostId, channel: string, args: unknown[]) => void): () => void
+  onChanged?(listener: () => void): () => void
   /** The remote hosts this computer knows. */
   hosts(): Array<{ id: HostId; label: string; state: string }>
 }

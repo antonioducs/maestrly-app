@@ -81,7 +81,7 @@ import {
 import { isRemoteUiTarget, sendToRemoteMains } from './remote-ui-targets'
 import { ipcHandlerTable } from './remote-host/ipc-handler-table'
 import { hostFsRoots, registerHostFsIpc } from './remote-host/host-fs'
-import { hostRegistry, onHostEvent, originRole, registerHostsIpc } from './remote-host/client/ipc'
+import { hostRegistry, onHostEvent, onHostsChanged, originRole, registerHostsIpc } from './remote-host/client/ipc'
 import { RemoteEditors } from './remote-host/client/editor'
 import { loadRemoteVSCode, remoteVSCodeHandlers, restartRemoteVSCode } from './drawer/remote-vscode'
 import { noteRemoteEditorActivity, setRemoteVSCodeHandlers, stopVSCodeServerIfIdle } from './drawer/vscode'
@@ -269,6 +269,7 @@ import {
 import { type AssistantSettings, effectiveAssistantShortcut } from '../shared/assistant'
 import { osFromPlatform } from '../shared/shortcuts'
 import { createHostInvoker, HostUnavailableError } from './remote-host/host-invoker'
+import { registerVoiceEndpoint } from './assistant/realtime/voice-endpoint'
 import { setAssistantHostAccess } from './assistant/assistant-context'
 import { createMaestroWorktreeConversation, deleteConversation, observeConversationChanges } from './workspace-service'
 import { registerLocalConversationIpc } from './local-conversation/ipc'
@@ -1131,8 +1132,11 @@ function registerIpc(): void {
   setOrchestraListener((event) => broadcast('orchestra:changed', event))
   setAssistantConversationArchiver((id) => archiveConversation(conversationIpcDeps, id, true))
   setAssistantRoleResolver(isAssistantConversation)
+  registerVoiceEndpoint(reg)
   if (!isHeadlessInstance()) {
     setAssistantHostAccess({
+      onEvent: onHostEvent,
+      onChanged: onHostsChanged,
       invoker: hostInvoker,
       hosts: () =>
         (hostRegistry()?.list() ?? [])

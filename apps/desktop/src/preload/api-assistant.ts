@@ -32,6 +32,10 @@ export const assistantApi = {
     ipcRenderer.invoke('assistant:call-conversation', conversationId),
   assistantVoiceTranscript: (input: VoiceTranscript): Promise<void> =>
     ipcRenderer.invoke('assistant:voice-transcript', input),
+  assistantVoiceConnect: (routeId: string, conversationId: string): Promise<string> =>
+    ipcRenderer.invoke('assistant:voice-connect', { routeId, conversationId }),
+  assistantVoiceCommit: (routeId: string, nextId: string): Promise<boolean> =>
+    ipcRenderer.invoke('assistant:voice-commit', { routeId, nextId }),
   assistantVoiceDrafts: (): Promise<VoiceDraft[]> => ipcRenderer.invoke('assistant:voice-drafts'),
   assistantVoiceRetry: (id: string, text: string, conversationId?: string): Promise<VoiceReceipt> =>
     ipcRenderer.invoke('assistant:voice-retry', { id, text, conversationId }),

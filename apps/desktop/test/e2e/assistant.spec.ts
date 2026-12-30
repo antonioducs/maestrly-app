@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { createServer, type ServerResponse } from 'node:http'
-import { access, mkdtemp } from 'node:fs/promises'
+import { access, mkdir, mkdtemp } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test as base, type ElectronApplication, type Page } from '@playwright/test'
+import { instanceEnv, launchHost, type LaunchedHost, portOf } from './helpers/remote-host'
 import { removeTempDirEventually } from './helpers/temp-cleanup'
 
 const desktop = fileURLToPath(new URL('../..', import.meta.url))
@@ -25,17 +27,24 @@ function chunk(response: ServerResponse, text: string, finish: string | null = n
 }
 
 interface Session {
+  root: string
+  baseURL: string
+  host?: LaunchedHost
+  pause: { until?: Promise<void> }
   app: ElectronApplication
   page: Page
   requests: Array<{ messages: Array<{ role: string; content: unknown }> }>
 }
 
-const test = base.extend<{ session: Session }>({
-  session: async ({ playwright }, use) => {
+const test = base.extend<{ session: Session; withHost: boolean }>({
+  withHost: false,
+  session: async ({ playwright, withHost }, use) => {
     await access(path.join(desktop, 'out/main/index.js'))
     const root = await mkdtemp(path.join(os.tmpdir(), 'maestrly-assistant-e2e-'))
+    const pause: Session['pause'] = {}
     const requests: Session['requests'] = []
     let app: ElectronApplication | undefined
+    let host: LaunchedHost | undefined
     const model = createServer(async (request, response) => {
       if (request.url === '/v1/models') {
         response.setHeader('content-type', 'application/json')
@@ -48,11 +57,18 @@ const test = base.extend<{ session: Session }>({
       requests.push(JSON.parse(body))
       response.setHeader('content-type', 'text/event-stream')
       chunk(response, `Assistant reply ${requests.length}.`)
+      await pause.until
       chunk(response, '', 'stop')
       response.end('data: [DONE]\n\n')
     })
     try {
       await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
+      const baseURL = `http://127.0.0.1:${portOf(model)}/v1`
+      if (withHost) {
+        const dir = path.join(root, 'srv')
+        await mkdir(dir)
+        host = await launchHost(path.join(root, 'host'), dir)
+      }
       app = await playwright._electron.launch({
         // A fake microphone: the voice never opens the machine's own, and behaves the same on every platform.
         args: [
@@ -61,15 +77,8 @@ const test = base.extend<{ session: Session }>({
           '--use-fake-ui-for-media-stream',
         ],
         env: {
-          ...process.env,
-          AGENTS_E2E: '1',
-          AGENTS_CHANNEL: 'dev',
-          AGENTS_INSTANCE: 'assistant-e2e',
-          AGENTS_USERDATA: path.join(root, 'profile'),
-          AGENTS_LOCALE: 'en',
-          ELECTRON_RENDERER_URL: '',
-          OPENAI_API_KEY: '',
-          ANTHROPIC_API_KEY: '',
+          ...instanceEnv(path.join(root, 'profile'), 'assistant-e2e'),
+          ...(host && { MAESTRLY_DEV_DIRECT_HOST: `http://${host.token}@127.0.0.1:${host.port}` }),
         },
       })
       const page = await app.firstWindow()
@@ -79,13 +88,14 @@ const test = base.extend<{ session: Session }>({
         name: 'Assistant fixture',
         kind: 'openai',
         key: 'fixture-key',
-        baseURL: `http://127.0.0.1:${(model.address() as { port: number }).port}/v1`,
+        baseURL,
       })
       expect(provider.ok).toBe(true)
       await api(page, 'chatSetDefault', { providerId: provider.id, modelId })
-      await use({ app, page, requests })
+      await use({ app, page, requests, root, pause, baseURL, host })
     } finally {
       await app?.close().catch(() => undefined)
+      await host?.app.close().catch(() => undefined)
       model.closeAllConnections()
       await new Promise<void>((resolve) => model.close(() => resolve()))
       await removeTempDirEventually(root)
@@ -194,11 +204,7 @@ test('hanging up while connecting releases the microphone before negotiation fin
   await expect(assistant.getByText('You ended the call.', { exact: true })).toBeVisible()
 })
 
-test('a live call routes file follow-ups to the selected chat and returns to the assistant', async ({ session }) => {
-  const { app, page, requests } = session
-  await stubRealtime(app, page)
-  const target = await api(page, 'createStandaloneConversation', { name: 'Voice checkout' })
-  await api(page, 'chatSetMode', target.id, 'agent')
+async function openFixtureCall(app: ElectronApplication, page: Page, initial: string) {
   const opened = app.waitForEvent('window')
   await api(page, 'assistantShow')
   const assistant = await opened
@@ -209,7 +215,16 @@ test('a live call routes file follow-ups to the selected chat and returns to the
     const channel = Object.assign(new EventTarget(), {
       readyState: 'open',
       send(data: string) {
-        w.sent.push(JSON.parse(data))
+        const event = JSON.parse(data)
+        w.sent.push(event)
+        queueMicrotask(() => {
+          const emit = (value: unknown) =>
+            channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(value) }))
+          if (event.type === 'conversation.item.delete')
+            emit({ type: 'conversation.item.deleted', item_id: event.item_id })
+          if (event.type === 'input_audio_buffer.clear') emit({ type: 'input_audio_buffer.cleared' })
+          if (event.type === 'session.update') emit({ type: 'session.updated', session: event.session })
+        })
       },
       close() {},
     })
@@ -241,14 +256,17 @@ test('a live call routes file follow-ups to the selected chat and returns to the
         response_id: 'r' + id,
         name,
         call_id: 'c' + id,
-        arguments: JSON.stringify(name === 'ask_assistant' ? { request: text } : {}),
+        arguments: JSON.stringify(
+          name === 'ask_assistant' ? { request: text } : name === 'transfer_call' ? { query: text } : {}
+        ),
       })
       emit({ type: 'response.done', response: { id: 'r' + id, status: 'completed' } })
     }
   })
-  expect(await api(page, 'assistantCallConversation', target.id)).toBe(true)
+  expect(await api(page, 'assistantCallConversation', initial)).toBe(true)
   await assistant.waitForFunction(() => (window as any).connected)
-  await expect(assistant.getByText('Voice checkout', { exact: false }).first()).toBeVisible()
+  const destination = assistant.locator('[data-voice-destination]')
+  await expect(destination).toHaveAttribute('data-voice-destination', initial)
   const say = (id: string, name: string, text: string) =>
     assistant.evaluate(({ id, name, text }) => (window as any).say(id, name, text), { id, name, text })
   const output = (id: string) =>
@@ -256,10 +274,36 @@ test('a live call routes file follow-ups to the selected chat and returns to the
       const item = (window as any).sent.find((event: any) => event.item?.call_id === 'c' + id)?.item
       return item ? JSON.parse(item.output) : null
     }, id)
+  return { assistant, destination, say, output }
+}
+
+test('a live call routes file follow-ups to the selected chat and returns to the assistant', async ({ session }) => {
+  const { app, page, requests } = session
+  await stubRealtime(app, page)
+  const repo = path.join(session.root, 'open-wyd-go')
+  execFileSync('git', ['init', '-q', '-b', 'main', repo])
+  execFileSync(
+    'git',
+    ['-c', 'user.name=E2E', '-c', 'user.email=e2e@example.test', 'commit', '--allow-empty', '-qm', 'init'],
+    { cwd: repo }
+  )
+  const workspace = await api(page, 'addWorkspace', repo)
+  const target = await api(page, 'createConversation', {
+    workspaceId: workspace.id,
+    name: 'main',
+    branch: 'voice-test',
+    isNewBranch: true,
+    mode: 'worktree',
+  })
+  await api(page, 'createStandaloneConversation', { name: 'main' })
+  await api(page, 'chatSetMode', target.id, 'agent')
+  const { assistant, destination, say, output } = await openFixtureCall(app, page, target.id)
   await say('a', 'ask_assistant', 'Create a PDF')
   await expect.poll(() => output('a')).toMatchObject({ status: 'started' })
   await expect.poll(() => requests.length).toBe(1)
   await expect.poll(async () => (await api(page, 'chatRuntime', target.id)).streaming).toBe(false)
+  const running = Promise.withResolvers<void>()
+  session.pause.until = running.promise
   await say('b', 'ask_assistant', 'Open it')
   await expect.poll(() => output('b')).toMatchObject({ status: 'started' })
   await expect.poll(() => requests.length).toBe(2)
@@ -280,9 +324,39 @@ test('a live call routes file follow-ups to the selected chat and returns to the
       )
     )
     .toBe(true)
+  await expect(destination).toHaveAttribute('data-voice-destination', 'assistant')
   await say('d', 'conversation_status', 'What did I ask?')
   await expect.poll(() => output('d')).toMatchObject({ lastAnswer: null, recentVoiceRequests: [] })
+  await say('e', 'ask_assistant', 'Chama pra mim o main loop em Widget')
+  await expect
+    .poll(() => output('e'))
+    .toMatchObject({ options: expect.arrayContaining([expect.stringContaining('open-wyd-go')]) })
+  await expect(destination).toHaveAttribute('data-voice-destination', 'assistant')
+  await say('f', 'transfer_call', 'main do Open WYD')
+  await expect(destination).toHaveAttribute('data-voice-destination', target.id)
+  await say('g', 'conversation_status', 'Status')
+  await expect.poll(() => output('g')).toMatchObject({ running: true, name: 'main', workspace: 'open-wyd-go' })
+  running.resolve()
+  await expect.poll(async () => (await api(page, 'chatRuntime', target.id)).streaming).toBe(false)
+  await say('h', 'conversation_status', 'Status')
+  await expect.poll(() => output('h')).toMatchObject({ lastAnswer: 'Assistant reply 2.' })
   expect(requests).toHaveLength(2)
+
+  // Neither a branch name nor a speculative lookup with no destination may swallow a coding request.
+  for (const [id, text] of [
+    ['branch', 'Transfere para a branch main'],
+    ['lookup', 'Chama pra mim o validador fiscal'],
+  ]) {
+    const before = requests.length
+    await say(id, 'ask_assistant', text)
+    await expect.poll(() => output(id)).toMatchObject({ status: 'started' })
+    await expect.poll(() => requests.length).toBe(before + 1)
+    await expect.poll(async () => (await api(page, 'chatRuntime', target.id)).streaming).toBe(false)
+    expect(JSON.stringify(requests[before].messages.at(-1))).toContain(text)
+    expect(requests).toHaveLength(before + 1)
+    await expect(destination).toHaveAttribute('data-voice-destination', target.id)
+  }
+  expect(await api(assistant, 'assistantVoiceDrafts')).toEqual([])
 })
 
 test('the assistant window opens its own pinned conversation, streams a reply and hides', async ({ session }) => {
@@ -534,4 +608,94 @@ test('a chat calls itself by voice in the assistant window; messages nobody conf
   await expect(list).toHaveCount(0)
   await expect(assistant.getByText(/voice messages? w/)).toHaveCount(0)
   expect(await assistantVisible(app)).toBe(true)
+})
+
+test.describe('voice over the desktop bridge', () => {
+  test.use({ withHost: true })
+  test.skip(process.platform === 'win32', 'The workspaces host fixture requires Linux or macOS.')
+  test('transfers the same call to a remote workspace, follows the queue and survives host loss', async ({
+    session,
+  }) => {
+    const { app, page, root, requests, baseURL, host } = session
+    await stubRealtime(app, page)
+    await expect
+      .poll(async () => (await api(page, 'hostsList')).find((h: { id: string }) => h.id === 'direct/host')?.state)
+      .toBe('online')
+    const remote = (name: string, ...args: unknown[]) =>
+      page.evaluate(({ name, args }) => (window as any).api.hostApi('direct/host')[name](...args), { name, args })
+    const provider = await remote('chatAddProvider', {
+      name: 'Host fixture',
+      kind: 'openai',
+      key: 'fixture-key',
+      baseURL,
+    })
+    expect(provider.ok).toBe(true)
+    await remote('chatSetDefault', { providerId: provider.id, modelId })
+    const repo = path.join(root, 'srv', 'open-wyd-go')
+    execFileSync('git', ['init', '-q', '-b', 'main', repo])
+    execFileSync(
+      'git',
+      ['-c', 'user.name=E2E', '-c', 'user.email=e2e@example.test', 'commit', '--allow-empty', '-qm', 'init'],
+      { cwd: repo }
+    )
+    const workspace = await remote('addWorkspace', repo)
+    const chat = await remote('createConversation', {
+      workspaceId: workspace.id,
+      name: 'main',
+      branch: 'voice-test',
+      isNewBranch: true,
+      mode: 'worktree',
+    })
+    await remote('chatSetMode', chat.id, 'agent')
+    const local = await api(page, 'createStandaloneConversation', { name: 'main' })
+    const { assistant, say, output, destination } = await openFixtureCall(app, page, local.id)
+    await say('back', 'return_to_assistant', 'Go back')
+    await expect(destination).toHaveAttribute('data-voice-destination', 'assistant')
+    await say('find', 'ask_assistant', 'Chama pra mim o main loop em Widget')
+    await expect
+      .poll(() => output('find'))
+      .toMatchObject({
+        options: expect.arrayContaining([
+          expect.stringContaining('open-wyd-go'),
+          expect.stringContaining('this computer'),
+        ]),
+      })
+    const key = 'host:direct/host:' + chat.id
+    await say('choose', 'transfer_call', 'main do Open WYD')
+    await expect(destination).toHaveAttribute('data-voice-destination', key)
+    await expect(destination).toContainText('127.0.0.1')
+    expect(requests).toHaveLength(0)
+    const running = Promise.withResolvers<void>()
+    session.pause.until = running.promise
+    try {
+      await say('start', 'ask_assistant', 'Review the remote project')
+      await expect.poll(() => output('start')).toMatchObject({ status: 'started' })
+      await expect.poll(() => requests.length).toBe(1)
+      await say('global', 'return_to_assistant', 'Go back')
+      await expect(destination).toHaveAttribute('data-voice-destination', 'assistant')
+      expect(await api(page, 'assistantCallConversation', key)).toBe(true)
+      await expect(destination).toHaveAttribute('data-voice-destination', key)
+      await say('status', 'conversation_status', 'Status')
+      await expect.poll(() => output('status')).toMatchObject({ running: true, workspace: 'open-wyd-go' })
+      await say('queue', 'ask_assistant', 'Check the tests next')
+      await expect.poll(() => output('queue')).toMatchObject({ status: 'queued' })
+      expect(requests).toHaveLength(1)
+    } finally {
+      running.resolve()
+    }
+    await expect.poll(() => requests.length).toBe(2)
+    expect(JSON.stringify(requests[1].messages)).toContain('Review the remote project')
+    expect(JSON.stringify(requests[1].messages)).toContain('Check the tests next')
+    await expect.poll(() => api(assistant, 'assistantVoiceDrafts')).toEqual([])
+    await expect(assistant.getByText('Assistant reply 2.', { exact: false }).first()).toBeVisible()
+    await say('leave', 'return_to_assistant', 'Go back')
+    await expect(destination).toHaveAttribute('data-voice-destination', 'assistant')
+    await host!.app.close()
+    await say('lost', 'transfer_call', key)
+    await expect.poll(() => output('lost')).toHaveProperty('error')
+    await expect(destination).toHaveAttribute('data-voice-destination', 'assistant')
+    await say('still', 'conversation_status', 'What did I ask?')
+    await expect.poll(() => output('still')).toMatchObject({ lastAnswer: null })
+    expect(requests).toHaveLength(2)
+  })
 })

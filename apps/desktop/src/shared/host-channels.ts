@@ -8,6 +8,8 @@
 // `conversation-move:` is the move coordinator, which runs on this computer only (hosts serve
 // `conversation-move-endpoint:` to it instead).
 const LOCAL_ONLY_PREFIXES = [
+  // The calling desktop owns voice sessions and credentials. Hosts serve chat:voice only.
+  'assistant:',
   'fleet:',
   'update:',
   'sound:',
