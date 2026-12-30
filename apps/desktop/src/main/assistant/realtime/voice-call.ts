@@ -51,7 +51,9 @@ export class VoiceCall {
   private unsubscribe?: () => void
   private bridge: ReturnType<typeof createRealtimeToolBridge>
   // Ephemeral, bounded and scoped to this leg of the call. Receipts are not completion claims.
-  private recent: { request: string; status: VoiceReceipt['status'] }[] = []
+  private recent: { id?: string; request: string; status: VoiceReceipt['status'] | 'cancelled' }[] = []
+  private readonly seen = new Set<string>()
+  private readonly beforeQuestion = new Set<string>()
   private reply = ''
   private replyId?: string
   private phases = new Map<string, string>()
@@ -83,6 +85,18 @@ export class VoiceCall {
 
   get current() {
     return this.route
+  }
+
+  updateReceipt(id: string, status: 'started' | 'failed' | 'cancelled' | 'unconsumed') {
+    const request = this.recent.find((item) => item.id === id)
+    if (!request || this.closed) return
+    request.status = status === 'unconsumed' ? 'uncertain' : status
+    const t = tFor(this.deps.locale, 'main')
+    if (status === 'failed' || status === 'unconsumed') {
+      this.deps.notice({ routeId: this.route.routeId, kind: 'error', text: t('assistant.voiceCheckDelivery') })
+    } else if (status === 'started') {
+      this.deps.notice({ routeId: this.route.routeId, kind: 'progress', text: t('assistant.voiceQueueStarted') })
+    }
   }
 
   private destination() {
@@ -163,7 +177,11 @@ export class VoiceCall {
           return
         }
         const question = this.bridge.question(realtimeQuestion(first, this.deps.locale))
-        if (question) notify('question', question)
+        if (question) {
+          this.beforeQuestion.clear()
+          for (const id of this.heard.keys()) this.beforeQuestion.add(id)
+          notify('question', question)
+        }
         return
       }
       case 'message-start':
@@ -195,8 +213,9 @@ export class VoiceCall {
 
   remember(input: VoiceTranscript) {
     if (this.closed || input.routeId !== this.route.routeId) throw new Error('Voice route is no longer active')
-    if (this.heard.has(input.id)) return
+    if (this.seen.has(input.id)) return
     this.heard.set(input.id, this.deps.drafts.hear(this.destination(), input.text))
+    this.seen.add(input.id)
   }
 
   private leave() {
@@ -208,6 +227,8 @@ export class VoiceCall {
     this.reply = ''
     this.deps.drafts.release([...this.heard.values()], true)
     this.recent = []
+    this.seen.clear()
+    this.beforeQuestion.clear()
     this.heard.clear()
     this.requests.clear()
   }
@@ -237,6 +258,8 @@ export class VoiceCall {
     const live = () => !this.closed && route === this.route
     const deps = this.deps
     const ids = input.transcriptIds ?? []
+    if (input.name === 'answer_confirmation' && ids.some((id) => this.beforeQuestion.has(id)))
+      return json({ error: 'Ask the person to answer the pending question.' })
     const drafts = ids.map((id) => this.heard.get(id))
     if (drafts.some((id) => !id) || new Set(ids).size !== ids.length)
       return json({ error: 'This speech was already handled or is unavailable. Do not retry.' })
@@ -285,7 +308,11 @@ export class VoiceCall {
       const status = JSON.parse(await deps.status(route.target))
       if (!live()) return changed()
       consume()
-      return json(status.error ? status : { ...status, recentVoiceRequests: this.recent })
+      return json(
+        status.error
+          ? status
+          : { ...status, recentVoiceRequests: this.recent.map(({ request, status }) => ({ request, status })) }
+      )
     }
     if (name === 'ask_assistant' && !heard)
       return json({ error: 'No transcript. Ask the person to repeat the request.' })
@@ -294,7 +321,11 @@ export class VoiceCall {
         deps.deliver({ ...instruction, text })
       )
       if (live()) {
-        this.recent.push({ request: deps.excerpt(heard, 240), status: receipt.status })
+        this.recent.push({
+          ...('messageId' in receipt ? { id: receipt.messageId } : {}),
+          request: deps.excerpt(heard, 240),
+          status: receipt.status,
+        })
         if (this.recent.length > 4) this.recent.shift()
       }
       return receipt

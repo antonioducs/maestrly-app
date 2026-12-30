@@ -66,7 +66,12 @@ export function registerVoiceIpc(
   async function delivery(sender: WebContents, assistantId: string) {
     const chat = await import('../../chat/service')
     if (!observingQueue) {
-      chat.observeVoiceQueue((key, status) => drafts.settle(key, status))
+      chat.observeVoiceQueue((key, status, instruction) => {
+        if (status === 'unconsumed') {
+          if (instruction) drafts.unconsumed(instruction)
+        } else drafts.settle(key, status)
+        session?.call.updateReceipt(key, status)
+      })
       observingQueue = true
     }
     const deliver = (input: VoiceInstruction) => {

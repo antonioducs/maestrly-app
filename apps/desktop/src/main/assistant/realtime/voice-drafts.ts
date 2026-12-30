@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { ASSISTANT_VOICE_MARKER } from '../../chat/harness/assistant-role'
 import type { VoiceDraft, VoiceInstruction, VoiceReceipt } from '../../../shared/voice-chat'
 import { getDb, transaction } from '../../store/db'
 
@@ -122,6 +123,19 @@ export class VoiceDrafts {
     else db.prepare("UPDATE voice_drafts SET state = ? WHERE id = ? AND state = 'sending'").run(result.status, id)
     this.changed()
     return result
+  }
+
+  /** The provider took the input but closed without confirming it. Never resend on its behalf. */
+  unconsumed(input: VoiceInstruction) {
+    const text = input.text.startsWith(ASSISTANT_VOICE_MARKER + ' ')
+      ? input.text.slice(ASSISTANT_VOICE_MARKER.length + 1)
+      : input.text
+    const result = this.db()
+      .prepare(`INSERT INTO voice_drafts(id, conversation_id, target_name, text, state, created_at)
+        SELECT ?, id, name, ?, 'uncertain', ? FROM conversations WHERE id = ?
+        ON CONFLICT(id) DO UPDATE SET state='uncertain' WHERE voice_drafts.state='sending'`)
+      .run(input.id, text, Date.now(), input.conversationId)
+    if (result.changes) this.changed()
   }
 
   settle(id: string, status: 'started' | 'failed' | 'cancelled') {

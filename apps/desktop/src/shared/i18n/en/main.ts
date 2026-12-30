@@ -207,6 +207,8 @@ export default {
     confirmSend: 'Send this to “{{target}}”?\n\n{{preview}}',
     confirmBotSend: 'Send this to the bot “{{target}}”?\n\n{{preview}}',
     confirmRespond: 'Approve this in “{{target}}”?\n\n{{preview}}',
+    voiceCheckDelivery: 'Delivery was not confirmed. Check the saved request before retrying.',
+    voiceQueueStarted: 'The conversation started the queued request.',
     voiceCard: 'Open the conversation to respond on the card.',
     voiceInterrupted: 'The turn was interrupted. Check the conversation before retrying.',
     confirmAnswer: 'Answer “{{target}}” with this?\n\n{{preview}}',
