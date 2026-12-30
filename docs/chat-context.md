@@ -877,6 +877,8 @@ Hover over the meter to distinguish the last runtime measurement from the
 estimate for the next request. Estimates have a `~` prefix. The next-request
 estimate can differ when a native session cannot be resumed. Context occupancy
 is separate from accumulated token usage and cost, including subagent work.
+When the estimated history exceeds the window, the meter labels **History**
+and **Window** separately. A measured sample still shows the percentage in use.
 
 Compaction status appears beside the meter. Portable compaction shows the current
 chunk or consolidation stage and any retry. Codex native compaction also reports
@@ -982,6 +984,14 @@ from the pruned history. When pruning is not enough, it is not kept, and the
 summary goes ahead. The summarizer itself receives the start and end of older
 outputs (about 1,200 characters), and an output repeated later only once.
 
+An automatic Codex summary can cover a single turn with hundreds of tool
+results. Within the three recent turns, it keeps the newest completed outputs
+in full up to 400,000 UTF-8 bytes. Earlier large outputs in that summary use
+the same excerpts as older turns. The limit applies only to the summarizer's
+copy. It leaves requests, tool inputs, errors, plans, to-do lists, questions
+and the verbatim tail intact. Manual compaction and background preparation
+keep their usual protection for all three recent turns.
+
 Two automatic compactions in a row that free less than 10% of the context, or
 leave it above the compaction threshold, suspend automatic compaction before
 sending. It resumes once the context grows by 10% of the window, when it would
@@ -1003,8 +1013,10 @@ be transferred between providers.
 The next-request estimate covers this complete transfer. If it exceeds the
 destination's admission budget, Maestrly first summarizes the history and checks
 the result again. Codex also has a 1,048,576-character text-input limit, which
-includes the imported history and pending message; exceeding that limit also
-triggers compaction. A compaction that still does not fit blocks the request and
+includes the imported history and pending message. Exceeding that limit also
+triggers compaction. If the pending message alone exceeds the transport limit or
+fills the window with the required reserve, Maestrly blocks it before summarizing.
+A compaction that still does not fit blocks the request and
 preserves the original history. A fresh Codex transfer is blocked if its context window is
 unknown. Token estimates can differ from the provider's actual count.
 
@@ -1058,6 +1070,9 @@ not activate it. Cursor can prepare during a task and uses prepared
 context on a later send; provider-managed native compaction remains independent.
 
 Only the latest ready preparation and its replacement in progress are kept.
+When the conversation needs a foreground summary, Maestrly pauses background
+preparation for that conversation. It can still use the last ready summary
+and keeps checkpoints until the new summary is committed.
 After activation, the consumed preparation is removed, and later preparation
 builds on the active summary and new content. Earlier versions are not appended
 indefinitely. Original messages remain in visible history. Preparation usage is
@@ -1115,6 +1130,12 @@ read and upsert, history search and read, plan reading and interface preview
 stay available without a lookup.
 
 ### Codex subscription continuity
+
+Before sending a message, Maestrly uses the last measured context of a matching
+Codex thread to decide whether to compact. This avoids summarizing the full
+archive of a thread that Codex has already compacted. If the thread cannot
+resume, Maestrly checks the history and pending message against the destination
+window and transport limit before sending them to a new thread.
 
 Changing between Ask, Plan, Agent and Design or changing permission levels keeps
 the same Codex thread and its native history. This also applies to standalone chats.

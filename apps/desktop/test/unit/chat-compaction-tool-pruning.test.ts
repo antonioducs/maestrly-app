@@ -107,6 +107,28 @@ describe('tool output pruning', () => {
     expect(plan(messages)).toEqual([])
   })
 
+  it('budgets recent completed outputs newest first in UTF-8 bytes only for a summary', () => {
+    const latest = '界'.repeat(2_000)
+    const messages = [
+      message('a', 'assistant', [
+        tool('old', log('OLD')),
+        tool('duplicate', latest),
+        tool('error', '', { state: { status: 'error', error: log('ERROR') } }),
+        tool('plan', log('PLAN'), { toolName: 'review_plan' }),
+        tool('middle', 'm'.repeat(2_000)),
+        tool('last', latest),
+      ]),
+    ]
+    const opts = { protectedIds: protectedRecentMessageIds(messages), recentOutputBytes: 6_000 }
+    expect(planToolPruning(messages, { ...opts, mode: 'stub' })).toEqual([])
+    expect(plan(messages, 'clip')).toEqual([])
+    const clips = planToolPruning(messages, { ...opts, mode: 'clip' })
+    expect(clips.map(({ partId }) => partId)).toEqual(['old', 'duplicate', 'middle'])
+    expect(clips[0].stub).toContain('OLD line 199')
+    expect(clips[1].stub).toContain('same output as a later call')
+    expect(clips[2].stub).toContain('older output clipped for the summary')
+  })
+
   it('sends the stub to the model and native seeds and estimates, keeping the stored output and the source hash', () => {
     const messages = history([tool('old', log('OLD_BUILD', 600))])
     const pruned = applyToolPruning(messages, plan(messages))

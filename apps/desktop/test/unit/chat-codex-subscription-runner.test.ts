@@ -1,3 +1,4 @@
+import { trackChatPartsReads } from '../helpers/chat-parts-reads'
 import { saveVideoAttachment } from '../../src/main/chat/attachment-artifacts'
 import { createHash } from 'node:crypto'
 import * as projectContext from '../../src/main/chat/project-context'
@@ -117,7 +118,7 @@ function turnGuidance(turn: unknown): string {
     .map((entry) => entry.value)
     .join('')
 }
-import { insertConversation, patchConvUiPrefs, setAppSetting, setAppFlag } from '../../src/main/store'
+import { getDb, insertConversation, patchConvUiPrefs, setAppSetting, setAppFlag } from '../../src/main/store'
 import { createDefaultMaestroConfig } from '../../src/shared/maestro'
 import { commandShellEnvironment } from '../../src/main/chat/tools/command-shell'
 
@@ -4846,6 +4847,367 @@ describe('Codex subscription runner', () => {
     await running
   })
 
+  it.each(['resume', 'lost', 'changed tools', 'oversized summary', 'unknown window'])(
+    'guards a large archive admitted against the native measurement (%s)',
+    async (scenario) => {
+      const workspace = makeWorkspace()
+      const conversation = makeConversation(workspace.id, {})
+      const client = new FakeCodexClient()
+      persistUser(conversation.id, 'old', 'archived input'.repeat(60_000), 1)
+      client.queueTurn({
+        turnId: 'turn_1',
+        notifications: [
+          {
+            method: 'item/completed',
+            params: {
+              threadId: 'thread_1',
+              turnId: 'turn_1',
+              item: { id: 'answer', type: 'agentMessage', text: 'earlier work'.repeat(20_000) },
+            },
+          },
+          completedNotification('thread_1', 'turn_1'),
+        ],
+      })
+      await runCodexSubscriptionChat(runArgs(conversation.id, workspace.id, conversation.cwd, client))
+
+      expect(client.startTurnCalls).toHaveLength(1)
+      persistUser(conversation.id, 'new', 'new question', 3)
+      const resume = scenario === 'resume'
+      if (scenario === 'changed tools') {
+        getDb()
+          .prepare('UPDATE chat_codex_threads SET tool_signature = ? WHERE conversation_id = ?')
+          .run('old', conversation.id)
+      } else if (!resume) client.resumeError = new Error('thread no longer exists')
+      const compactHistory = vi.fn(async () => ({
+        summary: scenario === 'oversized summary' ? 'x'.repeat(400_000) : 'prior decisions',
+        usage: { input: 45, output: 8, cacheRead: 0, cacheCreate: 0, totalInput: 45 },
+      }))
+      const threadId = resume ? 'thread_1' : 'thread_2'
+      client.queueTurn({
+        turnId: 'turn_2',
+        notifications: [
+          usageNotification(threadId, 'turn_2', { total: breakdown(10, 0, 3), last: breakdown(10, 0, 3) }),
+          completedNotification(threadId, 'turn_2'),
+        ],
+      })
+      await runCodexSubscriptionChat({
+        ...runArgs(conversation.id, workspace.id, conversation.cwd, client),
+        contextWindow: scenario === 'unknown window' ? undefined : 100_000,
+        preflightedResume: true,
+        compactHistory,
+      })
+      const assistant = assistantMessages(conversation.id)[1]
+      if (scenario === 'unknown window') {
+        expect(compactHistory).not.toHaveBeenCalled()
+        expect(client.startTurnCalls).toHaveLength(1)
+        expect(assistant.error).toContain('no known context window')
+        return
+      }
+      expect(compactHistory).toHaveBeenCalledTimes(resume ? 0 : 1)
+      if (scenario === 'oversized summary') {
+        expect(client.startTurnCalls).toHaveLength(1)
+        expect(assistant.error).toContain('too large after compaction')
+        return
+      }
+      const input = client.startTurnCalls[1] as { input: Array<{ text: string }> }
+      expect(input.input[0].text).toContain('new question')
+      expect(input.input[0].text).not.toContain('archived input')
+      if (!resume) expect(input.input[0].text).toContain('prior decisions')
+      expect(assistant.usage).toMatchObject({ input: resume ? 10 : 55, output: resume ? 3 : 11, contextInput: 10 })
+    }
+  )
+
+  it.each(['resume', 'resume-failed'])(
+    'avoids loading full portable history on compatible preflighted resume and replays bounded active history on fallback (%s)',
+    async (scenario) => {
+      const workspace = makeWorkspace()
+      const conversation = makeConversation(workspace.id, {})
+      const client = new FakeCodexClient()
+
+      persistUser(conversation.id, 'pre_old_user', 'Before compaction archive', 1)
+      upsertChatMessage({
+        id: 'pre_old_assistant',
+        conversationId: conversation.id,
+        role: 'assistant',
+        parts: [{ type: 'text', id: 'p0', text: 'Pre-compaction reply' }],
+        createdAt: 2,
+      })
+      upsertChatMessage({
+        id: 'portable_boundary',
+        conversationId: conversation.id,
+        role: 'assistant',
+        parts: [{ type: 'compaction', id: 'cmp_1', text: 'Compacted prior summary', origin: 'prepared' }],
+        createdAt: 3,
+      })
+      persistUser(conversation.id, 'archived_user', 'Archived turn question', 4)
+      upsertChatMessage({
+        id: 'archived_assistant',
+        conversationId: conversation.id,
+        role: 'assistant',
+        parts: [{ type: 'text', id: 'p1', text: 'Archived turn answer' }],
+        createdAt: 5,
+      })
+      upsertChatMessage({
+        id: 'isolated_review',
+        conversationId: conversation.id,
+        role: 'assistant',
+        parts: [{ type: 'text', id: 'p_iso', text: 'Isolated review round note' }],
+        executionScope: { kind: 'review-loop', executionId: 'exec-1', loopId: 'loop-1', iteration: 1, maxIterations: 2 },
+        createdAt: 6,
+      })
+      persistUser(conversation.id, 'turn_1_user', 'Turn 1 prompt', 7)
+      client.queueTurn({
+        turnId: 'turn_1',
+        notifications: [
+          {
+            method: 'item/completed',
+            params: {
+              threadId: 'thread_1',
+              turnId: 'turn_1',
+              item: { id: 'answer_1', type: 'agentMessage', text: 'Turn 1 answer' },
+            },
+          },
+          completedNotification('thread_1', 'turn_1'),
+        ],
+      })
+      await runCodexSubscriptionChat(runArgs(conversation.id, workspace.id, conversation.cwd, client))
+      const turn1AssistantId = assistantMessages(conversation.id).at(-1)!.id
+
+      persistUser(conversation.id, 'turn_2_user', 'Follow-up prompt', 9)
+      const resume = scenario === 'resume'
+      if (!resume) client.resumeError = new Error('thread no longer exists')
+      const threadId = resume ? 'thread_1' : 'thread_2'
+      client.queueTurn({
+        turnId: 'turn_2',
+        notifications: [
+          {
+            method: 'item/completed',
+            params: {
+              threadId,
+              turnId: 'turn_2',
+              item: { id: 'answer_2', type: 'agentMessage', text: 'Turn 2 answer' },
+            },
+          },
+          completedNotification(threadId, 'turn_2'),
+        ],
+      })
+
+      const { prepareSpy, partsReadIds } = trackChatPartsReads()
+
+      try {
+        await runCodexSubscriptionChat({
+          ...runArgs(conversation.id, workspace.id, conversation.cwd, client),
+          contextWindow: 100_000,
+          preflightedResume: true,
+        })
+      } finally {
+        prepareSpy.mockRestore()
+      }
+
+      const turn2Input = (client.startTurnCalls[1] as { input: Array<{ text?: string }> }).input
+        .map((part) => part.text ?? '')
+        .join('')
+      if (resume) {
+        expect(client.resumeThreadCalls).toHaveLength(1)
+        expect(client.startThreadCalls).toHaveLength(1)
+        expect(partsReadIds).toEqual(['turn_2_user'])
+        expect(partsReadIds).not.toContain('pre_old_user')
+        expect(partsReadIds).not.toContain('portable_boundary')
+        expect(partsReadIds).not.toContain('archived_user')
+        expect(partsReadIds).not.toContain(turn1AssistantId)
+        expect(turn2Input).toBe('Follow-up prompt')
+      } else {
+        expect(client.startThreadCalls).toHaveLength(2)
+        expect(partsReadIds).toContain('portable_boundary')
+        expect(partsReadIds).toContain('archived_user')
+        expect(partsReadIds).toContain(turn1AssistantId)
+        expect(partsReadIds).not.toContain('pre_old_user')
+        expect(turn2Input).toContain('Compacted prior summary')
+        expect(turn2Input).toContain('Archived turn question')
+        expect(turn2Input).toContain('Archived turn answer')
+        expect(turn2Input).toContain('Turn 1 prompt')
+        expect(turn2Input).toContain('Turn 1 answer')
+        expect(turn2Input).not.toContain('Before compaction archive')
+        expect(turn2Input).not.toContain('Isolated review round note')
+        expect(turn2Input.match(/Follow-up prompt/g)).toHaveLength(1)
+      }
+    }
+  )
+
+  it('loads bounded active history on demand when a resumed turn inspects an earlier video attachment', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'maestrly-video-resume-test-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const workspace = makeWorkspace({ path: dir })
+    const conversation = makeConversation(workspace.id, { cwd: dir })
+    const bytes = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypisom'), Buffer.alloc(16)])
+    const oldAttachment = await saveVideoAttachment({ conversationId: conversation.id, bytes, label: 'old.mp4' })
+    const activeAttachment = await saveVideoAttachment({ conversationId: conversation.id, bytes, label: 'active.mp4' })
+
+    const preMessage = persistUser(conversation.id, 'pre_video_user', 'Old clip.', 1)
+    preMessage.parts.push({ type: 'file', kind: 'video', id: 'old_clip', ...oldAttachment })
+    upsertChatMessage(preMessage)
+    upsertChatMessage({
+      id: 'video_compaction',
+      conversationId: conversation.id,
+      role: 'assistant',
+      parts: [{ type: 'compaction', id: 'cmp_video', text: 'Video archive compacted', origin: 'prepared' }],
+      createdAt: 2,
+    })
+    const activeMessage = persistUser(conversation.id, 'active_video_user', 'Watch active clip.', 3)
+    activeMessage.parts.push({ type: 'file', kind: 'video', id: 'active_clip', ...activeAttachment })
+    upsertChatMessage(activeMessage)
+
+    const oldHandle =
+      'attachment-video:' +
+      createHash('sha256')
+        .update(JSON.stringify(['pre_video_user', 'old_clip', oldAttachment.artifactId]))
+        .digest('hex')
+        .slice(0, 24)
+
+    const model = 'gpt-6.3-astra'
+    const client = new FakeCodexClient()
+    const metadata = 'video_understanding.get_metadata'
+    const view = 'video_understanding.video_view'
+    const connector = 'connector_openai_video_tool'
+    const start = client.startThread.bind(client)
+    Object.assign(client, {
+      unsubscribeThread: vi.fn(async () => ({ status: 'unsubscribed' })),
+      startThread: async (params: unknown) => ({ ...(await start(params)), model }),
+    })
+    client.requestHook = (method) => {
+      if (method === 'mcpServerStatus/list') {
+        return {
+          data: [
+            {
+              name: 'codex_apps',
+              tools: Object.fromEntries(
+                [metadata, view].map((name) => [name, { name, _meta: { connector_id: connector } }])
+              ),
+            },
+          ],
+        }
+      }
+      if (method === 'mcpServer/tool/call') {
+        return {
+          content: [
+            { type: 'text', text: 'Resumed frame' },
+            {
+              type: 'image',
+              mimeType: 'image/png',
+              data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            },
+          ],
+        }
+      }
+    }
+    client.startTurnHook = async (params) => {
+      if ((params as { threadId: string }).threadId !== 'thread_2') return
+      const staged = path.join((client.startThreadCalls[1] as { cwd: string }).cwd, 'clip.mp4')
+      await client.serverRequest({
+        id: 1,
+        method: 'mcpServer/elicitation/request',
+        params: {
+          threadId: 'thread_2',
+          serverName: 'codex_apps',
+          mode: 'form',
+          _meta: {
+            codex_approval_kind: 'mcp_tool_call',
+            connector_id: connector,
+            tool_name: metadata,
+            tool_params: { path: staged },
+          },
+        },
+      })
+      client.queueTurn({
+        turnId: 'upload_resumed',
+        notifications: [
+          {
+            method: 'item/completed',
+            params: {
+              threadId: 'thread_2',
+              item: {
+                type: 'mcpToolCall',
+                server: 'codex_apps',
+                tool: metadata,
+                status: 'completed',
+                arguments: { path: staged },
+                result: { structuredContent: { source_ref: 'sediment://file_resumed_clip', duration_seconds: 6 } },
+              },
+            },
+          },
+          completedNotification('thread_2', 'upload_resumed'),
+        ],
+      })
+    }
+
+    const makeVideoArgs = () => {
+      const args = runArgs(conversation.id, workspace.id, dir, client)
+      args.runtimeModel = { ...astraRuntimeModel(), model, id: model, inputModalities: ['text', 'image', 'audio'] }
+      args.selection.modelId = model
+      return args
+    }
+
+    client.queueTurn({
+      turnId: 'turn_video_1',
+      notifications: [
+        {
+          method: 'item/completed',
+          params: {
+            threadId: 'thread_1',
+            turnId: 'turn_video_1',
+            item: { id: 'video_a1', type: 'agentMessage', text: 'Noted the clip.' },
+          },
+        },
+        completedNotification('thread_1', 'turn_video_1'),
+      ],
+    })
+    await runCodexSubscriptionChat(makeVideoArgs())
+    const activeHandle = JSON.stringify(client.startTurnCalls[0]).match(/attachment-video:[a-f0-9]+/)?.[0]
+    expect(activeHandle).toBeTruthy()
+
+    persistUser(conversation.id, 'turn_video_2_user', 'Check second 1 of the video.', 5)
+    client.queueTurn({ turnId: 'turn_video_2', notifications: [] })
+
+    const { prepareSpy, partsReadIds } = trackChatPartsReads()
+
+    const running = runCodexSubscriptionChat({
+      ...makeVideoArgs(),
+      contextWindow: 100_000,
+      preflightedResume: true,
+    })
+    try {
+      await vi.waitFor(() => expect(client.startTurnCalls).toHaveLength(2), { timeout: 20000 })
+      // Before read_media runs, the resumed turn has not loaded earlier messages.
+      expect(partsReadIds).toEqual(['turn_video_2_user'])
+
+      const root = client.resumeThreadCalls[0]
+      expect(
+        (
+          await callHostMcpTool(
+            root,
+            'read_media',
+            { path: oldHandle, video: { start: 0, end: 1, modalities: ['frames'] } },
+            'video_old'
+          )
+        ).isError
+      ).toBe(true)
+      const activeResult = await callHostMcpTool(
+        root,
+        'read_media',
+        { path: activeHandle!, video: { start: 0, end: 1, modalities: ['frames'] } },
+        'video_active'
+      )
+      expect(activeResult.isError).toBeUndefined()
+      expect(activeResult.content).toContainEqual(expect.objectContaining({ type: 'image' }))
+      expect(partsReadIds).toContain('active_video_user')
+      expect(partsReadIds).not.toContain('pre_video_user')
+    } finally {
+      client.emit(completedNotification('thread_1', 'turn_video_2'))
+      await running
+      prepareSpy.mockRestore()
+    }
+  })
+
   it('creates a new thread, replays the transcript and resets the old cumulative baseline when resume fails', async () => {
     const workspace = makeWorkspace()
     const conversation = makeConversation(workspace.id, {})
@@ -8435,6 +8797,126 @@ describe('Codex subscription runner', () => {
       expect(getCodexThreadBinding(conversation.id)?.accountId).toBe('acc_b')
       expect(assistantMessages(conversation.id)).toHaveLength(1)
     })
+
+    it.each(['direct', 'prepared-compaction'])(
+      'loads bounded active history on demand during resumed-turn failover without duplicating the assistant (%s)',
+      async (mode) => {
+        const workspace = makeWorkspace()
+        const conversation = makeConversation(workspace.id, {})
+        const clientA = new FakeCodexClient()
+        const clientB = new FakeCodexClient()
+        codexManagerBridge.setClient(clientA, null)
+        codexManagerBridge.setClient(clientB, 'acc_b')
+
+        persistUser(
+          conversation.id,
+          'user_resumed_fo_1',
+          mode === 'prepared-compaction' ? 'Turn 1 original prompt '.repeat(350) : 'Turn 1 original prompt',
+          1
+        )
+        clientA.queueTurn({
+          turnId: 'turn_a_1',
+          notifications: [
+            {
+              method: 'item/completed',
+              params: {
+                threadId: 'thread_1',
+                turnId: 'turn_a_1',
+                item: { id: 'a_1', type: 'agentMessage', text: 'Turn 1 original answer.' },
+              },
+            },
+            completedNotification('thread_1', 'turn_a_1'),
+          ],
+        })
+        await runCodexSubscriptionChat(runArgs(conversation.id, workspace.id, conversation.cwd, clientA))
+
+        persistUser(conversation.id, 'user_resumed_fo_2', 'Turn 2 resumed prompt', 3)
+        clientA.queueTurn({ turnId: 'turn_a_2', notifications: [] })
+        clientB.queueTurn({
+          turnId: 'turn_b_2',
+          notifications: [
+            {
+              method: 'item/completed',
+              params: {
+                threadId: 'thread_1',
+                turnId: 'turn_b_2',
+                item: { id: 'b_2', type: 'agentMessage', text: 'Finished on B.' },
+              },
+            },
+            completedNotification('thread_1', 'turn_b_2'),
+          ],
+        })
+
+        const { prepareSpy, partsReadIds } = trackChatPartsReads()
+
+        const args = runArgs(conversation.id, workspace.id, conversation.cwd, clientA)
+        args.preflightedResume = true
+        args.contextWindow = mode === 'prepared-compaction' ? 20_000 : 100_000
+        args.failoverChain = [PRIMARY, FALLBACK]
+        args.resolveNextTarget = vi.fn(async () => failoverTarget(clientB, FALLBACK, 'acc_b', args.contextWindow))
+        if (mode === 'prepared-compaction') {
+          args.compactHistory = vi.fn(async () => {
+            const currentAssistant = assistantMessages(conversation.id).at(-1)!
+            upsertChatMessage({
+              ...currentAssistant,
+              parts: [
+                ...currentAssistant.parts,
+                { type: 'compaction', id: 'prep_cmp_fo', text: 'Prepared failover summary', origin: 'prepared' },
+              ],
+            })
+            return {
+              summary: 'Prepared failover summary',
+              prepared: {
+                messageId: currentAssistant.id,
+                afterPartId: 'partial_a_2',
+                partId: 'prep_cmp_fo',
+              },
+            }
+          })
+        }
+
+        const running = runCodexSubscriptionChat(args)
+        try {
+          await vi.waitFor(() => expect(clientA.startTurnCalls).toHaveLength(2), { timeout: 20000 })
+          // On resumed turn start, earlier history has not been materialized yet.
+          expect(partsReadIds).toEqual(['user_resumed_fo_2'])
+
+          clientA.emit({
+            method: 'item/agentMessage/delta',
+            params: { threadId: 'thread_1', turnId: 'turn_a_2', itemId: 'partial_a_2', delta: 'Partial answer on A.' },
+          })
+          // Simulate a steering message persisted after the in-progress assistant row.
+          upsertChatMessage({
+            id: 'steering_mid_turn',
+            conversationId: conversation.id,
+            role: 'user',
+            parts: [{ type: 'text', id: 'steer_t', text: 'Steer instruction mid-turn' }],
+            steering: { status: 'queued' },
+            createdAt: 4,
+          })
+          clientA.emit(completedNotification('thread_1', 'turn_a_2', 'failed', 'UsageLimitExceeded: weekly'))
+          await running
+        } finally {
+          prepareSpy.mockRestore()
+        }
+
+        const failoverPrompt = (clientB.startTurnCalls[0] as { input: Array<{ text?: string }> }).input
+          .map((part) => part.text ?? '')
+          .join('')
+        if (mode === 'direct') {
+          expect(failoverPrompt).toContain('Turn 1 original prompt')
+          expect(failoverPrompt).toContain('Turn 1 original answer.')
+          expect(failoverPrompt).toContain('Turn 2 resumed prompt')
+          expect(failoverPrompt.match(/Partial answer on A./g)).toHaveLength(1)
+          expect(failoverPrompt).not.toContain('Steer instruction mid-turn')
+        } else {
+          expect(failoverPrompt).toContain('Prepared failover summary')
+          expect(failoverPrompt).toContain('Steer instruction mid-turn')
+          expect(failoverPrompt).not.toContain('Turn 1 original prompt')
+          expect(failoverPrompt).not.toContain('Partial answer on A.')
+        }
+      }
+    )
 
     it('settles automatic native compaction before failover and accepts the next account lifecycle', async () => {
       const workspace = makeWorkspace()

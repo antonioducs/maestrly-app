@@ -42,6 +42,50 @@ export function contextMeterReading(
   }
 }
 
+export function contextMeterText(context: ReturnType<typeof contextMeterReading>, t: TFunction<'chat'>) {
+  const { window, used, quality, observation, projection } = context
+  const tokens = formatContextTokens(used)
+  const win = window ? formatContextTokens(window) : ''
+  if (context.unknown) {
+    return {
+      label: t('meter.unknownContext'),
+      description:
+        t('meter.unknownContextTip') +
+        (win ? t('meter.unknownContextWindowSuffix', { win }) : '') +
+        t('meter.transcriptFloor', { used: tokens }),
+      pct: null,
+    }
+  }
+  // An oversized estimate describes history before it is reduced, not the occupancy of one request.
+  if (quality === 'estimated' && window && used > window) {
+    return {
+      label: t('meter.oversizedHistory', { used: tokens, win }),
+      description: t('meter.oversizedHistoryTip', { used: tokens, win }),
+      pct: null,
+    }
+  }
+  const pct = window ? used / window : null
+  const percent = pct == null ? '' : (pct * 100).toFixed(1)
+  const estimated = quality === 'estimated'
+  const key = observation
+    ? estimated
+      ? 'meter.lastEstimatedContext'
+      : 'meter.lastMeasuredContext'
+    : estimated
+      ? 'meter.nextRequestEstimate'
+      : 'meter.contextTip'
+  const label = (estimated ? '~' : '') + tokens + (win ? `/${win} ${percent}%` : ` ${t('meter.tokenUnit')}`)
+  let description = t(key, { used: tokens }) + (win ? t('meter.contextWindowSuffix', { win, pct: percent }) : '')
+  if (observation && projection) {
+    description +=
+      '\n' +
+      (projection.occupancyUnknown
+        ? t('meter.nextRequestUnknown')
+        : t('meter.nextRequestEstimate', { used: formatContextTokens(projection.usedTokens) }))
+  }
+  return { label, description, pct }
+}
+
 export function compactionStatusText(progress: ChatCompactionProgress | undefined, t: TFunction<'chat'>) {
   if (!progress) return { label: '', reduction: null }
   const active = progress.status === 'running' || progress.status === 'retrying'

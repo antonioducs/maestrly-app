@@ -1,3 +1,4 @@
+import { trackChatPartsReads } from '../helpers/chat-parts-reads'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeDb, freshDb } from '../helpers/db'
@@ -7,7 +8,9 @@ import {
   deleteChatMessage,
   forgetChatStoreCaches,
   getChatMessage,
+  getMessageSeq,
   hasConversationContextMessages,
+  lastConversationContextTurn,
   latestPortableCompactionMessage,
   listActiveConversationContextMessages,
   listConversationContextMessages,
@@ -339,5 +342,150 @@ describe('newest portable marker of a conversation', () => {
     expect(expectNewest(conversationId)).toBeNull()
     upsertChatMessage({ id: 'later', conversationId, role: 'user', createdAt: 100, parts: [] })
     expect(expectNewest(conversationId)).toBeNull()
+  })
+})
+
+describe('turn tail and bounded active context reads', () => {
+  it('reads only the current main-context message and previous message ID without reading earlier parts', () => {
+    const conversationId = newConversation()
+    expect(lastConversationContextTurn(conversationId)).toBeNull()
+
+    let at = 0
+    const add = (id: string, role: 'assistant' | 'user', isolated = false, text = id) =>
+      upsertChatMessage({
+        id,
+        conversationId,
+        role,
+        createdAt: ++at,
+        parts: [{ type: 'text', id: `${id}-text`, text }],
+        ...(isolated ? { executionScope: reviewLoop } : {}),
+      })
+    add('isolated-only', 'assistant', true)
+    expect(lastConversationContextTurn(conversationId)).toBeNull()
+    add('first-user', 'user')
+    add('isolated-after-first', 'assistant', true)
+    expect(lastConversationContextTurn(conversationId)).toMatchObject({
+      seq: getMessageSeq('first-user'),
+      previousMessageId: null,
+      current: { id: 'first-user', role: 'user' },
+    })
+    add('prev-assistant', 'assistant', false, 'Huge previous answer'.repeat(1_000))
+    // Corrupt legacy metadata still belongs to the main context.
+    getDb().prepare("UPDATE chat_messages SET meta_json = '{broken' WHERE id = ?").run('prev-assistant')
+    add('isolated-between', 'assistant', true)
+    add('current-user', 'user')
+    add('isolated-tail', 'assistant', true)
+
+    const { prepareSpy, partsReadIds } = trackChatPartsReads()
+
+    try {
+      const tail = lastConversationContextTurn(conversationId)
+      expect(tail).toMatchObject({
+        seq: getMessageSeq('current-user'),
+        previousMessageId: 'prev-assistant',
+        current: { id: 'current-user', role: 'user' },
+      })
+      expect(partsReadIds).toEqual(['current-user'])
+    } finally {
+      prepareSpy.mockRestore()
+    }
+  })
+
+  it('bounds active context reads through a given seq even after assistant, steering, and later markers arrive', () => {
+    const conversationId = newConversation()
+    const say = (id: string, role: 'user' | 'assistant', parts: MessagePart[], at: number) =>
+      upsertChatMessage({ id, conversationId, role, createdAt: at, parts })
+
+    say('u0', 'user', [{ type: 'text', id: 't0', text: 'First turn' }], 1)
+    expect(
+      listActiveConversationContextMessages(conversationId, { throughSeq: getMessageSeq('u0')! }).map((m) => m.id)
+    ).toEqual(['u0'])
+    expect(listActiveConversationContextMessages(conversationId, { throughSeq: -1 })).toEqual([])
+
+    say('a0', 'assistant', [{ type: 'text', id: 't1', text: 'Old answer' }], 2)
+    say('c1', 'assistant', [portable('Earlier summary')], 3)
+    say('u1', 'user', [{ type: 'text', id: 't2', text: 'After summary' }], 4)
+    say('a1', 'assistant', [{ type: 'text', id: 't3', text: 'Before current turn' }], 5)
+    say('u2', 'user', [{ type: 'text', id: 't4', text: 'Current turn' }], 6)
+
+    const turnSeq = getMessageSeq('u2')!
+    const snapshotAtTurnEntry = listActiveConversationContextMessages(conversationId)
+    expect(snapshotAtTurnEntry.map((m) => m.id)).toEqual(['c1', 'u1', 'a1', 'u2'])
+
+    // In-progress assistant (even with a newer portable marker) and steering arrive after turn entry.
+    say('a2-live', 'assistant', [portable('Later summary in live assistant')], 7)
+    say('u3-steering', 'user', [{ type: 'text', id: 't5', text: 'Steering message' }], 8)
+
+    // Warm the unbounded cache on the newer marker first, then verify bounded read still resolves < turnSeq.
+    expect(listActiveConversationContextMessages(conversationId).map((m) => m.id)).toEqual(['a2-live', 'u3-steering'])
+    expect(listActiveConversationContextMessages(conversationId, { throughSeq: turnSeq })).toEqual(snapshotAtTurnEntry)
+    expect(runnerContextHistory(conversationId, { throughSeq: turnSeq })).toEqual(snapshotAtTurnEntry)
+    // Subsequent unbounded read still recovers the newer marker.
+    expect(listActiveConversationContextMessages(conversationId).map((m) => m.id)).toEqual(['a2-live', 'u3-steering'])
+
+    // Fresh cache from bounded read first, then unbounded read still finds the newer marker.
+    forgetChatStoreCaches()
+    expect(listActiveConversationContextMessages(conversationId, { throughSeq: turnSeq })).toEqual(snapshotAtTurnEntry)
+    expect(listActiveConversationContextMessages(conversationId).map((m) => m.id)).toEqual(['a2-live', 'u3-steering'])
+
+    // When throughSeq points to a compaction message (or an isolated row right after it), that message still
+    // does not start the bounded window (matches the unbounded rule when it was the newest main-context message).
+    const c1Seq = getMessageSeq('c1')!
+    expect(listActiveConversationContextMessages(conversationId, { throughSeq: c1Seq }).map((m) => m.id)).toEqual([
+      'u0',
+      'a0',
+      'c1',
+    ])
+    const isolatedConv = newConversation()
+    upsertChatMessage({
+      id: 'ic-u0',
+      conversationId: isolatedConv,
+      role: 'user',
+      createdAt: 1,
+      parts: [{ type: 'text', id: 't', text: 'Before marker' }],
+    })
+    upsertChatMessage({
+      id: 'ic-c1',
+      conversationId: isolatedConv,
+      role: 'assistant',
+      createdAt: 2,
+      parts: [portable('Marker at tip')],
+    })
+    upsertChatMessage({
+      id: 'ic-round',
+      conversationId: isolatedConv,
+      role: 'assistant',
+      createdAt: 3,
+      parts: [{ type: 'text', id: 't', text: 'Isolated after marker' }],
+      executionScope: reviewLoop,
+    })
+    expect(
+      listActiveConversationContextMessages(isolatedConv, { throughSeq: getMessageSeq('ic-round')! }).map((m) => m.id)
+    ).toEqual(['ic-u0', 'ic-c1'])
+
+    // Isolated execution scopes also respect throughSeq without leaking main-context messages.
+    upsertChatMessage({
+      id: 'round-1',
+      conversationId,
+      role: 'user',
+      createdAt: 9,
+      parts: [{ type: 'text', id: 'r1', text: 'Round prompt' }],
+      executionScope: reviewLoop,
+    })
+    upsertChatMessage({
+      id: 'round-2',
+      conversationId,
+      role: 'assistant',
+      createdAt: 10,
+      parts: [{ type: 'text', id: 'r2', text: 'Round reply' }],
+      executionScope: reviewLoop,
+    })
+    expect(
+      runnerContextHistory(conversationId, {
+        ephemeralSession: true,
+        executionScope: reviewLoop,
+        throughSeq: getMessageSeq('round-1')!,
+      }).map((m) => m.id)
+    ).toEqual(['round-1'])
   })
 })

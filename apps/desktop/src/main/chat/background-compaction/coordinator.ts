@@ -264,6 +264,17 @@ export class ChatBackgroundCompactionCoordinator {
     return true
   }
 
+  /** A foreground summary can still fold the ready prefix. Keep checkpoints until the new boundary commits. */
+  pauseForForeground(conversationId: string): void {
+    if (this.active?.conversationId === conversationId) {
+      this.stop(conversationId)
+      return
+    }
+    // A queued notification may not even have a durable record yet. Do not create one just to pause it.
+    this.removeQueued(conversationId)
+    this.notifications.delete(conversationId)
+  }
+
   stop(conversationId: string, reason: BackgroundCompactionPauseReason = 'stopped'): void {
     this.removeQueued(conversationId)
     this.notifications.delete(conversationId)
