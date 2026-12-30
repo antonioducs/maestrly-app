@@ -504,6 +504,15 @@ function initializeSchema(): void {
       created_at      INTEGER NOT NULL
     );
 
+    CREATE INDEX IF NOT EXISTS idx_voice_drafts_conversation ON voice_drafts(conversation_id);
+
+    CREATE TABLE IF NOT EXISTS assistant_remote_relays (
+      request_id TEXT PRIMARY KEY,
+      source_message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending','delivered','refused'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_remote_relays_source ON assistant_remote_relays(source_message_id);
+
     -- Optional incremental compaction keeps one activation-ready candidate alongside one resumable job.
     -- The candidate may outlive a cancelled job, while conversation deletion cleans both atomically.
     CREATE TABLE IF NOT EXISTS chat_background_compaction (

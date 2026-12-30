@@ -161,12 +161,6 @@ export function reserveRemoteRelay(
   requestId: string
 ): 'new' | 'pending' | 'delivered' | 'refused' {
   const db = getDb()
-  db.exec(`CREATE TABLE IF NOT EXISTS assistant_remote_relays (
-    request_id TEXT PRIMARY KEY,
-    source_message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
-    status TEXT NOT NULL CHECK(status IN ('pending','delivered','refused'))
-  );
-  CREATE INDEX IF NOT EXISTS idx_remote_relays_source ON assistant_remote_relays(source_message_id);`)
   const inserted = db
     .prepare(`INSERT INTO assistant_remote_relays (request_id, source_message_id, status)
               VALUES (?, ?, 'pending') ON CONFLICT(request_id) DO NOTHING`)
