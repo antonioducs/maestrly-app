@@ -501,7 +501,12 @@ function rowToMessage(r: any): StoredChatMessage {
     ...(review ? { review } : {}),
     ...(memoryContext ? { memoryContext } : {}),
     ...(meta.steering?.status === 'queued' || meta.steering?.status === 'failed'
-      ? { steering: { status: meta.steering.status } }
+      ? {
+          steering: {
+            status: meta.steering.status,
+            ...(meta.steering.status === 'failed' && meta.steering.unconfirmed === true ? { unconfirmed: true as const } : {}),
+          },
+        }
       : {}),
     createdAt: r.created_at,
   }

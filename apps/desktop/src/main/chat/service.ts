@@ -12518,7 +12518,7 @@ async function steerInstruction(
     }
     // Never resurrect history after a late reply to a stopped, cleared or replaced turn.
     if (active.get(conversationId) !== run || run.controller.signal.aborted) return 'uncertain'
-    if (run.failedSteeringMessageIds.has(id)) message.steering = { status: 'failed' }
+    if (run.failedSteeringMessageIds.has(id)) message.steering = { status: 'failed', unconfirmed: true }
     if (result === 'accepted' && getMessageSeq(id) == null) {
       try {
         upsertChatMessage(message)
@@ -12530,7 +12530,7 @@ async function steerInstruction(
       }
     } else {
       // A timeout is visible but never added to model history for implicit replay.
-      message.steering = { status: 'failed' }
+      message.steering = { status: 'failed', unconfirmed: true }
       result = 'uncertain'
     }
     run.send(`chat:delta:${conversationId}`, { kind: 'steering-accepted', message } satisfies ChatStreamEvent)
@@ -12612,6 +12612,7 @@ async function routeVoice(wc: WebContents, input: VoiceInstruction, admitted: ()
       return { status: 'failed', error: 'duplicate-id' }
     const saved = getChatMessage(conversationId, id)
     if (!matchesInstruction(saved, text)) return { status: 'failed', error: 'duplicate-id' }
+    if (saved?.steering?.unconfirmed) return { status: 'uncertain', error: 'steering-uncertain' }
     if (saved?.steering?.status === 'failed') return { status: 'failed', error: 'steering-failed' }
     return { status: saved?.steering ? 'steered' : 'started', messageId: id }
   }

@@ -485,7 +485,8 @@ it('restores the original grant only after a definite refusal and honors early f
     return 'accepted'
   })
   expect(await deliverVoiceInstruction(wc, input)).toMatchObject({ status: 'uncertain' })
-  expect(getChatMessage(conversationId, input.id)?.steering?.status).toBe('failed')
+  expect(getChatMessage(conversationId, input.id)?.steering).toEqual({ status: 'failed', unconfirmed: true })
+  expect(await deliverVoiceInstruction(wc, input)).toMatchObject({ status: 'uncertain' })
   expect(chatRuntimeState(conversationId).queuedMessages).toEqual([])
   expect(observe).not.toHaveBeenCalled()
 })

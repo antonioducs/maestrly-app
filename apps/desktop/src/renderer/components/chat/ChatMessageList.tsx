@@ -653,11 +653,13 @@ const Bubble = memo(function Bubble({
         {message.steering && (
           <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
             <span>
-              {message.steering.status === 'failed'
-                ? t('messages.steeringFailed', { defaultValue: 'Not applied to the active turn.' })
-                : t('messages.steeringQueued', { defaultValue: 'Queued into the active turn.' })}
+              {message.steering.unconfirmed
+                ? t('view.steerUncertain')
+                : message.steering.status === 'failed'
+                  ? t('messages.steeringFailed', { defaultValue: 'Not applied to the active turn.' })
+                  : t('messages.steeringQueued', { defaultValue: 'Queued into the active turn.' })}
             </span>
-            {message.steering.status === 'failed' && onRetrySteering && (
+            {message.steering.status === 'failed' && !message.steering.unconfirmed && !message.peer && onRetrySteering && (
               <button
                 type="button"
                 onClick={() => onRetrySteering(text)}
