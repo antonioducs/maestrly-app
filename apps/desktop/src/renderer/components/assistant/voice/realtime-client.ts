@@ -118,6 +118,7 @@ function createMeters(input: MediaStream) {
 }
 
 export async function startRealtimeClient(opts: {
+  signal?: AbortSignal
   deviceId?: string | null
   conversationId?: string
   onRoute?(route: VoiceRoute): void
@@ -133,12 +134,15 @@ export async function startRealtimeClient(opts: {
   onIdleWarning?(closesAt: number | null): void
 }): Promise<RealtimeClient> {
   opts.onState('connecting')
-  const stream = await openMicStream(opts.deviceId, CALL_AUDIO).catch(() => {
+  const stream = await openMicStream(opts.deviceId, CALL_AUDIO, opts.signal).catch(() => {
+    opts.signal?.throwIfAborted()
     throw new RealtimeStartError('mic')
   })
+  // getUserMedia cannot be cancelled while the system permission prompt is open.
   const [track] = stream.getAudioTracks()
-  if (!track) {
+  if (!track || opts.signal?.aborted) {
     for (const t of stream.getTracks()) t.stop()
+    opts.signal?.throwIfAborted()
     throw new RealtimeStartError('mic')
   }
   const peer = new RTCPeerConnection()
@@ -208,9 +212,12 @@ export async function startRealtimeClient(opts: {
   // A rejected deletion/update would leave the old destination in context. Tag those operations so we can fail closed.
   const sendBoundary = (event: Record<string, unknown>) =>
     send({ ...event, event_id: `handoff_${crypto.randomUUID()}` })
+  const abort = () => close('hangup')
   const close = (reason: RealtimeCloseReason) => {
     if (closed) return
     closed = true
+    opts.signal?.removeEventListener('abort', abort)
+    peer.ontrack = null
     clearInterval(idleTimer)
     if (interruptTimer) clearTimeout(interruptTimer)
     unsubscribe?.()
@@ -553,9 +560,11 @@ export async function startRealtimeClient(opts: {
 
   // Every second, so the warning counts down and the call closes on time.
   const idleTimer = setInterval(checkIdle, 1000)
+  opts.signal?.addEventListener('abort', abort, { once: true })
 
   try {
     const offer = await peer.createOffer()
+    if (closed) throw new RealtimeStartError('network')
     await peer.setLocalDescription(offer)
     if (closed) throw new RealtimeStartError('network')
     const result = await window.api.assistantRealtimeStart(

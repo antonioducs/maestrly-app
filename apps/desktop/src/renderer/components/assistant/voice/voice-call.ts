@@ -119,6 +119,7 @@ export interface VoiceCalls {
 }
 
 interface Attempt {
+  controller: AbortController
   requested: string | null
   route: VoiceRoute | null
   client: RoutedRealtimeClient | null
@@ -160,6 +161,7 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
     const { requested } = attempt
     try {
       const client = await deps.start({
+        signal: attempt.controller.signal,
         deviceId: deps.deviceId(),
         ...(requested === null ? {} : { conversationId: requested }),
         onState: (state) => {
@@ -237,7 +239,14 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
   }
 
   const open = (conversationId: string | null) => {
-    const attempt: Attempt = { requested: conversationId, route: null, client: null, closed: null, over: false }
+    const attempt: Attempt = {
+      controller: new AbortController(),
+      requested: conversationId,
+      route: null,
+      client: null,
+      closed: null,
+      over: false,
+    }
     latest = attempt
     update({
       ...NO_VOICE_CALL,
@@ -248,13 +257,19 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
     settled = settled.then(() => connect(attempt))
   }
 
+  // The client owns the microphone before its start promise settles.
+  const stop = (attempt: Attempt) => {
+    if (attempt.client) attempt.client.close()
+    else attempt.controller.abort()
+  }
+
   /** Ends the current attempt without showing how: another one takes its place. */
   const replace = () => {
     const attempt = latest
     if (!attempt || attempt.over) return
     attempt.over = true
     stopWaitingForReturn()
-    attempt.client?.close()
+    stop(attempt)
   }
 
   const startCall = (conversationId: string | null) => {
@@ -310,8 +325,7 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
     hangUp() {
       const attempt = latest
       if (!attempt || attempt.over) return false
-      // The client says it closed; one still connecting is closed as soon as it is handed over.
-      if (attempt.client) attempt.client.close()
+      stop(attempt)
       end(attempt, 'hangup')
       return true
     },

@@ -57,7 +57,7 @@ const project: VoiceRoute = {
 }
 const handoff = (route: VoiceRoute) => JSON.stringify({ route, instructions: 'New destination', tools: [] })
 
-function setup(route?: VoiceRoute) {
+function setup(route?: VoiceRoute, signal?: AbortSignal) {
   const track = { enabled: true, stop: vi.fn() }
   mic.openMicStream.mockResolvedValue({ getAudioTracks: () => [track], getTracks: () => [track] })
   const unsubscribe = vi.fn()
@@ -82,6 +82,7 @@ function setup(route?: VoiceRoute) {
   const onNotice = vi.fn()
   const onError = vi.fn()
   const started = startRealtimeClient({
+    signal,
     conversationId: route?.target?.conversationId,
     onRoute,
     onNotice,
@@ -124,10 +125,41 @@ afterEach(() => {
 })
 
 describe('the Realtime call, full duplex', () => {
+  it('releases the microphone immediately while the host is still connecting and closes only the late route', async () => {
+    const controller = new AbortController()
+    const { started, track, api, onClosed, onRoute } = setup(project, controller.signal)
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof api.assistantRealtimeStart>>>()
+    api.assistantRealtimeStart.mockReturnValueOnce(pending.promise)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeStart).toHaveBeenCalledOnce()
+    const peer = FakePeer.last
+    controller.abort()
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect(peer.close).toHaveBeenCalledOnce()
+    expect(api.assistantRealtimeStop).not.toHaveBeenCalled()
+    pending.resolve({ ok: true, answerSdp: 'late', callId: 'rtc_1', route: project })
+    await expect(started).rejects.toThrow()
+    expect(api.assistantRealtimeStop).toHaveBeenCalledExactlyOnceWith(project.routeId)
+    expect(peer.setRemoteDescription).not.toHaveBeenCalled()
+    expect(onRoute).not.toHaveBeenCalled()
+    expect(onClosed).toHaveBeenCalledExactlyOnceWith('hangup')
+    expect(track.stop).toHaveBeenCalledOnce()
+  })
+
+  it('stops a microphone acquired after hangup before it can start a session', async () => {
+    const controller = new AbortController()
+    const { started, track, api } = setup(assistant, controller.signal)
+    controller.abort()
+    await expect(started).rejects.toThrow()
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect(api.assistantRealtimeStart).not.toHaveBeenCalled()
+  })
+
   it('opens the microphone with echo cancellation and listens as soon as the call connects', async () => {
-    const { track, states, started } = setup()
+    const { signal } = new AbortController()
+    const { track, states, started } = setup(assistant, signal)
     await started
-    expect(mic.openMicStream).toHaveBeenCalledWith('mic-1', expect.objectContaining({ echoCancellation: true }))
+    expect(mic.openMicStream).toHaveBeenCalledWith('mic-1', expect.objectContaining({ echoCancellation: true }), signal)
     expect(track.enabled).toBe(true)
     expect(states).toEqual(['connecting', 'listening'])
   })

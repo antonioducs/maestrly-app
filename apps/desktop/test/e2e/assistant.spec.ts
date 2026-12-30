@@ -168,6 +168,32 @@ test('the assistant registers its shortcut, follows its settings and keeps the a
   await expect.poll(async () => (await api(page, 'assistantSettings')).settings.voice.mode).toBe('realtime')
 })
 
+test('hanging up while connecting releases the microphone before negotiation finishes', async ({ session }) => {
+  const { app, page } = session
+  await stubRealtime(app, page)
+  const target = await api(page, 'createStandaloneConversation', { name: 'Pending call' })
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(editor(assistant)).toBeVisible()
+  // Hold the offer while the real peer owns a Chromium fake-device track.
+  await assistant.evaluate(() => {
+    const w = window as any
+    w.RTCPeerConnection.prototype.createOffer = function (this: RTCPeerConnection) {
+      w.callTrack = this.getSenders()[0].track
+      return new Promise<RTCSessionDescriptionInit>((resolve) => {
+        w.finishOffer = () => resolve({ type: 'offer', sdp: 'v=0 fixture' })
+      })
+    }
+  })
+  expect(await api(page, 'assistantCallConversation', target.id)).toBe(true)
+  await assistant.waitForFunction(() => (window as any).callTrack?.readyState === 'live')
+  await assistant.getByRole('button', { name: 'End the call (Esc)', exact: true }).click()
+  expect(await assistant.evaluate(() => (window as any).callTrack.readyState)).toBe('ended')
+  await assistant.evaluate(() => (window as any).finishOffer())
+  await expect(assistant.getByText('You ended the call.', { exact: true })).toBeVisible()
+})
+
 test('a live call routes file follow-ups to the selected chat and returns to the assistant', async ({ session }) => {
   const { app, page, requests } = session
   await stubRealtime(app, page)
