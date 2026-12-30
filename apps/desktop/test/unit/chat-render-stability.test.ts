@@ -14,6 +14,7 @@ const { dom, rendered, preload } = await vi.hoisted(async () => {
   const dom = installRenderCountDom({
     api: {
       hostApi: () => preload.hostApi,
+      assistantSettings: async () => ({ settings: { enabled: true }, assistantConversationId: null }),
       platformInfo: { os: 'linux' },
       hostsList: () => Promise.resolve([]),
       onHostsChanged: () => () => undefined,
