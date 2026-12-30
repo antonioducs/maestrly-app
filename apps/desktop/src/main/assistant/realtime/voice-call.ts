@@ -176,7 +176,19 @@ export class VoiceCall {
           notify('question', t('assistant.voiceCard'))
           return
         }
-        const question = this.bridge.question(realtimeQuestion(first, this.deps.locale))
+        const card = realtimeQuestion(first, this.deps.locale)
+        const labels = [card.question, ...card.options]
+        // A redacted or clipped choice cannot be understood and confirmed reliably by voice.
+        if (
+          card.clickOnly ||
+          labels.some((label) => !label || this.deps.excerpt(label, 300) !== label) ||
+          JSON.stringify(labels).length > 430
+        ) {
+          this.bridge.question(null)
+          notify('question', t('assistant.voiceCard'))
+          return
+        }
+        const question = this.bridge.question(card)
         if (question) {
           this.beforeQuestion.clear()
           for (const id of this.heard.keys()) this.beforeQuestion.add(id)
@@ -308,11 +320,17 @@ export class VoiceCall {
       const status = JSON.parse(await deps.status(route.target))
       if (!live()) return changed()
       consume()
-      return json(
-        status.error
-          ? status
-          : { ...status, recentVoiceRequests: this.recent.map(({ request, status }) => ({ request, status })) }
-      )
+      if (status.error) return json(status)
+      // A spoken exchange can have no tool call at all. Do not pass it to the agent as a new instruction.
+      const notForwarded = [...this.heard.values()].slice(-3).flatMap((id) => {
+        const row = deps.drafts.get(id)
+        return row?.state === 'heard' ? [deps.excerpt(row.text, 160)] : []
+      })
+      return json({
+        ...status,
+        recentVoiceRequests: this.recent.map(({ request, status }) => ({ request, status })),
+        ...(notForwarded.length ? { notForwarded } : {}),
+      })
     }
     if (name === 'ask_assistant' && !heard)
       return json({ error: 'No transcript. Ask the person to repeat the request.' })

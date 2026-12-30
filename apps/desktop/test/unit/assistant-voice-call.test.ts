@@ -262,3 +262,17 @@ it('recovers unconsumed speech once, warns on the correct route and prevents rep
   expect(notice).toHaveBeenCalledTimes(1)
   call.close()
 })
+
+it('recalls speech without a tool as unsent and never adds it to a later instruction', async () => {
+  const { call, speak, deliver } = setup()
+  speak('a', 'Discuss the report')
+  const recalled = JSON.parse(await call.call(speak('b', 'What did I say?', 'conversation_status'), {}))
+  expect(recalled.notForwarded).toEqual(['Discuss the report'])
+  expect(recalled.recentVoiceRequests).toEqual([])
+  await call.call(speak('c', 'Create the PDF'), {})
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '🎙 Create the PDF' }))
+  await call.call(speak('switch', 'Connect', 'transfer_call'), { query: 'Checkout' })
+  const scoped = await call.call(speak('d', 'What did I say?', 'conversation_status'), {})
+  expect(scoped).not.toContain('Discuss the report')
+  call.close()
+})

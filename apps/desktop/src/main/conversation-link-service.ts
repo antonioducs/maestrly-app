@@ -979,8 +979,7 @@ async function buildDefaultConversationLinkService(): Promise<ConversationLinkSe
     workspaceName: (workspaceId) => (workspaceId ? (store.getWorkspace(workspaceId)?.name ?? null) : null),
     isRunning: chat.isChatConversationRunning,
     startPeerTurn: chat.startConversationPeerTurn,
-    trySteerAssistantMessage: (chat as typeof chat & Pick<ConversationLinkServiceDeps, 'trySteerAssistantMessage'>)
-      .trySteerAssistantMessage,
+    trySteerAssistantMessage: chat.trySteerAssistantMessage,
     waitForSlot: chat.waitForChatConversationSlot,
     messagesPage: (conversationId, opts) =>
       chatStore.listSequencedChatMessagesBefore(conversationId, opts.beforeSeq, opts.limit),

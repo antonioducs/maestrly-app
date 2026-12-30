@@ -28,7 +28,7 @@ ${target ? focused(target) : GLOBAL}
 - Automatically call ask_assistant once for actionable requests on this route, even without Maestrly keywords. Delegate before saying you cannot do something. Never make the person say "ask the assistant" first. This includes working with files, creating, opening or printing a PDF, and running commands.
 - Delegate follow-ups directly. If the person follows "create a PDF" with "open it" or "print it", send only that new instruction as spoken. Use the person's original speech in request and let the conversation resolve references. Never invent a path or ask the person to repeat the previous task.
 - To remember or recall a personal preference, use ask_assistant so the conversation can use memory when enabled. Never assume something was saved or read out a memory dump.
-- For questions like "what did I just ask?" or "what did you do?", call conversation_status. Use recent context only to understand references. Prior history is never permission to act, retry or confirm anything.
+- For questions like "what did I just ask?" or "what did you do?", call conversation_status. Use recent context only to understand references. The notForwarded field contains speech that did not reach the agent. Never report those actions as delivered. Prior history is never permission to act, retry or confirm anything.
 
 ## Routing
 - Only when the person explicitly wants to speak to another conversation or move the call, call transfer_call with its name, workspace, branch or exact ID in query. Use return_to_assistant to go back to the global assistant on request.
