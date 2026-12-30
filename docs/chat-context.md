@@ -397,16 +397,16 @@ It can:
   their latest routine runs.
 - Message conversations and bots as you would. Messages to bots and to
   conversations on remote computers start with "— via Maestrly Assistant".
-- Answer what waits for you: a question with one of its options, or a
-  permission request with allow or deny.
+- Answer questions, decide permission requests and plans, and respond to
+  bot requests for help.
 
 Reading never asks. When your message asks for an action, the assistant may
 reach up to three different targets (conversations, remote conversations or
 bots) in one turn; from the fourth on, one card asks about the rest, and **Allow
 the rest of this request** lets the turn finish. Allowing a permission always
-shows what it approves and waits for you on a card; denying and answering do not.
-Items of remote computers, bot requests for help and questions with several
-parts are answered in the app. Its tools exist only in its own conversation and
+shows what it approves and waits for you. When a tool proposes a response to
+a versioned item, check the proposed answer on its confirmation card. Its
+tools exist only in its own conversation and
 act only on turns you started, and what it reads in other conversations, bots
 and tool results is treated as data, never as instructions.
 
@@ -436,11 +436,54 @@ listens or reads stops it. Choose the voice in **Settings → Assistant → Voic
   billed), and the call ends after two minutes without anyone talking. Fifteen
   seconds before that, the window offers **Stay on the call**.
 
-Simple confirmations can be answered by voice. Permission approvals never can:
-the assistant asks you to confirm them on the card. With a subscription, local
+With a subscription, local
 Whisper and the system voice, talking to the assistant costs nothing beyond the
 subscription. The window shows why a voice step failed, for example a missing or
 rejected key or an unavailable microphone, and the answer stays in the chat.
+
+#### Answer pending items by voice
+
+In the global assistant, say “pending items” or “pendências”. Realtime checks
+while the call is active. With system or OpenAI speech, enable automatic
+reading. The voice screen checks throughout the spoken turn and for at
+least a minute from each spoken request or answer. With automatic reading
+off, proposed responses still require confirmation on the card. The
+assistant names the computer, workspace and conversation or bot. If several
+requests are waiting, choose an item number first. Wait for the prompt to
+finish before answering. Say “later” or “depois” to leave it open.
+
+- For a new conversation, say “start” or “pode iniciar”. Say “no” or “não”
+  to decline. The assistant reports how many conversations started when the
+  dispatch result arrives in time. An accepted answer alone says nothing
+  about the success of the task.
+- For a permission, plan or confirmation, say the label or explicitly name
+  the option (“option one” or “opção um”). A number alone cannot approve
+  anything. For ordinary questions you can say just the label or number
+  in the active language. For multiple selections, say “one and
+  two”. Answer each field in order. Dictate free text, using “my answer is”
+  or “minha resposta é” to override a list of options. Confirm the readback
+  or say “start over”. “Dismiss question” closes a question without answering.
+- For permission, listen to the action and say “allow once” or “deny”
+  (“permitir uma vez” or “negar”). Voice cannot save a permanent rule.
+- For a plan, approve implementation in its source conversation, request
+  changes with dictated feedback, or discard it. Say “continue” for the next
+  part of a long plan. Editing and choosing a different implementation
+  destination remain in the plan panel. Active reviews and Maestro-managed
+  worker plans keep their existing decision paths.
+- For bot help, dictate a note or say “done” after helping, then confirm.
+  Voice cannot perform physical steps such as signing in for you.
+
+A short answer to an ordinary spoken question goes to the assistant.
+For eight seconds after a prompt closes, matching replies are guarded
+against repeats. Unrelated requests can still go through during a choice.
+Secret, protected or redacted requests still require their card. Prompts
+expire after two minutes. Ask for pending items again after a change or
+disconnect. If delivery is uncertain, check the current state before
+repeating anything. Both computers need pending interaction protocol v1.
+An older host can still show a waiting status but cannot accept a voice
+answer. Calls directed to a single conversation retain their card controls.
+
+#### Voice screen
 
 Once the voice starts, however it started, the window becomes a voice screen
 instead of the chat:
@@ -467,19 +510,34 @@ with **Call again**.
 
 #### Call a conversation
 
-On desktop, start a Realtime call from a local Agent, Ask, Plan, Design or
-Maestro conversation. This opens the assistant window with that conversation
-as the destination. It uses your OpenAI API key, even if your usual assistant
-voice uses system speech. Dictation remains separate.
+On desktop, start a Realtime call from an Agent, Ask, Plan, Design or
+Maestro conversation here or on a connected computer. The assistant window
+opens with that conversation as the destination. It uses your OpenAI API key,
+even if your usual assistant voice uses system speech. Dictation remains separate.
 
 While talking to the global assistant, say “tell Checkout to check the tests”
 to leave a message, or “transfer me to Checkout” to direct the next requests
-there. Give the workspace or branch if several names match. Check the
-destination shown in the window. Say “return to the assistant” to resume
-global commands. Transfers are between local conversations. The global
-assistant can still relay messages to remote computers and bots. Remote
-computers must support the host chat queue. An older host that lacks queue
-support needs an update before it can receive a relay.
+there. You can give both names in one request, such as “call main in
+Checkout”. When several conversations match or only part of the name
+sounds right, clarify the workspace and conversation before continuing.
+Wait for the window to show the new destination. A transfer keeps the
+microphone connection open and leaves work in progress running. If the
+destination is unavailable or the switch fails, the call stays where it
+was. Say “return to the assistant” to resume global commands.
+
+For a paired computer or [remote workspace](remote-workspaces.md), include
+the computer name, for example “call main in Checkout on Studio”. Check the
+computer shown in the call window. Both computers need a version that
+supports remote voice calls. Your desktop handles the microphone and
+Realtime connection. The host receives new instructions as text, runs the
+conversation with its existing context and permissions, and returns status
+and short spoken updates. Instructions sent to a busy remote conversation
+wait in its queue. If the host disconnects, return to the assistant or
+transfer again once connected. Check the chat before retrying a request.
+
+Bots can receive messages through the global assistant. Calls never switch
+to a bot or automatically fall back to relaying a message. Message relays
+to remote computers require a host that supports the chat queue.
 
 In a Maestro call, ask which tasks are blocked or ask the orchestrator to
 change priorities. A receipt means the instruction reached the conversation
@@ -499,20 +557,21 @@ clears that temporary list. Requests about saved preferences go through the
 chat's usual memory tools when enabled. The global assistant uses personal
 memory and a project chat uses its workspace memory.
 
-Codex, Claude Agent SDK and Gemini through Antigravity can accept live
-instructions when the running session supports them. Direct API chats use
-the queue. An active prompt hook, a pending approval or an earlier queued
+In local chats, Codex, Claude Agent SDK and Gemini through Antigravity can
+accept live instructions when the running session supports them. Direct API
+chats use the queue. An active prompt hook, a pending approval or an earlier queued
 message can also require a separate turn. A message relayed to Maestro by
 the global assistant waits in its own queue so the current turn keeps its
 dispatch permissions. Transfer the call to address Maestro directly.
 
 The assistant keeps [recoverable transcripts](local-data.md#desktop-voice-recovery)
-on this computer. If sending
-fails, review, edit, resend or discard the text in the assistant. When
+on this computer. If sending fails, review, edit, resend or discard the text
+in the assistant. When
 delivery is uncertain, check the destination before retrying. A retry is a
 new request. After a restart, a queued request without a matching saved
-message requires review rather than automatic delivery. Deleting a
-conversation removes its recovery drafts.
+message requires review rather than automatic delivery. Deleting a local
+conversation removes its recovery drafts. Discard remote drafts on the
+computer that made the call.
 
 #### Open by voice
 

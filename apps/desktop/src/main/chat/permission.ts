@@ -423,6 +423,10 @@ export class PermissionBroker extends EventEmitter {
     }
   }
 
+  pendingConversationIds(): string[] {
+    return [...this.pending.values()].map((entry) => entry.request.conversationId)
+  }
+
   pendingFor(conversationId: string): PermissionRequest[] {
     return [...this.pending.values()].map((p) => p.request).filter((r) => r.conversationId === conversationId)
   }

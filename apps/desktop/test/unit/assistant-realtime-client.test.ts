@@ -18,9 +18,26 @@ class FakePeer {
   localDescription: { sdp: string } | null = null
   ontrack: ((event: unknown) => void) | null = null
   readonly sent: Array<Record<string, unknown>> = []
+  reject = ''
+  rejectionCode?: string
   readonly channel = {
     readyState: 'open',
-    send: (data: string) => this.sent.push(JSON.parse(data)),
+    send: (data: string) => {
+      const event = JSON.parse(data)
+      this.sent.push(event)
+      queueMicrotask(() => {
+        if (this.reject === event.type)
+          return this.emit({ type: 'error', error: { event_id: event.event_id, code: this.rejectionCode } })
+        if (event.type === 'input_audio_buffer.clear') this.emit({ type: 'input_audio_buffer.cleared' })
+        if (event.type === 'conversation.item.delete')
+          this.emit({ type: 'conversation.item.deleted', item_id: event.item_id })
+        if (event.type === 'session.update' && this.reject === 'wrong tools') {
+          return this.emit({ type: 'session.updated', session: { ...event.session, tools: [{ name: 'unexpected' }] } })
+        }
+        if (event.type === 'session.update' && this.reject !== 'timeout')
+          this.emit({ type: 'session.updated', session: event.session })
+      })
+    },
     close: vi.fn(),
     addEventListener: (_type: string, listener: (event: { data: string }) => void) => {
       this.onMessage = listener
@@ -55,7 +72,13 @@ const project: VoiceRoute = {
   routeId: 'route_2',
   target: { conversationId: 'chat_2', name: 'Checkout', workspaceName: 'Store', maestro: true },
 }
-const handoff = (route: VoiceRoute) => JSON.stringify({ route, instructions: 'New destination', tools: [] })
+const handoff = (route: VoiceRoute) =>
+  JSON.stringify({
+    route,
+    instructions: 'New destination',
+    tools: [],
+    previous: { instructions: 'Previous', tools: [] },
+  })
 
 function setup(route?: VoiceRoute, signal?: AbortSignal) {
   const track = { enabled: true, stop: vi.fn() }
@@ -66,6 +89,8 @@ function setup(route?: VoiceRoute, signal?: AbortSignal) {
     assistantVoiceTranscript: vi.fn(async (_input: VoiceTranscript) => {}),
     assistantRealtimeStart: vi.fn(async () => ({ ok: true, answerSdp: 'v=0 answer', callId: 'rtc_1', route })),
     assistantRealtimeStop: vi.fn(),
+    assistantVoiceCommit: vi.fn(async (_routeId: string, _nextId: string) => true),
+    assistantVoiceConnect: vi.fn(async (_routeId: string, _id: string) => handoff(project)),
     assistantRealtimeTool: vi.fn(async (_input: VoiceToolInput) => '{"answer":"done"}'),
   }
   vi.stubGlobal('window', { api })
@@ -613,7 +638,7 @@ describe('Realtime handoff', () => {
     expect(JSON.stringify(peer.sent)).not.toContain('old private question')
   })
 
-  it('hangs up only the routes it owns if transfer finishes after close', async () => {
+  it('hangs up only the current route if a proposal arrives after close', async () => {
     const { api, started, onRoute } = setup(project)
     const client = await started
     let finish!: (output: string) => void
@@ -628,7 +653,7 @@ describe('Realtime handoff', () => {
     client.close()
     finish(handoff(assistant))
     await vi.advanceTimersByTimeAsync(0)
-    expect(api.assistantRealtimeStop.mock.calls).toEqual([[project.routeId], [assistant.routeId]])
+    expect(api.assistantRealtimeStop.mock.calls).toEqual([[project.routeId]])
     expect(onRoute).toHaveBeenCalledTimes(1)
     expect(FakePeer.last.sent).toEqual([])
   })
@@ -762,25 +787,254 @@ describe('Realtime cancellation and recovery', () => {
 })
 
 describe('Realtime route boundaries', () => {
-  it.each(['conversation.item.delete', 'session.update'])(
-    'ends the scoped call if the server rejects %s',
-    async (type) => {
-      const { api, started, onClosed } = setup(project)
-      const client = await started
-      const peer = FakePeer.last
-      commit('private')
-      api.assistantRealtimeTool.mockResolvedValueOnce(handoff(assistant))
-      client.returnToAssistant()
+  it.each([
+    'conversation.item.delete',
+    'input_audio_buffer.clear',
+    'session.update',
+    'timeout',
+    'wrong tools',
+    'commit',
+  ])('keeps the call and does not announce a switch on %s failure', async (failure) => {
+    const { api, started, onClosed, onRoute, onTool, track, onError } = setup(project)
+    const client = await started
+    const peer = FakePeer.last
+    peer.reject = failure
+    if (failure === 'commit') api.assistantVoiceCommit.mockResolvedValueOnce(false)
+    commit('private')
+    api.assistantRealtimeTool.mockResolvedValueOnce(handoff(assistant))
+    client.returnToAssistant()
+    await vi.advanceTimersByTimeAsync(0)
+    if (failure === 'timeout') {
+      expect(onRoute).toHaveBeenCalledOnce()
+      expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(5000)
+    }
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(onRoute).toHaveBeenCalledExactlyOnceWith(project)
+    expect(onTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ done: true, output: expect.stringContaining('error') })
+    )
+    expect(onError).toHaveBeenCalled()
+    expect(api.assistantRealtimeStop).not.toHaveBeenCalled()
+    expect(track.enabled).toBe(true)
+    expect(JSON.stringify(peer.sent)).not.toContain('Maestrly assistant')
+    if (failure === 'commit')
+      expect(peer.sent).toContainEqual(
+        expect.objectContaining({
+          type: 'session.update',
+          session: expect.objectContaining({ instructions: 'Previous' }),
+        })
+      )
+    complete('private', 'late')
+    expect(api.assistantVoiceTranscript).not.toHaveBeenCalled()
+    peer.emit({ type: 'response.done' })
+    commit('after')
+    complete('after', 'status')
+    call('conversation_status', 'status')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ routeId: project.routeId, heard: ['status'] })
+    )
+  })
+
+  it('finishes a retry when the server already removed an unacknowledged item and forgets it', async () => {
+    const { started, api, onRoute, onError } = setup(project)
+    const client = await started
+    const peer = FakePeer.last
+    commit('old')
+    peer.reject = 'conversation.item.delete'
+    peer.rejectionCode = 'permission_denied'
+    api.assistantRealtimeTool.mockResolvedValueOnce(handoff(assistant))
+    client.returnToAssistant()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onError).toHaveBeenCalledWith('transfer')
+    expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+
+    peer.rejectionCode = 'item_not_found'
+    api.assistantRealtimeTool.mockResolvedValueOnce(handoff(assistant))
+    client.returnToAssistant()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onRoute).toHaveBeenLastCalledWith(assistant)
+    expect(api.assistantVoiceCommit).toHaveBeenCalledExactlyOnceWith(project.routeId, assistant.routeId)
+    peer.reject = ''
+    client.transferTo!(project.target!.conversationId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onRoute).toHaveBeenLastCalledWith(project)
+    expect(
+      peer.sent.filter((event) => event.type === 'conversation.item.delete' && event.item_id === 'old')
+    ).toHaveLength(2)
+  })
+
+  it('does not accept an item-not-found error for a session update', async () => {
+    const { started, api, onRoute, onError } = setup(project)
+    const client = await started
+    FakePeer.last.reject = 'session.update'
+    FakePeer.last.rejectionCode = 'item_not_found'
+    api.assistantRealtimeTool.mockResolvedValueOnce(handoff(assistant))
+    client.returnToAssistant()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onError).toHaveBeenCalledWith('transfer')
+    expect(onRoute).toHaveBeenCalledExactlyOnceWith(project)
+    expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+  })
+
+  it.each(['local:abc', 'host:direct/host:abc'])('preserves a clarified option ending in %s', async (ref) => {
+    const { started, api } = setup(assistant)
+    await started
+    const query = 'main — open-wyd-go — ' + (ref.startsWith('local:') ? 'this computer' : 'Studio') + ' (' + ref + ')'
+    commit('choice')
+    complete('choice', 'Chama pra mim o main do Open WYD neste computador')
+    FakePeer.last.emit({
+      type: 'response.function_call_arguments.done',
+      name: 'transfer_call',
+      call_id: 'choice',
+      arguments: JSON.stringify({ query }),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'transfer_call', arguments: JSON.stringify({ query }) })
+    )
+  })
+
+  it.each([
+    ['chama pra mim o main do Open WYD', 'main do Open WYD'],
+    ['me transfere para o Checkout', 'Checkout'],
+    ['transfer me to Checkout', 'Checkout'],
+  ])('checks a possible destination before delegating %s', async (text, query) => {
+    const { started, api } = setup(project)
+    await started
+    commit('lookup')
+    complete('lookup', text)
+    api.assistantRealtimeTool.mockResolvedValueOnce('{"status":"started","messageId":"one"}')
+    call('ask_assistant', 'lookup')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        name: 'transfer_call',
+        arguments: JSON.stringify({ query }),
+        fallback: 'ask_assistant',
+        transcriptIds: [api.assistantVoiceTranscript.mock.calls[0][0].id],
+      })
+    )
+    expect(FakePeer.last.sent).toContainEqual(
+      expect.objectContaining({
+        type: 'conversation.item.create',
+        item: expect.objectContaining({ output: '{"status":"started","messageId":"one"}' }),
+      })
+    )
+    expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'chama a função de login no controller',
+    'chama o endpoint de pagamento no teste',
+    'Call the migration function in the startup script',
+    'call initialize from main',
+    'conecta com o banco de staging',
+    'transfere para a branch main',
+    'chama pra mim a API de pagamento',
+  ])('keeps coding instructions in the focused conversation: %s', async (text) => {
+    const { started, api } = setup(project)
+    await started
+    commit('code')
+    complete('code', text)
+    call('ask_assistant', 'code')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        name: 'ask_assistant',
+        heard: [text],
+        transcriptIds: [api.assistantVoiceTranscript.mock.calls[0][0].id],
+        routeId: project.routeId,
+      })
+    )
+    expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+  })
+
+  it('routes an explicit call misclassified as an agent request and waits for the main process', async () => {
+    const { api, started, onRoute, onTool } = setup(assistant)
+    await started
+    const pending = Promise.withResolvers<boolean>()
+    api.assistantVoiceCommit.mockReturnValueOnce(pending.promise)
+    api.assistantRealtimeTool.mockResolvedValueOnce(handoff(project))
+    commit('call')
+    complete('call', 'Chama pra mim o main loop em Widget.')
+    call('ask_assistant', 'call')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        name: 'transfer_call',
+        arguments: JSON.stringify({ query: 'main loop em Widget' }),
+      })
+    )
+    expect(api.assistantVoiceCommit).toHaveBeenCalledExactlyOnceWith(assistant.routeId, project.routeId)
+    expect(onRoute).toHaveBeenCalledOnce()
+    expect(onTool).toHaveBeenCalledOnce()
+    pending.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onRoute).toHaveBeenLastCalledWith(project)
+    expect(onTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'transfer_call', output: '{"transferred":true}' })
+    )
+  })
+
+  it.each(['Tell main in Checkout to check tests', 'Chama pra mim o main e pede para rodar os testes', 'Open it'])(
+    'does not transfer an ordinary message or action: %s',
+    async (text) => {
+      const { api, started } = setup(assistant)
+      await started
+      commit('action')
+      complete('action', text)
+      call('ask_assistant', 'action')
       await vi.advanceTimersByTimeAsync(0)
-      const operation = peer.sent.find((e) => e.type === type)!
-      expect(operation.event_id).toEqual(expect.any(String))
-      peer.emit({ type: 'error', error: { event_id: operation.event_id } })
-      expect(onClosed).toHaveBeenCalledExactlyOnceWith('error')
-      expect(api.assistantRealtimeStop).toHaveBeenCalledExactlyOnceWith(assistant.routeId)
-      complete('private', 'late')
-      expect(api.assistantVoiceTranscript).not.toHaveBeenCalled()
+      expect(api.assistantRealtimeTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: 'ask_assistant', heard: [text] })
+      )
+      expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
     }
   )
+
+  it('keeps the microphone and route on a failed direct call button lookup', async () => {
+    const { api, started, onRoute, onError, track } = setup(assistant)
+    const client = await started
+    api.assistantVoiceConnect.mockRejectedValueOnce(new Error('offline'))
+    client.transferTo!('gone')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantVoiceConnect).toHaveBeenCalledExactlyOnceWith(assistant.routeId, 'gone')
+    expect(onRoute).toHaveBeenCalledExactlyOnceWith(assistant)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(track.stop).not.toHaveBeenCalled()
+    expect(api.assistantRealtimeStop).not.toHaveBeenCalled()
+    expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+  })
+
+  it('refuses a proposal for a different direct call without clearing the current session', async () => {
+    const { api, started, onError, onRoute } = setup(assistant)
+    const client = await started
+    client.transferTo!('different')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith('transfer')
+    expect(onRoute).toHaveBeenCalledExactlyOnceWith(assistant)
+    expect(FakePeer.last.sent).toEqual([])
+  })
+
+  it('does not switch after a new utterance interrupts the lookup', async () => {
+    const { api, started, onRoute } = setup(assistant)
+    await started
+    const pending = Promise.withResolvers<string>()
+    api.assistantRealtimeTool.mockReturnValueOnce(pending.promise)
+    commit('switch')
+    complete('switch', 'Transfer me to Checkout')
+    call('transfer_call', 'switch')
+    await vi.advanceTimersByTimeAsync(0)
+    FakePeer.last.emit({ type: 'input_audio_buffer.speech_started', item_id: 'cancel' })
+    pending.resolve(handoff(project))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantVoiceCommit).not.toHaveBeenCalled()
+    expect(onRoute).toHaveBeenCalledExactlyOnceWith(assistant)
+    expect(FakePeer.last.sent).toEqual([])
+  })
 
   it('drops orphaned transcripts and an unfinished utterance across a button transfer', async () => {
     const { api, started, onTranscript } = setup(project)
@@ -856,6 +1110,34 @@ describe('Realtime live notices', () => {
     routeId: assistant.routeId,
     text: JSON.stringify({ needsConfirmation: question }),
   }
+
+  it('binds dictation to the exact prompt only after generation and playback complete', async () => {
+    const { api, started } = setup(assistant)
+    await started
+    const peer = FakePeer.last
+    const [[notify]] = api.onAssistantVoiceNotice.mock.calls
+    notify({
+      ...notice,
+      promptId: 'p',
+      text: JSON.stringify({ needsConfirmation: { question: 'Details?', options: [] } }),
+    })
+    peer.emit({ type: 'response.created', response: { id: 'spoken' } })
+    peer.emit({ type: 'output_audio_buffer.started', response_id: 'spoken' })
+    peer.emit({ type: 'response.done', response: { id: 'spoken', status: 'completed' } })
+    commit('early')
+    complete('early', 'yes')
+    call('answer_confirmation', 'early')
+    expect(api.assistantRealtimeTool).not.toHaveBeenCalled()
+    peer.emit({ type: 'output_audio_buffer.stopped', response_id: 'spoken' })
+    peer.emit({ type: 'response.done' })
+    commit('fresh')
+    complete('fresh', 'More tests')
+    call('answer_confirmation', 'fresh')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ promptId: 'p', heard: ['More tests'] })
+    )
+  })
 
   it('queues notices before the receipt and during playback, speaking the question before results', async () => {
     const { api, started } = setup(assistant)

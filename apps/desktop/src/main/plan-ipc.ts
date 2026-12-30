@@ -5,7 +5,13 @@ import { validateStandaloneConversationDirectory } from './standalone-conversati
 import { constants as fsConstants, promises as fsp } from 'node:fs'
 import * as floatingManager from './floating-manager'
 import { excludeFromGitInfo } from './git-service'
-import { commitPlanDecision, decidePlan, getPending as getPendingPlan, type PlanDecision } from './plan-broker'
+import {
+  commitPlanDecision,
+  decidePlan,
+  getPending as getPendingPlan,
+  pendingPlanRevision,
+  type PlanDecision,
+} from './plan-broker'
 import { toForwardSlashes } from './platform'
 import { getConversation, type Conversation } from './store'
 import {
@@ -72,10 +78,12 @@ function positiveLine(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
-export function registerPlanIpc(reg: IpcRegistrar, deps: PlanIpcDeps): void {
+export function registerPlanIpc(reg: IpcRegistrar, deps: PlanIpcDeps) {
   /** One Standard handoff per source at a time: a concurrent retry must not discard the winner's destination. */
   const standardHandoffsInFlight = new Set<string>()
-  reg.mhandle('plan:decide', async (_e, agentId: string, decision: PlanDecision) => {
+  const decide = async (agentId: string, decision: PlanDecision, expectedRevision?: string) => {
+    if (expectedRevision && pendingPlanRevision(agentId) !== expectedRevision)
+      return { ok: false, error: 'plan-decision-stale' }
     if (
       decision.implementationTarget !== undefined &&
       decision.implementationTarget !== 'source' &&
@@ -208,7 +216,10 @@ export function registerPlanIpc(reg: IpcRegistrar, deps: PlanIpcDeps): void {
       }
     }
 
-    if (!commitPlanDecision(agentId, result.action)) {
+    if (
+      (expectedRevision && pendingPlanRevision(agentId) !== expectedRevision) ||
+      !commitPlanDecision(agentId, result.action)
+    ) {
       return { ok: false, error: 'plan-decision-stale' }
     }
     if (result.action === 'approve' && result.approvedPlan) {
@@ -222,7 +233,9 @@ export function registerPlanIpc(reg: IpcRegistrar, deps: PlanIpcDeps): void {
       else void runPlanRevision(agentId, result.feedbackText, result.revisionVersion)
     }
     // Discard needs no further action; pending state is already cleared.
-  })
+    if (expectedRevision) return { ok: true }
+  }
+  reg.mhandle('plan:decide', (_event, id: string, decision: PlanDecision) => decide(id, decision))
   // Hydrate the plan panel on mount after plan:received may already have broadcast.
   reg.handle('plan:get', (_e, convId: string) => getPendingPlan(convId))
 
@@ -308,4 +321,5 @@ export function registerPlanIpc(reg: IpcRegistrar, deps: PlanIpcDeps): void {
       if (!floatingManager.focusFloatIfAny(convId, 'vscode')) deps.sendToWindow('debug:ensure-vscode', convId)
     }
   )
+  return decide
 }

@@ -164,6 +164,11 @@ const PRELOAD_LISTENER_CHANNEL_RE = /ipcRenderer\.on\(\s*'([^']+)'/g
 
 // Main registrations without preload consumers require an explicit explanation.
 const KNOWN_MAIN_ONLY: string[] = [
+  // A paired desktop's main process connects to this host's conversation over the bridge.
+  'chat:voice',
+  // The assistant main process invokes these over the paired desktop bridge. Renderers only receive scoped prompts.
+  'chat:pending-snapshot',
+  'chat:pending-decide',
   // A workspaces host's editor channels: this computer's main process invokes them over the host bridge
   // (remote-host/client/editor), never a renderer through the preload.
   'editor:open',
@@ -482,7 +487,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(763)
+    expect(keys).toHaveLength(766)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -623,8 +628,15 @@ describe('preload API — exposure', () => {
     await api.assistantRealtimeStart('offer', 'chat')
     expect(invokeSpy).toHaveBeenLastCalledWith('assistant:realtime-start', { sdp: 'offer', conversationId: 'chat' })
     const speech = { id: 'speech', routeId: 'route', text: 'Run the tests' }
+    const answer = { action: 'answer', id: 'step', text: 'Dev' }
+    await api.assistantPendingVoice(answer)
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:pending-voice', answer)
     await api.assistantVoiceTranscript(speech)
     expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-transcript', speech)
+    await api.assistantVoiceConnect('route', 'chat')
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-connect', { routeId: 'route', conversationId: 'chat' })
+    await api.assistantVoiceCommit('route', 'next')
+    expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-commit', { routeId: 'route', nextId: 'next' })
     await api.assistantVoiceDrafts()
     expect(invokeSpy).toHaveBeenLastCalledWith('assistant:voice-drafts')
     await api.assistantVoiceRetry('draft', 'Revised', 'chat')

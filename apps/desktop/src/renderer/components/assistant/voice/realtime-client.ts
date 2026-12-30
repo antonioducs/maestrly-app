@@ -5,7 +5,9 @@
  * person's words to the assistant conversation.
  */
 import { openMicStream } from '@/lib/mic-recorder'
-import type { VoiceNotice, VoiceRoute } from '../../../../shared/voice-chat'
+import { voiceOptionRef, type VoiceNotice, type VoiceRoute, type VoiceToolInput } from '../../../../shared/voice-chat'
+import { RealtimeHandoff } from './realtime-handoff'
+import { spokenTransfer } from './spoken-transfer'
 import { RealtimeInput } from './realtime-input'
 import {
   allowedTool,
@@ -57,6 +59,8 @@ export interface RealtimeClient {
   setMuted(muted: boolean): void
   /** Stops the voice at once. */
   interrupt(): void
+  /** Move the current call to the exact conversation selected in the main window. */
+  transferTo?(conversationId: string): void
   /** Switch the live call back to the global assistant without handing it any previous speech. */
   returnToAssistant(): void
   /** Counts as someone talking: the two minutes of silence start over. */
@@ -178,8 +182,24 @@ export async function startRealtimeClient(opts: {
     { tool: RealtimeToolEvent; pending: ReturnType<typeof generation> | null; silent: boolean }
   >()
   let transferring = false
-  let pendingSession: Record<string, unknown> | undefined
-  let confirmation: { after: number; answering: boolean } | undefined
+  let handoff: RealtimeHandoff | undefined
+  let confirmation: { after: number; answering: boolean; promptId?: string } | undefined
+  let dueId: string | undefined
+  let reading:
+    | {
+        promptId: string
+        responseId?: string
+        completed: boolean
+        played: boolean
+        started: boolean
+        notice: ReturnType<typeof announcement>
+      }
+    | undefined
+  const finishPrompt = () => {
+    if (!reading?.completed || !reading.played || personSpeaking || interrupted) return
+    confirmation = { after: input.position, answering: false, promptId: reading.promptId }
+    reading = undefined
+  }
   // Generation and playback can finish in either order. An empty ID means the event omitted it.
   let response: ReturnType<typeof generation> | null = null
   let playing: string | null = null
@@ -216,6 +236,7 @@ export async function startRealtimeClient(opts: {
   const close = (reason: RealtimeCloseReason) => {
     if (closed) return
     closed = true
+    handoff?.cancel()
     opts.signal?.removeEventListener('abort', abort)
     peer.ontrack = null
     clearInterval(idleTimer)
@@ -252,17 +273,17 @@ export async function startRealtimeClient(opts: {
   // Reserve the slot before sending. In particular, response.done can precede the last audio by seconds.
   const flush = () => {
     if (closed || channel.readyState !== 'open' || personSpeaking || tools.size || transferring) return
-    if (pendingSession) {
-      sendBoundary({ type: 'session.update', session: pendingSession })
-      pendingSession = undefined
-    }
     if (waiting || response || playing !== null || interrupted) return
     // Speak the delivery receipt first. Questions take precedence over other queued notices.
     const next = reply ? undefined : (questionDue ?? announcements.shift())
     if (!reply && !next) return
     if (next && next === questionDue) {
       questionDue = undefined
-      if (next.conversation === 'auto') confirmation = { after: input.position, answering: false }
+      if (next.conversation === 'auto') {
+        if (dueId) reading = { promptId: dueId, completed: false, started: false, played: false, notice: next }
+        else confirmation = { after: input.position, answering: false }
+      }
+      dueId = undefined
     }
     waiting = true
     announcing = next?.conversation
@@ -285,6 +306,11 @@ export async function startRealtimeClient(opts: {
   const interrupt = (manual = true) => {
     if (closed) return
     interrupted = true
+    if (reading && !manual) {
+      questionDue = reading.notice
+      dueId = reading.promptId
+    }
+    reading = undefined
     history.interrupt()
     response?.settle()
     audio.muted = true
@@ -295,6 +321,7 @@ export async function startRealtimeClient(opts: {
     cancelTools(!manual && personSpeaking)
     if (manual) {
       questionDue = undefined
+      dueId = undefined
       announcements.length = 0
       input.discard()
       if (playing !== null) {
@@ -309,26 +336,57 @@ export async function startRealtimeClient(opts: {
     refresh()
   }
 
-  const switchRoute = (next: NonNullable<ReturnType<typeof handoffResult>>, announce: boolean) => {
-    interrupt()
-    input.clear()
-    instructionReady = Promise.resolve()
-    confirmation = undefined
-    history.reset(sendBoundary)
-    sendBoundary({ type: 'input_audio_buffer.clear' })
-    if (personSpeaking) opts.onPersonSpeaking?.(false)
-    personSpeaking = false
-    speakingItem = undefined
+  const switchRoute = async (next: NonNullable<ReturnType<typeof handoffResult>>, announce: boolean) => {
+    if (!route) return false
+    transferring = true
+    track.enabled = false
+    const pending = new RealtimeHandoff(send, next.session)
+    handoff = pending
+    let committed = false
+    try {
+      interrupt()
+      input.clear()
+      instructionReady = Promise.resolve()
+      confirmation = undefined
+      if (personSpeaking) opts.onPersonSpeaking?.(false)
+      personSpeaking = false
+      speakingItem = undefined
+      if ((await pending.install(history)) && !closed) {
+        committed = await window.api.assistantVoiceCommit(route.routeId, next.route.routeId).catch(() => false)
+      }
+      if (!committed && !closed) pending.restore(next.previous)
+    } catch {
+      // A disconnected channel must not publish a new destination.
+    } finally {
+      handoff = undefined
+      transferring = false
+      if (!closed) track.enabled = !muted
+    }
+    if (closed) {
+      if (committed) window.api.assistantRealtimeStop(next.route.routeId)
+      return false
+    }
+    if (announce) interrupted = false
+    if (!committed) {
+      opts.onError('transfer')
+      if (announce) announcements.push(announcement({ transferFailed: true }))
+      return false
+    }
     route = next.route
-    pendingSession = next.session
     opts.onRoute?.(route)
     if (announce) {
-      interrupted = false
-      announcements.push(announcement({ destination: route.target?.name ?? 'Maestrly assistant' }))
+      announcements.push(
+        announcement({
+          destination: route.target?.name ?? 'Maestrly assistant',
+          workspace: route.target?.workspaceName,
+          computer: route.target?.hostName,
+        })
+      )
     }
+    return true
   }
 
-  const runTool = async (name: string, callId: string, json: string, fromButton = false) => {
+  const runTool = async (name: string, callId: string, json: string, fromButton = false, conversationId?: string) => {
     if (closed || !callId || seenCalls.has(callId)) return
     seenCalls.add(callId)
     if (transferring || !allowedTool(name, route)) return
@@ -341,7 +399,7 @@ export async function startRealtimeClient(opts: {
     const source = route
     const requestId = crypto.randomUUID()
     const tool = { name, callId, args, done: false }
-    const changingRoute = name === 'transfer_call' || name === 'return_to_assistant'
+    let changingRoute = name === 'transfer_call' || name === 'return_to_assistant'
     const work = { tool, pending: response, silent: false }
     tools.set(callId, work)
     opts.onTool?.(tool)
@@ -358,6 +416,29 @@ export async function startRealtimeClient(opts: {
       opts.onTool?.({ ...tool, done: true, output: '{"error":"Transfer in progress"}' })
       return
     }
+    // Probe a possible transfer and let main run the original tool on a miss, under the same request ID.
+    let fallback: VoiceToolInput['fallback']
+    if (
+      source &&
+      batch?.length === 1 &&
+      (name === 'ask_assistant' || name === 'maestrly_overview' || name === 'transfer_call')
+    ) {
+      const query = spokenTransfer(batch[0].text)
+      const selected =
+        name === 'transfer_call' &&
+        typeof args.query === 'string' &&
+        (/^(local|host|bot):/i.test(args.query.trim()) || voiceOptionRef(args.query))
+      if (query && !selected) {
+        if (work.silent) {
+          opts.onTool?.({ ...tool, done: true, output: '{"error":"Interrupted"}' })
+          return
+        }
+        if (name !== 'transfer_call') fallback = name
+        name = 'transfer_call'
+        json = JSON.stringify({ query })
+        changingRoute = true
+      }
+    }
     let output: string
     if (!batch) {
       output = '{"error":"The audio was not saved. Ask the person to repeat."}'
@@ -367,12 +448,17 @@ export async function startRealtimeClient(opts: {
       if (changingRoute) transferring = true
       if (answer) answer.answering = true
       try {
-        output = await window.api.assistantRealtimeTool({
-          name,
-          arguments: json,
-          heard: batch.map((item) => item.text),
-          ...(source && { routeId: source.routeId, requestId, transcriptIds: batch.map((item) => item.id) }),
-        })
+        output =
+          conversationId && source
+            ? await window.api.assistantVoiceConnect(source.routeId, conversationId)
+            : await window.api.assistantRealtimeTool({
+                name,
+                arguments: json,
+                ...(fallback && { fallback }),
+                ...(answer?.promptId && { promptId: answer.promptId }),
+                heard: batch.map((item) => item.text),
+                ...(source && { routeId: source.routeId, requestId, transcriptIds: batch.map((item) => item.id) }),
+              })
       } catch {
         output = '{"error":"The voice tool failed. Do not retry automatically."}'
       }
@@ -381,23 +467,38 @@ export async function startRealtimeClient(opts: {
     }
     const result = parseObject(output)
     const next = changingRoute && result && handoffResult(result)
-    if (closed) {
-      if (next) window.api.assistantRealtimeStop(next.route.routeId)
-      return
+    if (closed || source !== route) return
+    if (fallback && !next && (result?.status || result?.needsYou)) {
+      name = fallback
+      changingRoute = false
     }
-    if (source !== route) return
-    if (answer && confirmation === answer && result?.status === 'answered') confirmation = undefined
+    if (
+      answer &&
+      confirmation === answer &&
+      (result?.status === 'answered' || (answer.promptId && result?.status !== 'waiting'))
+    )
+      confirmation = undefined
     if (work.silent) {
       opts.onTool?.({ ...tool, done: true, output })
       return
     }
     const currentCall = tools.delete(callId)
-    if (next && next.route.routeId !== source?.routeId) {
-      // A committed transfer also takes effect if the person interrupted it while IPC was in flight.
-      if (currentCall) opts.onTool?.({ ...tool, done: true, output: '{"transferred":true}' })
-      switchRoute(next, currentCall && !interrupted && !personSpeaking)
+    const expected =
+      next &&
+      (name === 'return_to_assistant'
+        ? next.route.target === null
+        : next.route.target && (!conversationId || next.route.target.conversationId === conversationId))
+    if (currentCall && next && expected && next.route.routeId !== source?.routeId) {
+      const moved = await switchRoute(next, !interrupted && !personSpeaking)
+      if (closed) return
+      opts.onTool?.({
+        ...tool,
+        name,
+        done: true,
+        output: moved ? '{"transferred":true}' : '{"error":"Transfer failed"}',
+      })
     } else if (currentCall) {
-      if (changingRoute && result?.route) output = '{"error":"Invalid transfer."}'
+      if (changingRoute && !result?.error) output = '{"error":"Invalid transfer. The call has not moved."}'
       if (
         result?.needsConfirmation &&
         !source?.target &&
@@ -406,9 +507,9 @@ export async function startRealtimeClient(opts: {
       ) {
         confirmation = { after: input.position, answering: false }
       }
-      opts.onTool?.({ ...tool, done: true, output })
+      opts.onTool?.({ ...tool, name, done: true, output })
       if (fromButton) {
-        opts.onError('error')
+        opts.onError('transfer')
       } else {
         const id = source ? crypto.randomUUID().replaceAll('-', '') : undefined
         if (id) history.remember(id)
@@ -445,7 +546,9 @@ export async function startRealtimeClient(opts: {
   channel.addEventListener('message', ({ data }) => {
     if (closed) return
     const event = serverEvent(data)
-    if (!event || !history.accept(event, sendBoundary)) return
+    if (!event || handoff?.accept(event, history) || !history.accept(event, sendBoundary)) return
+    // Do not mix a turn that raced the microphone pause into the proposed destination.
+    if (handoff && event.type === 'input_audio_buffer.committed') handoff.cancel()
     const id = event.item_id
     const responseId = event.response_id ?? event.response?.id
     switch (event.type) {
@@ -498,6 +601,7 @@ export async function startRealtimeClient(opts: {
           if (!history.stale(response.id)) cancelTools()
         }
         response = generation(responseId)
+        if (reading && announcing === 'auto') reading.responseId = responseId
         if (announcing && responseId) history.announce(responseId, announcing)
         if (interrupted) {
           history.interrupt()
@@ -511,6 +615,10 @@ export async function startRealtimeClient(opts: {
         if (!response) waiting = false
         if (response) {
           response.completed = !event.response?.status || event.response.status === 'completed'
+          if (reading && response.completed && responseId && responseId === reading.responseId) {
+            reading.completed = true
+            finishPrompt()
+          }
           response.settle()
         }
         response = null
@@ -524,6 +632,7 @@ export async function startRealtimeClient(opts: {
       case 'output_audio_buffer.started':
         if (interrupted || personSpeaking) return
         audio.muted = false
+        if (reading && responseId && responseId === reading.responseId) reading.started = true
         playing = responseId ?? ''
         lastActivity = Date.now()
         break
@@ -531,6 +640,10 @@ export async function startRealtimeClient(opts: {
       case 'output_audio_buffer.cleared':
         if (playing && responseId && playing !== responseId) return
         if (playing === null && history.stale(responseId)) return
+        if (reading?.started && reading.responseId === responseId && event.type === 'output_audio_buffer.stopped') {
+          reading.played = true
+          finishPrompt()
+        }
         playing = null
         lastActivity = Date.now()
         if (interruptTimer) clearTimeout(interruptTimer)
@@ -601,6 +714,8 @@ export async function startRealtimeClient(opts: {
       opts.onNotice?.(notice)
       if (notice.kind === 'question') {
         confirmation = undefined
+        reading = undefined
+        dueId = notice.promptId
         const question = !route?.target && spokenQuestion(notice.text)
         questionDue = announcement(question ? { needsConfirmation: question } : { card: notice.text.slice(0, 500) })
       } else {
@@ -631,12 +746,16 @@ export async function startRealtimeClient(opts: {
       if (closed || next === muted) return
       muted = next
       // A muted track sends silence: the server's turn detection ends any turn in progress.
-      track.enabled = !next
+      track.enabled = !next && !handoff
       lastActivity = Date.now()
       refresh()
       checkIdle()
     },
     interrupt,
+    transferTo(conversationId) {
+      if (closed || !route || transferring) return opts.onError('transfer')
+      void runTool('transfer_call', crypto.randomUUID(), '{}', true, conversationId)
+    },
     returnToAssistant() {
       if (closed || !route?.target || transferring) return
       void runTool('return_to_assistant', crypto.randomUUID(), '{}', true)

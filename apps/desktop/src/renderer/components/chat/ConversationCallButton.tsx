@@ -19,7 +19,7 @@ export function assistantTakesCall(state: AssistantState, conversationId: string
 }
 
 /**
- * Whether the assistant window can call this conversation: a chat of this computer that the person may write in, other
+ * Whether the assistant window can call this conversation: a chat that the person may write in, other
  * than the assistant's own. `eligible` is what the chat view knows; the main process checks again on every call.
  */
 export function useConversationCall(conversationId: string, eligible: boolean, standalone: boolean): boolean {

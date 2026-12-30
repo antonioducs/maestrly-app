@@ -99,8 +99,7 @@ export interface VoiceCalls {
   /** A call is open or opening. */
   active(): boolean
   /**
-   * Calls a conversation, or the assistant with null. A call that already goes there stays as it is; one that goes
-   * elsewhere ends first, so nothing said from then on can reach it.
+   * Calls a conversation, or the assistant with null. A connected client can move without reopening the microphone.
    */
   call(conversationId: string | null): void
   /** Sends the open call back to the assistant; the destination changes once the main process confirms it. */
@@ -173,7 +172,9 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
             stopWaitingForReturn()
             update({ returning: false })
           }
-          deps.onNotice(code === 'network' ? 'realtime-network' : 'realtime-error')
+          deps.onNotice(
+            code === 'transfer' ? 'realtime-target' : code === 'network' ? 'realtime-network' : 'realtime-error'
+          )
         },
         onClosed: (reason) => {
           // Before the client is handed over, the rejected start says more about what went wrong.
@@ -276,6 +277,12 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
     if (active()) {
       const going = call.returning ? null : (call.destination?.conversationId ?? null)
       if (going === conversationId) return
+      if (latest?.client) {
+        if (conversationId === null) return returnToAssistant()
+        if (!latest.client.transferTo || call.returning) return deps.onNotice('realtime-target')
+        latest.client.transferTo(conversationId)
+        return
+      }
       replace()
     }
     open(conversationId)
@@ -289,6 +296,19 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
     update({ muted: current.muted })
   }
 
+  function returnToAssistant() {
+    const current = client()
+    if (!current || !call.destination || call.returning) return
+    if (!current.returnToAssistant) return deps.onNotice('realtime-return')
+    update({ returning: true })
+    returnTimer = setTimeout(() => {
+      returnTimer = null
+      update({ returning: false })
+      deps.onNotice('realtime-return')
+    }, RETURN_TIMEOUT_MS)
+    current.returnToAssistant()
+  }
+
   return {
     snapshot: () => call,
     subscribe(listener) {
@@ -297,22 +317,7 @@ export function createVoiceCalls(deps: VoiceCallsDeps): VoiceCalls {
     },
     active,
     call: startCall,
-    returnToAssistant() {
-      const current = client()
-      if (!current || !call.destination || call.returning) return
-      // A client that cannot move its call: hang up and call the assistant instead.
-      if (!current.returnToAssistant) {
-        startCall(null)
-        return
-      }
-      update({ returning: true })
-      returnTimer = setTimeout(() => {
-        returnTimer = null
-        update({ returning: false })
-        deps.onNotice('realtime-return')
-      }, RETURN_TIMEOUT_MS)
-      current.returnToAssistant()
-    },
+    returnToAssistant,
     tap() {
       if (!active()) return false
       if (call.state === 'speaking') client()?.interrupt()

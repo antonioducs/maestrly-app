@@ -126,9 +126,10 @@ function voiceOutcome(output: string | undefined): { status: VoiceActivityStatus
       const receipt = value.status as VoiceReceipt['status']
       return { status: receipt === 'failed' || receipt === 'uncertain' ? receipt : 'done', receipt }
     }
-    if (value.error) return { status: 'failed' }
+    if (value.error || value.status === 'error') return { status: 'failed' }
+    if (value.status === 'cancelled') return { status: 'cancelled' }
     // The assistant waits for the person: a confirmation the voice reads, or one only the card takes.
-    if (value.needsConfirmation || value.confirmOnCard) return { status: 'waiting' }
+    if (value.status === 'waiting' || value.needsConfirmation || value.confirmOnCard) return { status: 'waiting' }
   } catch {
     /* plain text: the overview */
   }
@@ -157,7 +158,7 @@ export function voiceActivityFromCall(
     })
   }
   const outcome = voiceOutcome(event.output)
-  let next = settle(activity, event.callId, outcome, now)
+  let next = settle(activity, event.callId, { ...outcome, toolName: event.name }, now)
   // The person's answer let the request it waited on go on.
   if (event.name === 'answer_confirmation' && outcome.status === 'done') next = questionsSettled(next, now)
   return next

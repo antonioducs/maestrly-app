@@ -39,7 +39,7 @@ function askTool(focused: boolean): RealtimeTool {
     : 'Sends the original speech to the global assistant to act or forward a message without transferring the call.'
   return {
     name: 'ask_assistant',
-    description: `${destination} Delegate actionable requests automatically before declining, even without Maestrly keywords. Includes files, commands, creating, opening or printing a PDF, follow-ups like "open it", and remembering or recalling preferences when memory is enabled. Returns a delivery receipt only. Results and questions arrive asynchronously via notices. Never claim success from a receipt.`,
+    description: `${destination} For call requests and clarifications use transfer_call instead. Delegate other actionable requests automatically before declining, even without Maestrly keywords. Includes files, commands, creating, opening or printing a PDF, follow-ups like "open it", and remembering or recalling preferences when memory is enabled. Returns a delivery receipt only. Results and questions arrive asynchronously via notices. Never claim success from a receipt.`,
     parameters: {
       type: 'object',
       properties: {
@@ -63,7 +63,7 @@ export const REALTIME_TOOLS: readonly RealtimeTool[] = [
   {
     name: 'answer_confirmation',
     description:
-      'Answers the confirmation the assistant asked for (needsConfirmation), with the option the person just said aloud. Never call it on your own.',
+      'Answers the confirmation the assistant asked for (needsConfirmation), with the exact fresh speech, including dictated answers or refusals. Never call it on your own.',
     parameters: {
       type: 'object',
       properties: { option: { type: 'string', description: 'The option the person said, as they said it.' } },
@@ -96,10 +96,17 @@ const focusedTools: readonly RealtimeTool[] = [
 const routingTools: readonly RealtimeTool[] = [
   {
     name: 'transfer_call',
-    description: 'Switch the call to one local conversation on explicit request. Sends no message.',
+    description:
+      'Switch the call to one conversation here or on a paired computer on explicit request. Sends no message.',
     parameters: {
       type: 'object',
-      properties: { query: { type: 'string', description: 'Conversation name, workspace, branch or exact ID.' } },
+      properties: {
+        query: {
+          type: 'string',
+          description:
+            'Conversation, workspace and computer as spoken, a clarified option, branch, exact ID or local:/host: ref.',
+        },
+      },
       required: ['query'],
       additionalProperties: false,
     },

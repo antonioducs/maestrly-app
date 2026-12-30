@@ -31,6 +31,7 @@ import { scrollChatSearchResult } from '@/lib/chat-search-scroll'
 import { subscribeSubagentProfilesChanged } from '@/lib/subagent-catalog-events'
 import { useHostApi, useHostId } from '@/lib/hosts/host-context'
 import { useTurnChangesState } from './TurnChanges'
+import { hostRef } from '../../../shared/assistant-overview'
 import { hostKey, isRemoteHostId } from '../../../shared/host-key'
 import {
   composeReviewHandoff,
@@ -415,9 +416,10 @@ export const ChatView = memo(function ChatView({
   const [midTurnSteering, setMidTurnSteering] = useState(false)
   const [steers, setSteers] = useState<SteerReceipt[]>([])
   const [callFailed, setCallFailed] = useState(false)
+  const callDestination = isRemoteHostId(hostId) ? hostRef(hostId, conversationId) : conversationId
   const callable = useConversationCall(
-    conversationId,
-    visible && !micSlotOverride && !isRemoteHostId(hostId) && !botBlocked && !isRoutineRun,
+    callDestination,
+    visible && !micSlotOverride && !botBlocked && !isRoutineRun,
     workspaceId === null
   )
   // Instructions the turn is known to have taken, even when their receipt was lost on the way back.
@@ -2659,7 +2661,7 @@ export const ChatView = memo(function ChatView({
                   callSlot={
                     callable ? (
                       <ConversationCallButton
-                        conversationId={conversationId}
+                        conversationId={callDestination}
                         disabled={keyMissing}
                         onFailed={setCallFailed}
                       />

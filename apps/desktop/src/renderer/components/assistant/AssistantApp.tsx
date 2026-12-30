@@ -41,7 +41,13 @@ export function AssistantApp() {
   const [status, setStatus] = useState<string | undefined>(undefined)
   const [voiceSettings, setVoiceSettings] = useState<AssistantVoiceSettings | null>(null)
   const locale = (i18n.resolvedLanguage ?? i18n.language).toLowerCase().startsWith('pt') ? 'pt-BR' : 'en'
-  const voice = useVoiceSession({ conversationId: info?.conversationId ?? null, voice: voiceSettings, locale })
+  const [voiceMode, setVoiceMode] = useState(false)
+  const voice = useVoiceSession({
+    voiceMode,
+    conversationId: info?.conversationId ?? null,
+    voice: voiceSettings,
+    locale,
+  })
   const { tap: voiceTap, escape: voiceEscape, callConversation, dismissCall } = voice
   const messages = useVoiceDrafts()
   const [wake, setWake] = useState({ listening: false })
@@ -49,7 +55,6 @@ export function AssistantApp() {
   // The voice screen takes the window from the moment the voice starts, however it started, until the person
   // leaves it; the conversation opens over it as a sheet while the voice goes on in a bar, and so do the voice
   // messages that were not delivered, which open over the chat too.
-  const [voiceMode, setVoiceMode] = useState(false)
   const [sheet, setSheet] = useState<'chat' | 'messages' | null>(null)
   const voiceActive = voice.state !== 'idle' || voice.call !== null
   useEffect(() => {
@@ -64,7 +69,11 @@ export function AssistantApp() {
   const [lastTarget, setLastTarget] = useState<VoiceDraftDestination | null>(null)
   const target = destination?.target
   useEffect(() => {
-    if (target) setLastTarget({ conversationId: target.conversationId, name: target.name })
+    if (target)
+      setLastTarget({
+        conversationId: target.conversationId,
+        name: [target.name, target.hostName].filter(Boolean).join(' · '),
+      })
   }, [target])
   const leaveVoice = useCallback(() => {
     voiceEscape()

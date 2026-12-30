@@ -45,6 +45,7 @@ import {
   acquireChatConversationSlot,
   chatRuntimeState,
   deliverVoiceInstruction,
+  deliverRemoteVoiceInstruction,
   getChatQuestionBroker,
   getChatPermissionBroker,
   isChatConversationRunning,
@@ -56,6 +57,8 @@ import {
   trySteerAssistantMessage,
   unsubscribeChatStream,
 } from '../../src/main/chat/service'
+import { registerRemoteUiTarget } from '../../src/main/remote-ui-targets'
+import { VirtualSender } from '../../src/main/remote-host/server/virtual-sender'
 import { currentHumanTurnOrigin } from '../../src/main/chat/conversation-dispatch-authorization'
 import { setAssistantRoleResolver } from '../../src/main/chat/harness/assistant-role'
 import { getChatMessage, listChatMessages, upsertChatMessage } from '../../src/main/chat/chat-store'
@@ -548,4 +551,25 @@ it('does not recover an accepted voice instruction on stop or after the turn is 
   fail(input.id)
   expect(observe).not.toHaveBeenCalled()
   expect(getChatMessage(conversationId, input.id)?.steering?.status).toBe('failed')
+})
+
+it('only accepts remote voice from a main bridge origin and queues behind a steerable turn', async () => {
+  await running()
+  const sender = new VirtualSender(vi.fn())
+  const remote = sender as unknown as WebContents
+  const input = instruction()
+  const panel = registerRemoteUiTarget(sender, { role: 'panel', convId: conversationId, panel: 'notes' })
+  expect(await deliverRemoteVoiceInstruction(remote, input)).toMatchObject({ status: 'failed' })
+  panel()
+  const detach = registerRemoteUiTarget(sender, { role: 'main' })
+  try {
+    expect(await deliverVoiceInstruction(remote, input)).toMatchObject({ status: 'failed' })
+    expect(await deliverRemoteVoiceInstruction(remote, input)).toEqual({ status: 'queued', messageId: input.id })
+    expect(steer).not.toHaveBeenCalled()
+    expect(h.run).toHaveBeenCalledOnce()
+    expect(chatRuntimeState(conversationId).queuedMessages).toMatchObject([{ id: input.id }])
+  } finally {
+    detach()
+    sender.destroy()
+  }
 })

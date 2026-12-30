@@ -10,6 +10,8 @@ type DraftRow = VoiceInstruction &
     state: 'heard' | 'sending' | 'queued' | 'failed' | 'uncertain'
   }
 
+const tables = ['voice_drafts', 'remote_voice_drafts'] as const
+const tableFor = (conversationId: string) => (conversationId.startsWith('host:') ? tables[1] : tables[0])
 const columns = 'id, conversation_id AS conversationId, target_name AS targetName, text, state, created_at AS createdAt'
 
 /** One instance per desktop process. In-flight state is never replayed automatically after a crash. */
@@ -26,8 +28,10 @@ export class VoiceDrafts {
           SELECT 1 FROM chat_messages m WHERE m.id = voice_drafts.id
             AND m.conversation_id = voice_drafts.conversation_id AND m.role = 'user'
         )`)
-        db.exec("UPDATE voice_drafts SET state = 'uncertain' WHERE state IN ('sending','queued')")
-        db.exec("UPDATE voice_drafts SET state = 'failed' WHERE state = 'heard'")
+        for (const table of tables) {
+          db.exec(`UPDATE ${table} SET state = 'uncertain' WHERE state IN ('sending','queued')`)
+          db.exec(`UPDATE ${table} SET state = 'failed' WHERE state = 'heard'`)
+        }
       })
       this.recovered = true
     }
@@ -36,7 +40,9 @@ export class VoiceDrafts {
 
   list(): VoiceDraft[] {
     const rows = this.db()
-      .prepare(`SELECT ${columns} FROM voice_drafts WHERE state <> 'heard' ORDER BY created_at DESC, rowid DESC`)
+      .prepare(`SELECT ${columns} FROM (
+        SELECT rowid AS position, * FROM voice_drafts UNION ALL SELECT rowid AS position, * FROM remote_voice_drafts
+      ) WHERE state <> 'heard' ORDER BY created_at DESC, position DESC`)
       .all() as unknown as DraftRow[]
     return rows.map(({ state, ...draft }) => ({
       ...draft,
@@ -45,14 +51,18 @@ export class VoiceDrafts {
   }
 
   get(id: string): DraftRow | undefined {
-    return this.db().prepare(`SELECT ${columns} FROM voice_drafts WHERE id = ?`).get(id) as DraftRow | undefined
+    const db = this.db()
+    for (const table of tables) {
+      const row = db.prepare(`SELECT ${columns} FROM ${table} WHERE id = ?`).get(id)
+      if (row) return row as unknown as DraftRow
+    }
   }
 
   private insert(destination: Destination, text: string, state: DraftRow['state']): string {
     const id = randomUUID()
     this.db()
       .prepare(
-        'INSERT INTO voice_drafts (id, conversation_id, target_name, text, state, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        `INSERT INTO ${tableFor(destination.conversationId)} (id, conversation_id, target_name, text, state, created_at) VALUES (?, ?, ?, ?, ?, ?)`
       )
       .run(id, destination.conversationId, destination.targetName, text, state, Date.now())
     return id
@@ -66,19 +76,21 @@ export class VoiceDrafts {
   release(ids: string[], failed: boolean) {
     if (!ids.length) return
     const db = this.db()
-    const update = db.prepare(
-      (failed ? "UPDATE voice_drafts SET state = 'failed'" : 'DELETE FROM voice_drafts') +
-        " WHERE id = ? AND state = 'heard'"
-    )
     transaction(() => {
-      for (const id of ids) update.run(id)
+      for (const table of tables) {
+        const action = failed ? `UPDATE ${table} SET state = 'failed'` : `DELETE FROM ${table}`
+        const update = db.prepare(action + " WHERE id = ? AND state = 'heard'")
+        for (const id of ids) update.run(id)
+      }
     })
     if (failed && ids.length) this.changed()
   }
 
   discard(id: string) {
+    const row = this.get(id)
+    if (!row) return
     const deleted = this.db()
-      .prepare("DELETE FROM voice_drafts WHERE id = ? AND state IN ('failed','uncertain')")
+      .prepare(`DELETE FROM ${tableFor(row.conversationId)} WHERE id = ? AND state IN ('failed','uncertain')`)
       .run(id)
     if (deleted.changes) this.changed()
   }
@@ -108,7 +120,8 @@ export class VoiceDrafts {
     let id = ''
     transaction(() => {
       id = this.insert(destination, text, 'sending')
-      for (const old of ids) db.prepare('DELETE FROM voice_drafts WHERE id = ?').run(old)
+      for (const row of rows)
+        if (row) db.prepare(`DELETE FROM ${tableFor(row.conversationId)} WHERE id = ?`).run(row.id)
     })
     this.changed()
     let result: VoiceReceipt
@@ -117,10 +130,11 @@ export class VoiceDrafts {
     } catch {
       result = { status: 'uncertain', error: 'delivery-unconfirmed' }
     }
+    const table = tableFor(destination.conversationId)
     // A queue notification may already have settled the row before the receipt arrives.
     if (result.status === 'started' || result.status === 'steered')
-      db.prepare("DELETE FROM voice_drafts WHERE id = ? AND state = 'sending'").run(id)
-    else db.prepare("UPDATE voice_drafts SET state = ? WHERE id = ? AND state = 'sending'").run(result.status, id)
+      db.prepare(`DELETE FROM ${table} WHERE id = ? AND state = 'sending'`).run(id)
+    else db.prepare(`UPDATE ${table} SET state = ? WHERE id = ? AND state = 'sending'`).run(result.status, id)
     this.changed()
     return result
   }
@@ -138,13 +152,14 @@ export class VoiceDrafts {
     if (result.changes) this.changed()
   }
 
-  settle(id: string, status: 'started' | 'failed' | 'cancelled') {
-    const action = status === 'failed' ? "UPDATE voice_drafts SET state = 'failed'" : 'DELETE FROM voice_drafts'
-    if (
-      this.db()
-        .prepare(action + " WHERE id = ? AND state IN ('queued','sending')")
-        .run(id).changes
-    )
-      this.changed()
+  settle(id: string, status: 'started' | 'failed' | 'cancelled' | 'uncertain', remote = false) {
+    const table = remote ? tables[1] : tables[0]
+    const db = this.db()
+    const where = " WHERE id = ? AND state IN ('queued','sending')"
+    const result =
+      status === 'failed' || status === 'uncertain'
+        ? db.prepare(`UPDATE ${table} SET state = ?` + where).run(status, id)
+        : db.prepare(`DELETE FROM ${table}` + where).run(id)
+    if (result.changes) this.changed()
   }
 }

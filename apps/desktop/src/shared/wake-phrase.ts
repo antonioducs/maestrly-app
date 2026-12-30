@@ -33,7 +33,7 @@ export function normalizeSpeech(text: string): string[] {
 }
 
 /** 1 minus the edit distance over the longer length. */
-function similarity(a: string, b: string): number {
+export function similarity(a: string, b: string): number {
   if (!a.length && !b.length) return 1
   const row = Array.from({ length: b.length + 1 }, (_, j) => j)
   for (let i = 1; i <= a.length; i++) {

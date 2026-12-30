@@ -1,9 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import {
-  createOverviewService,
-  type LocalPending,
-  type OverviewServiceDeps,
-} from '../../src/main/assistant/overview-service'
+import { createOverviewService, type OverviewServiceDeps } from '../../src/main/assistant/overview-service'
 import { createHostInvoker, HostUnavailableError } from '../../src/main/remote-host/host-invoker'
 
 const NOW = 1_800_000_000_000
@@ -35,15 +31,12 @@ function bot(id: string, patch: Record<string, unknown> = {}) {
   } as never
 }
 
-const none: LocalPending = { permissions: [], questions: [] }
-
 function deps(patch: Partial<OverviewServiceDeps> = {}): OverviewServiceDeps {
   return {
     localWorkspaces: () => [],
     localStandalone: () => [],
     isRunning: () => false,
-    pending: () => none,
-    hasPendingPlan: () => false,
+    pending: () => [],
     hosts: () => [],
     invokeHost: async () => {
       throw new Error('no host')
@@ -64,11 +57,11 @@ it('lists local workspaces and chats, with pending questions and approvals as it
       isRunning: (id) => id === 'fix-login',
       pending: (id) =>
         id === 'chat'
-          ? {
-              permissions: [{ id: 'req-1', toolName: 'bash', title: 'Run a command', preview: 'npm install' }],
-              questions: [{ toolCallId: 'call-9', questions: [{ question: 'Which branch?' }] }],
-            }
-          : none,
+          ? [
+              { itemId: 'question:call-9', need: 'question', summary: 'Which branch?' },
+              { itemId: 'permission:req-1', need: 'approval', summary: 'Run a command: npm install' },
+            ]
+          : [],
     })
   )
   const overview = await service.collect()
@@ -142,7 +135,7 @@ it('reads a remote host and maps its waiting statuses', async () => {
     })
   )
   const overview = await service.collect()
-  expect(calls.sort()).toEqual(['conversation:list-standalone', 'workspace:list'])
+  expect(calls.sort()).toEqual(['chat:pending-snapshot', 'conversation:list-standalone', 'workspace:list'])
   expect(overview.needsYou.map((c) => [c.ref, c.pending[0]?.need])).toEqual([['host:srv/ws:remote-ask', 'question']])
   expect(overview.running.map((c) => c.ref)).toEqual(['host:srv/ws:remote-run'])
   expect(overview.hosts.map((h) => h.state)).toEqual(['online', 'offline'])
@@ -187,7 +180,15 @@ it('turns a bot inbox into items that need the person and shows offline bot serv
     expect.objectContaining({
       ref: 'bot:vps:reviewer',
       activity: 'waiting for approval: Run npm test',
-      pending: [{ itemId: 'permission:perm-1', need: 'approval', summary: 'Run npm test' }],
+      pending: [
+        {
+          itemId: 'permission:perm-1',
+          need: 'approval',
+          summary: 'Run npm test',
+          revision: expect.any(String),
+          detail: { kind: 'permission', tool: '', preview: '', title: 'Run npm test' },
+        },
+      ],
     }),
   ])
   expect(overview.hosts).toEqual([
@@ -203,4 +204,40 @@ it('refuses to reach a host without the main window', async () => {
   })
   await expect(invoker.invoke('srv/ws', 'workspace:list', [])).rejects.toBeInstanceOf(HostUnavailableError)
   await expect(invoker.invoke('srv/ws', 'workspace:list', [])).rejects.toThrow('No window can reach the host.')
+})
+
+it('keeps all fields, custom input and version on a paired host even when the status is idle', async () => {
+  const fields = [
+    { question: 'Branch?', options: [{ label: 'Dev' }] },
+    { question: 'Notes?', options: [] },
+  ]
+  const service = createOverviewService(
+    deps({
+      hosts: () => [{ id: 'srv/ws', label: 'Home', state: 'online' }],
+      invokeHost: async <T>(_id: string, channel: string) =>
+        (channel === 'chat:pending-snapshot'
+          ? {
+              version: 1,
+              items: [
+                {
+                  conversationId: 'remote',
+                  workspace: null,
+                  name: 'Release',
+                  itemId: 'question:q',
+                  revision: 'v',
+                  detail: { kind: 'question', fields },
+                },
+              ],
+            }
+          : channel === 'workspace:list'
+            ? []
+            : [conversation('remote', { name: 'Release', scope: 'standalone' })]) as T,
+    })
+  )
+  expect((await service.collect()).needsYou).toMatchObject([
+    {
+      ref: 'host:srv/ws:remote',
+      pending: [{ itemId: 'question:q', revision: 'v', summary: 'Branch?', detail: { kind: 'question', fields } }],
+    },
+  ])
 })

@@ -68,7 +68,13 @@ export function realtimeQuestion(pending: PendingChatQuestion, locale: Supported
     toolCallId: pending.toolCallId,
     question: toSpeakable((only?.question ?? '').split(/\n\s*\n/)[0], locale),
     options: only?.options.map((option) => option.label) ?? [],
-    ...(!only || rest.length || only.multiSelect || only.isSecret || only.clickOnly || !only.options.length
+    ...(!only ||
+    rest.length ||
+    only.multiSelect ||
+    only.isSecret ||
+    only.clickOnly ||
+    only.ownerApproval ||
+    !only.options.length
       ? { clickOnly: true }
       : {}),
   }

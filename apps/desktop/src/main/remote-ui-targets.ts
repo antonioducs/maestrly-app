@@ -24,6 +24,8 @@ export function registerRemoteUiTarget(target: RemoteUiTarget, meta: RemoteUiTar
 
 export const isRemoteUiTarget = (value: unknown): boolean => targets.has(value as RemoteUiTarget)
 
+export const isRemoteMain = (value: unknown): boolean => targets.get(value as RemoteUiTarget)?.role === 'main'
+
 export function sendToRemoteUiTargets(
   match: (meta: RemoteUiTargetMeta) => boolean,
   channel: string,

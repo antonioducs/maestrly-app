@@ -5,31 +5,18 @@ import type { Conversation } from '../../../shared/conversation'
 import { resolveChatBehavior } from '../../../shared/conversation-experience'
 import type { MaestroSwarmTask } from '../../../shared/maestro-swarm'
 import { toSpeakable } from '../../../shared/speakable'
-import type { VoiceTarget } from '../../../shared/voice-chat'
-import { normalizeSpeech } from '../../../shared/wake-phrase'
-import { botPublicText } from '../../bot/projection'
+import { voiceOptionRef, type VoiceTarget } from '../../../shared/voice-chat'
 import { getMainLocale } from '../../i18n'
-import { redactTokens } from '../../pii-scrub'
+import { voiceExcerpt } from './voice-excerpt'
+import { remoteVoiceCatalog, remoteVoiceTarget } from './voice-remote'
+import { Match, spokenMatcher } from './voice-match'
 
-const UNAVAILABLE = 'No available local conversation matches that destination.'
+export { voiceExcerpt }
+
+const UNAVAILABLE =
+  'Call unchanged. No available conversation matches. Check the computer connection and voice support.'
 const MAX_OPTIONS = 6
 const MAX_STATUS = 6000
-
-/** Redact before clipping, including free text in titles, questions and Maestro notes. */
-export function voiceExcerpt(value: string, limit: number): string {
-  if (!(limit >= 1)) return ''
-  const safe = redactTokens(botPublicText(value.slice(0, 4096)))
-    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, '[redacted]')
-    .replace(
-      /(?:password|passwd|pwd|senha|secret|token|api[ _-]?key|authorization|credential|cookie)["']?\s*(?:[:=]|is\b|é(?=\s))[\s\S]*/i,
-      '[redacted]'
-    )
-    .replace(/\b(?:gh[pousr]_|github_pat_|xox[baprs]-|AKIA|eyJ)[\w.=-]+/g, '[redacted]')
-    .replace(/\b[A-Za-z0-9_+/-]{40,}={0,2}/g, '[redacted]')
-    .replace(/[\s\p{Cc}\p{Cf}\p{Cs}]+/gu, ' ')
-    .trim()
-  return safe.length > limit ? safe.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : safe
-}
 
 function prose(value: string, limit: number): string {
   return voiceExcerpt(toSpeakable(value.slice(0, 4096), getMainLocale()), limit)
@@ -79,61 +66,153 @@ function targetFor(conversation: Conversation, workspaceName: string | null): Vo
   }
 }
 
+export async function localVoiceTarget(id: string, assistantId?: string) {
+  const { store, allowed } = await localAccess()
+  const c = store.getConversation(id)
+  if (!allowed(c) || c.id === assistantId) return
+  const workspace = c.scope === 'project' ? store.getWorkspace(c.workspaceId) : null
+  if (workspace !== undefined) return targetFor(c, workspace?.name ?? null)
+}
+
+/** A host exposes only callable chats and clipped titles. The spoken query stays on the calling computer. */
+export async function localVoiceCatalog() {
+  const { store, allowed } = await localAccess()
+  const rows: (VoiceTarget & { branch: string | null })[] = []
+  function add(c: Conversation, workspace: string | null) {
+    if (allowed(c)) rows.push({ ...targetFor(c, workspace), branch: c.branch ? voiceExcerpt(c.branch, 100) : null })
+  }
+  for (const workspace of store.listWorkspaces()) {
+    for (const c of store.listConversations(workspace.id)) add(c, workspace.name)
+  }
+  for (const c of store.listStandaloneConversations()) add(c, null)
+  return rows
+}
+
 /** An explicit ID is authoritative. Never fall back to a similarly named conversation if it went away. */
 export async function resolveVoiceTarget(
   input: { conversationId?: string; query?: string },
   assistantId: string
-): Promise<{ target: VoiceTarget } | { error: string; options?: string[] }> {
+): Promise<{ target: VoiceTarget } | { error: string; options?: string[]; unmatched?: true }> {
   const query = (input.conversationId ?? input.query)?.trim()
   if (!query) return { error: UNAVAILABLE }
   const needle = fold(query)
   if (!needle) return { error: UNAVAILABLE }
 
-  // The overview gives the voice refs such as local:<id>. Never reinterpret a host or bot ref as a name.
-  const ref = input.conversationId === undefined && /^(local|host|bot):/i.test(query)
-  const parsed = ref ? parseOverviewRef(query) : null
-  if (ref && parsed?.kind !== 'local') return { error: UNAVAILABLE }
-  const { store, allowed } = await localAccess()
-  const exact = store.getConversation(parsed?.kind === 'local' ? parsed.conversationId : query)
-  if (input.conversationId !== undefined || ref || exact) {
-    if (!allowed(exact) || exact.id === assistantId) return { error: UNAVAILABLE }
-    const workspace = exact.scope === 'project' ? store.getWorkspace(exact.workspaceId) : null
-    if (workspace === undefined) return { error: UNAVAILABLE }
-    return { target: targetFor(exact, workspace?.name ?? null) }
+  // Never reinterpret a disconnected computer, a bot or an old option as a local name.
+  const option = input.conversationId === undefined && voiceOptionRef(query)
+  const ref = option || query
+  if (/^(local|host|bot):/i.test(ref)) {
+    const parsed = parseOverviewRef(ref)
+    if (!parsed || parsed.kind === 'bot') return { error: UNAVAILABLE }
+    const target =
+      parsed.kind === 'host' ? await remoteVoiceTarget(ref) : await localVoiceTarget(parsed.conversationId, assistantId)
+    return target ? { target } : { error: UNAVAILABLE }
   }
+  if (input.conversationId !== undefined || /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(query)) {
+    const target = await localVoiceTarget(query, assistantId)
+    return target ? { target } : { error: UNAVAILABLE }
+  }
+  const { store, allowed } = await localAccess()
+  if (store.getConversation(query)) {
+    const target = await localVoiceTarget(query, assistantId)
+    return target ? { target } : { error: UNAVAILABLE }
+  }
+  const hosts = await remoteVoiceCatalog()
 
   // A workspace can contain its Maestro and several workers. Keep the spoken role as a constraint.
   const maestroQuery = /^(?:o |the )?maestro (?:do |da |de |for |of )?(.+)$/.exec(needle)?.[1]
-  const matches: { target: VoiceTarget; label: string; exact: boolean }[] = []
-  let hasExactMatch = false
-  function consider(c: Conversation, workspaceName: string | null) {
-    const fields = [c.name, workspaceName, c.branch].filter((s): s is string => !!s)
-    const label = fields.map((s) => voiceExcerpt(s, 100)).join(' — ')
-    // A spoken branch such as "voice chat" may be written as feat/voice-chat.
-    const terms = [...fields, fields.join(' ')].map(fold)
-    terms.push(normalizeSpeech(fields.join(' ')).join(' '))
-    const literal = query === `${label} (${c.id})` || needle === fold(label) || terms.includes(needle)
-    if (!literal && maestroQuery && c.experience !== 'maestro') return
-    const search = maestroQuery ?? needle
-    const exact = literal || terms.includes(search)
-    // A locked exact match must not silently redirect the call to a partial match.
-    if (exact) hasExactMatch = true
-    else if (hasExactMatch || !terms.some((term) => term.includes(search))) return
-    if (c.id !== assistantId && allowed(c)) matches.push({ target: targetFor(c, workspaceName), label, exact })
+  const search = maestroQuery ?? needle
+  // A spoken computer name constrains the search even when that computer cannot answer.
+  const named = hosts.flatMap(({ label }) => {
+    const computer = fold(label)
+    if (search === computer) return [{ label, rest: '' }]
+    if (search.endsWith(' ' + computer))
+      return [
+        {
+          label,
+          rest: search
+            .slice(0, -computer.length)
+            .trim()
+            .replace(/ (?:no|na|em|on|in|at)$/, ''),
+        },
+      ]
+    if (search.startsWith(computer + ' ')) return [{ label, rest: search.slice(computer.length).trim() }]
+    return []
+  })
+  const choices: { target: VoiceTarget; label: string }[] = []
+  let best: number = Match.None
+  function considerFor(term: string) {
+    const matchSpeech = spokenMatcher(term)
+    return (target: VoiceTarget, branch?: string | null, eligible = () => true) => {
+      const fields = [target.name, target.workspaceName, branch].filter((s): s is string => !!s)
+      const label = [target.name, target.workspaceName, target.hostName, branch]
+        .filter((s): s is string => !!s)
+        .map((s) => voiceExcerpt(s, 60))
+        .join(' — ')
+      const terms = [...fields, fields.join(' ')].map(fold)
+      const literal =
+        query === `${label} (${target.conversationId})` || needle === fold(label) || terms.includes(needle)
+      if (!literal && maestroQuery && !target.maestro) return
+      const match =
+        literal || terms.includes(term)
+          ? Match.Exact
+          : !term
+            ? Match.Suggest
+            : matchSpeech(target.name, target.workspaceName, branch)
+      if (!match || match < best) return
+      // A locked exact match must not redirect to a partial match.
+      if (match > best) {
+        best = match
+        choices.length = 0
+      }
+      if (eligible()) choices.push({ target, label })
+    }
   }
-  for (const workspace of store.listWorkspaces()) {
-    for (const c of store.listConversations(workspace.id)) consider(c, workspace.name)
+  const consider = considerFor(search)
+  if (!named.length) {
+    function local(c: Conversation, workspace: string | null) {
+      consider(targetFor(c, workspace), c.branch, () => c.id !== assistantId && allowed(c))
+    }
+    for (const workspace of store.listWorkspaces()) {
+      for (const c of store.listConversations(workspace.id)) local(c, workspace.name)
+    }
+    for (const c of store.listStandaloneConversations()) local(c, null)
   }
-  for (const c of store.listStandaloneConversations()) consider(c, null)
+  for (const host of hosts) {
+    const name = named.find((n) => n.label === host.label)
+    if (!host.targets || (named.length && !name)) continue
+    const match = name ? considerFor(name.rest) : consider
+    for (const { target, branch } of host.targets) match(target, branch)
+  }
 
-  const choices = hasExactMatch ? matches.filter((m) => m.exact) : matches
-  if (!choices.length) return { error: UNAVAILABLE }
-  if (choices.length === 1) return { target: choices[0].target }
+  // A named computer or a locked match is a real destination even when unavailable.
+  if (!choices.length) {
+    if (!named.length && best === Match.None) return { error: UNAVAILABLE, unmatched: true }
+    return { error: UNAVAILABLE }
+  }
+  // An unreachable host may have the same name. Require an explicit choice before using another computer.
+  const incomplete = hosts.some(
+    (host) => !host.targets && (!named.length || named.some((item) => item.label === host.label))
+  )
+  if (choices.length === 1 && best !== Match.Suggest) {
+    const { target } = choices[0]
+    if (!incomplete || (!target.hostName && best === Match.Exact)) return { target }
+  }
   const options = choices.slice(0, MAX_OPTIONS).map(({ label, target }) => {
+    if (incomplete || choices.some((m) => m.target.hostName)) {
+      const id = target.hostName ? target.conversationId : 'local:' + target.conversationId
+      const location = target.hostName ? '' : ' — this computer'
+      return `${label.slice(0, Math.max(0, 297 - id.length - location.length))}${location} (${id})`
+    }
     const duplicate = choices.some((m) => m.target !== target && fold(m.label) === fold(label))
     return duplicate ? `${label} (${target.conversationId})` : label
   })
-  return { error: 'Several local conversations match. Ask the person to clarify the destination.', options }
+  return {
+    error: incomplete
+      ? 'Call unchanged. Some computers are offline or do not support voice. Confirm an available destination or wait for the other computer.'
+      : 'Call unchanged. Ask the person to choose or clarify the computer, conversation and workspace before transferring.',
+    options,
+  }
 }
 
 type Access = Awaited<ReturnType<typeof localAccess>>
@@ -241,7 +320,7 @@ export async function voiceConversationStatus(target: VoiceTarget): Promise<stri
       ...needs(id, runtime.pendingQuestions.length, runtime.pendingPermissions.length, plans.getPending),
       onCard: runtime.pendingQuestions
         .flatMap((card) => card.questions)
-        .filter((question) => !question.isSecret && !question.clickOnly)
+        .filter((question) => !question.isSecret && !question.clickOnly && !question.ownerApproval)
         .slice(0, 2)
         .map((question) => prose(question.question, 160)),
     },

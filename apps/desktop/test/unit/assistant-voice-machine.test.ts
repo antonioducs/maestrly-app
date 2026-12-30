@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { tFor } from '../../src/shared/i18n'
 import {
   createVoiceMachine,
-  questionPrompt,
+  missingQuestion,
+  requestsPending,
+  shouldPollPending,
   type VoiceEffect,
   type VoiceEvent,
   type VoiceMachine,
@@ -178,12 +179,11 @@ describe('voice machine', () => {
 
 describe('answering a card by voice', () => {
   const card: VoiceEvent = {
-    type: 'question',
-    toolCallId: 'call-1',
+    type: 'pending',
+    id: 'step',
+    localQuestion: { conversationId: 'assistant', toolCallId: 'call-1' },
     speech: 'Mandar isto para “Deploy”? Diga Mandar ou Cancelar.',
-    retry: 'Não entendi. Toque numa opção.',
-    options: ['Mandar', 'Cancelar'],
-    answerable: true,
+    standalone: false,
   }
   const heard = (text: string): VoiceEvent[] => [
     { type: 'speech-queue-empty' },
@@ -191,27 +191,30 @@ describe('answering a card by voice', () => {
     { type: 'transcribed', text },
   ]
 
-  it('reads the card, listens once and answers with the option said', () => {
+  it('reads the card, listens once and gives main the exact transcript and prompt id', () => {
     const { machine, effects, states } = run([...asked, card, ...heard('pode mandar')])
     expect(states.slice(3)).toEqual(['speaking', 'listening', 'transcribing', 'thinking'])
     expect(effects.slice(3)).toEqual([
       { speak: 'Mandar isto para “Deploy”? Diga Mandar ou Cancelar.' },
       'start-mic',
       'stop-mic',
-      { answer: { toolCallId: 'call-1', label: 'Mandar' } },
+      { pendingId: 'step', text: 'pode mandar' },
     ])
     expect(machine.question).toBeNull()
   })
 
-  it('says it did not understand and leaves the card when the answer names no option', () => {
-    const { machine, effects } = run([...asked, card, ...heard('talvez amanhã'), { type: 'speech-queue-empty' }])
-    expect(effects.at(-1)).toEqual({ speak: 'Não entendi. Toque numa opção.' })
-    expect(effects.some((effect) => typeof effect === 'object' && 'answer' in effect)).toBe(false)
-    expect(machine.state).toBe('thinking')
+  it('keeps ambiguous speech out of the chat and leaves interpretation to the live dialog', () => {
+    const { effects } = run([...asked, card, ...heard('talvez amanhã')])
+    expect(effects.slice(3)).toEqual([
+      { speak: card.speech },
+      'start-mic',
+      'stop-mic',
+      { pendingId: 'step', text: 'talvez amanhã' },
+    ])
   })
 
-  it('reads an approval without listening: the card takes the click', () => {
-    const approval = { ...card, speech: 'Aprovar isto em “Deploy”? Confirme no card.', options: [], answerable: false }
+  it('reads a protected notification without listening: the card takes the click', () => {
+    const approval = { ...card, id: undefined, speech: 'Aprovar isto em “Deploy”? Confirme no card.' }
     const { machine, effects } = run([...asked, approval, { type: 'speech-queue-empty' }])
     expect(effects.slice(3)).toEqual([{ speak: 'Aprovar isto em “Deploy”? Confirme no card.' }])
     expect(machine.state).toBe('thinking')
@@ -222,7 +225,7 @@ describe('answering a card by voice', () => {
       ...asked,
       card,
       { type: 'speech-queue-empty' },
-      { type: 'question-gone', toolCallId: 'call-1' },
+      { type: 'question-gone', id: 'step' },
       delta('Mandei para o Deploy. '),
     ])
     expect(effects).toContain('cancel-mic')
@@ -230,41 +233,69 @@ describe('answering a card by voice', () => {
     expect(machine.state).toBe('speaking')
   })
 
-  it('goes back to the turn when it hears nothing, and ignores a card outside a voice session', () => {
+  it('returns to the turn on silence and ignores a card with automatic reading disabled', () => {
     const silent = run([...asked, card, { type: 'speech-queue-empty' }, { type: 'no-speech' }])
     expect(silent.machine).toMatchObject({ state: 'thinking', question: null })
     expect(silent.effects).toContainEqual({ notice: 'no-speech' })
-    expect(run([card]).effects).toEqual([])
     expect(run([...asked, card], { autoSpeak: false }).effects.at(-1)).toEqual({ submit: '🎙 como estão as coisas?' })
   })
 
-  it('builds what it says from the card', () => {
-    const t = tFor('pt-BR', 'ui')
-    const confirm = {
-      messageId: 'm',
-      toolCallId: 'c',
-      questions: [
-        {
-          header: 'Assistente',
-          question: 'Mandar isto para “Deploy”?\n\nRode os testes **agora**.',
-          options: [{ label: 'Mandar' }, { label: 'Liberar o resto deste pedido' }, { label: 'Cancelar' }],
-        },
+  it('matches only the active local card and cancels an in-flight transcription on removal', () => {
+    const { machine } = run([...asked, card, { type: 'speech-queue-empty' }, { type: 'speech-end' }])
+    expect(missingQuestion(machine, 'other', [])).toBe(false)
+    expect(missingQuestion(machine, 'assistant', [{ toolCallId: 'call-1' }])).toBe(false)
+    expect(missingQuestion(machine, 'assistant', [{ toolCallId: 'new' }])).toBe(true)
+    expect(voiceReducer(machine, { type: 'question-gone', id: 'old' }).next).toBe(machine)
+    const cancelled = run(
+      [
+        { type: 'question-gone', id: 'step' },
+        { type: 'transcribed', text: 'Mandar' },
       ],
-    }
-    expect(questionPrompt(confirm, t, 'pt-BR')).toEqual({
-      speech: 'Mandar isto para “Deploy”? Diga Mandar, Liberar o resto deste pedido ou Cancelar.',
-      options: ['Mandar', 'Liberar o resto deste pedido', 'Cancelar'],
-      answerable: true,
-    })
-    const approval = { ...confirm, questions: [{ ...confirm.questions[0], clickOnly: true }] }
-    expect(questionPrompt(approval, t, 'pt-BR')).toMatchObject({
-      speech: 'Mandar isto para “Deploy”? Confirme no card.',
-      answerable: false,
-    })
-    const multi = { ...confirm, questions: [confirm.questions[0], confirm.questions[0]] }
-    expect(questionPrompt(multi, tFor('en', 'ui'), 'en')).toMatchObject({
-      speech: 'Mandar isto para “Deploy”? Answer it in the card.',
-      answerable: false,
-    })
+      machine
+    )
+    expect(cancelled.effects).toEqual(['cancel-mic'])
+    expect(cancelled.machine.question).toBeNull()
+    expect(cancelled.machine.state).toBe('thinking')
   })
+
+  it('stops a removed standalone prompt before opening the microphone', () => {
+    const { machine, effects } = run([
+      { ...card, standalone: true },
+      { type: 'question-gone', id: 'step' },
+      { type: 'speech-queue-empty' },
+    ])
+    expect(machine.state).toBe('idle')
+    expect(effects).toEqual([{ speak: card.speech }, 'stop-prompt'])
+  })
+
+  it('keeps reading a followed turn after the idle polling window, including while a prompt is open', () => {
+    const { machine } = run(asked)
+    expect(shouldPollPending(machine, false, 60000, 190000)).toBe(false)
+    expect(shouldPollPending(machine, true, 60000, 190000)).toBe(true)
+    const listening = run([card, { type: 'speech-queue-empty' }], machine)
+    expect(listening.effects).toEqual([{ speak: card.speech }, 'start-mic'])
+    expect(shouldPollPending(listening.machine, false, 60000, 190000)).toBe(true)
+  })
+
+  it('sends prose replies normally except during the short guard after a prompt', () => {
+    const recent = { until: 8000, options: ['Start', 'Cancel'] }
+    for (const reply of ['sim', 'yes', 'pode iniciar', 'Start']) {
+      expect(requestsPending(reply, undefined, 0)).toBe(false)
+      expect(requestsPending(reply, recent, 7999)).toBe(true)
+      expect(requestsPending(reply, recent, 8000)).toBe(false)
+    }
+    expect(requestsPending('Cria outra conversa', recent, 1)).toBe(false)
+    expect(requestsPending('Pendências', undefined, 1)).toBe(true)
+  })
+})
+
+it('routes a tap-mode answer only to the announced prompt after the original turn ended', () => {
+  const { effects } = run([
+    { type: 'pending', id: 'step', speech: 'Which branch?', standalone: true },
+    { type: 'turn-ended' },
+    { type: 'speech-queue-empty' },
+    { type: 'speech-end' },
+    { type: 'transcribed', text: 'Dev' },
+  ])
+  expect(effects).toEqual([{ speak: 'Which branch?' }, 'start-mic', 'stop-mic', { pendingId: 'step', text: 'Dev' }])
 })

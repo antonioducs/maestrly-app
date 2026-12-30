@@ -11,12 +11,11 @@ import {
   type OverviewPlace,
   type OverviewWorkspace,
   matchesOverviewQuery,
-  overviewSummary,
   summarizeOverview,
 } from '../../shared/assistant-overview'
 import type { Conversation } from '../../shared/conversation'
 import type { HostId } from '../../shared/host-key'
-import { botRequestKind, botRequestSummary } from '../../shared/inbox-kind'
+import { fleetItem, overviewItem, remoteSnapshot } from './pending-data'
 import type { HostInvoker } from '../remote-host/host-invoker'
 
 export const OVERVIEW_HOST_TIMEOUT_MS = 3_000
@@ -25,11 +24,6 @@ interface WorkspaceWithConversations {
   id: string
   name: string
   conversations: Conversation[]
-}
-
-export interface LocalPending {
-  permissions: Array<{ id: string; toolName: string; title: string; preview?: string }>
-  questions: Array<{ toolCallId: string; questions: Array<{ question: string }> }>
 }
 
 export interface OverviewFleetClient {
@@ -43,8 +37,7 @@ export interface OverviewServiceDeps {
   localWorkspaces(): WorkspaceWithConversations[]
   localStandalone(): Conversation[]
   isRunning(conversationId: string): boolean
-  pending(conversationId: string): LocalPending
-  hasPendingPlan(conversationId: string): boolean
+  pending(conversationId: string): OverviewPending[]
   /** Remote workspaces hosts this computer knows. */
   hosts(): Array<{ id: HostId; label: string; state: string }>
   invokeHost: HostInvoker['invoke']
@@ -52,28 +45,7 @@ export interface OverviewServiceDeps {
   now(): number
 }
 
-/** Item ids `respond_pending` takes: the kind of request and its id where it lives. */
-export const pendingItemId = (kind: 'permission' | 'question' | 'help', id: string): string => `${kind}:${id}`
-
-function localPending(deps: OverviewServiceDeps, conversation: Conversation): OverviewPending[] {
-  const { permissions, questions } = deps.pending(conversation.id)
-  const out: OverviewPending[] = [
-    ...questions.map((question) => ({
-      itemId: pendingItemId('question', question.toolCallId),
-      need: 'question' as const,
-      summary: overviewSummary(question.questions[0]?.question),
-    })),
-    ...permissions.map((permission) => ({
-      itemId: pendingItemId('permission', permission.id),
-      need: 'approval' as const,
-      summary: overviewSummary(permission.preview ? `${permission.title}: ${permission.preview}` : permission.title),
-    })),
-  ]
-  if (deps.hasPendingPlan(conversation.id)) out.push({ itemId: '', need: 'plan', summary: '' })
-  return out
-}
-
-/** A remote host's conversation only tells what it waits for by its status: answer it in the app. */
+/** Hosts without a compatible snapshot can still report that a conversation needs attention. */
 function statusPending(conversation: Conversation): OverviewPending[] {
   if (conversation.status === 'asking') return [{ itemId: '', need: 'question', summary: '' }]
   if (conversation.status === 'waiting') return [{ itemId: '', need: 'approval', summary: '' }]
@@ -122,16 +94,6 @@ export function describeBotActivity(activity: FleetActivity | null): string | nu
   }
 }
 
-function botPending(item: FleetInboxItem): OverviewPending {
-  const kind = botRequestKind(item)
-  const need = kind === 'approval' ? 'approval' : 'question'
-  return {
-    itemId: pendingItemId(item.interaction.kind, item.interaction.id),
-    need,
-    summary: overviewSummary(botRequestSummary(item)),
-  }
-}
-
 /** A bot of a paired server as the overview shows it, with the requests of its that wait for the person. */
 export function toOverviewBot(
   serverId: string,
@@ -146,7 +108,7 @@ export function toOverviewBot(
     place: { kind: 'bot-server', serverId, serverName },
     status: bot.status,
     activity: describeBotActivity(bot.activity),
-    pending: inbox.filter((item) => item.botId === bot.id).map(botPending),
+    pending: inbox.filter((item) => item.botId === bot.id).map((item) => overviewItem(fleetItem(item, bot.name))),
     runningRoutine: bot.runningRun?.title ?? null,
   }
 }
@@ -161,7 +123,7 @@ export function createOverviewService(deps: OverviewServiceDeps) {
       const item = overviewConversation(conversation, place, workspaceName, {
         ref: localRef(conversation.id),
         running: deps.isRunning(conversation.id),
-        pending: localPending(deps, conversation),
+        pending: deps.pending(conversation.id),
       })
       conversations.push(item)
       return item
@@ -187,9 +149,10 @@ export function createOverviewService(deps: OverviewServiceDeps) {
     }
     try {
       const opts = { timeoutMs: OVERVIEW_HOST_TIMEOUT_MS }
-      const [workspaceList, standalone] = await Promise.all([
+      const [workspaceList, standalone, snapshot] = await Promise.all([
         deps.invokeHost<WorkspaceWithConversations[] | null>(host.id, 'workspace:list', [false], opts),
         deps.invokeHost<Conversation[] | null>(host.id, 'conversation:list-standalone', [false], opts),
+        remoteSnapshot(deps.invokeHost, host.id).catch(() => null),
       ])
       const conversations: OverviewConversation[] = []
       const workspaces: OverviewWorkspace[] = []
@@ -198,7 +161,9 @@ export function createOverviewService(deps: OverviewServiceDeps) {
         const item = overviewConversation(conversation, place, workspaceName, {
           ref: hostRef(host.id, conversation.id),
           running: conversation.status === 'working',
-          pending: statusPending(conversation),
+          pending: snapshot
+            ? snapshot.filter((p) => p.conversationId === conversation.id).map(overviewItem)
+            : statusPending(conversation),
         })
         conversations.push(item)
         return item
@@ -214,7 +179,15 @@ export function createOverviewService(deps: OverviewServiceDeps) {
         })
       }
       for (const conversation of standalone ?? []) add(conversation, null)
-      return { conversations, workspaces, state: { place, state: 'online' } as OverviewHostState }
+      return {
+        conversations,
+        workspaces,
+        state: {
+          place,
+          state: 'online',
+          ...(!snapshot && { error: 'Pending details unavailable. Check the connection and host version.' }),
+        } as OverviewHostState,
+      }
     } catch (error) {
       return {
         conversations: [],

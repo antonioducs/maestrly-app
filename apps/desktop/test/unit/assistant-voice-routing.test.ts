@@ -73,6 +73,35 @@ describe('local voice transfers', () => {
     })
   })
 
+  it('uses both names, in either order, across punctuation, spelling and workspace suffixes', async () => {
+    const project = makeWorkspace({ name: 'open-wyd-go' })
+    const main = makeConversation(project.id, { name: 'main', status: 'working' })
+    makeConversation(project.id, { name: 'Release' })
+    makeConversation(makeWorkspace({ name: 'Shop' }).id, { name: 'main' })
+    for (const query of ['main do Open WYD', 'main in Open W Y D', 'Open WYD main', 'main wyd']) {
+      expect(await byName(query)).toEqual(await byId(main.id))
+    }
+    expect(await byName('main')).toMatchObject({
+      options: expect.arrayContaining([expect.stringContaining('open-wyd-go'), expect.stringContaining('Shop')]),
+    })
+    const uncertain = await byName('main loop em Widget')
+    expect(uncertain).toMatchObject({
+      error: expect.any(String),
+      options: expect.arrayContaining([expect.stringContaining('open-wyd-go'), expect.stringContaining('Shop')]),
+    })
+    expect(uncertain).not.toHaveProperty('target')
+  })
+
+  it('asks even for a single phonetic or damaged match, and accepts the clarified label', async () => {
+    const chat = makeConversation(makeWorkspace({ name: 'Phoenix' }).id, { name: 'Checkout' })
+    for (const query of ['F o e n i x', 'Foenix', 'checkaut', 'Checkout in an unknown project']) {
+      const result = await byName(query)
+      expect(result).not.toHaveProperty('target')
+      if (!('error' in result) || !result.options) throw new Error('Expected a clarification')
+      expect(await byName(result.options[0])).toEqual(await byId(chat.id))
+    }
+  })
+
   it('keeps a requested Maestro distinct from the workers in its workspace', async () => {
     const ws = makeWorkspace({ name: 'Checkout' })
     makeConversation(ws.id, { name: 'API' })
