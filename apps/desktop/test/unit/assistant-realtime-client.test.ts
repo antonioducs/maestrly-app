@@ -402,6 +402,24 @@ describe('Realtime turn integrity', () => {
     expect(api.assistantRealtimeTool.mock.calls[1][0].heard).toEqual(['overview'])
   })
 
+  it('does not send open before create when the second instruction transcribes first', async () => {
+    const { api, started } = setup(project)
+    await started
+    commit('first')
+    call('ask_assistant', 'create')
+    commit('second')
+    call('ask_assistant', 'open')
+    complete('second', 'Open it')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).not.toHaveBeenCalled()
+    complete('first', 'Create the PDF')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool.mock.calls.map(([input]) => input.heard)).toEqual([
+      ['Create the PDF'],
+      ['Open it'],
+    ])
+  })
+
   it('does not let a late result speak over the person or a new response', async () => {
     const { api, started, last } = setup(project)
     await started

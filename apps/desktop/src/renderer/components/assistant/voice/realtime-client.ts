@@ -164,6 +164,8 @@ export async function startRealtimeClient(opts: {
   let route: VoiceRoute | undefined
   let unsubscribe: (() => void) | undefined
   const input = new RealtimeInput()
+  // Order actionable speech by its audio turn. Status queries and agent execution never block the microphone.
+  let instructionReady = Promise.resolve()
   const history = new RealtimeHistory()
   const partial = new Map<string, string>()
   const seenCalls = new Set<string>()
@@ -303,6 +305,7 @@ export async function startRealtimeClient(opts: {
   const switchRoute = (next: NonNullable<ReturnType<typeof handoffResult>>, announce: boolean) => {
     interrupt()
     input.clear()
+    instructionReady = Promise.resolve()
     confirmation = undefined
     history.reset(sendBoundary)
     sendBoundary({ type: 'input_audio_buffer.clear' })
@@ -336,8 +339,12 @@ export async function startRealtimeClient(opts: {
     tools.set(callId, work)
     opts.onTool?.(tool)
     refresh()
-    const batch = fromButton ? [] : await input.take()
-    if (work.pending && !fromButton) await work.pending.done
+    const words = fromButton ? Promise.resolve([]) : input.take()
+    if (name === 'ask_assistant') {
+      instructionReady = Promise.all([instructionReady, words, work.pending?.done]).then(() => undefined)
+      await instructionReady
+    } else if (work.pending && !fromButton) await work.pending.done
+    const batch = await words
     if (closed || (!tools.has(callId) && !work.silent) || source !== route) return
     if (transferring) {
       tools.delete(callId)
