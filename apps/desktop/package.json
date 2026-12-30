@@ -87,7 +87,7 @@
     "highlight.js": "^11.13.0",
     "i18next": "^27.2.15",
     "lucide-react": "^1.94.0",
-    "mermaid": "^12.3.0",
+    "mermaid": "^13.0.0",
     "node-forge": "1.5.0",
     "node-pty": "1.1.0",
     "parse5": "8.1.1",
