@@ -272,3 +272,97 @@ test('the voice takes the assistant window, with the conversation one key away',
   await expect(assistant.getByRole('button', { name: 'Call again' })).toBeVisible()
   await api(page, 'setAssistantSettings', { voice: { mode: 'agent' } })
 })
+
+test('the first request to listen is heard, though the window is still opening', async ({ session }) => {
+  const { app, page } = session
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow', true)
+  const assistant = await opened
+  await expect(assistant.locator('[data-voice-stage]')).toBeVisible()
+  // The microphone is on, not just the screen, and stays on once the assistant's conversation loads.
+  const main = assistant.locator('[data-voice-stage] [data-voice-main]')
+  await expect(main).not.toHaveAttribute('data-voice-main', 'idle')
+  await expect(assistant.locator('[data-assistant-chat]')).toBeAttached()
+  await assistant.waitForTimeout(300)
+  await expect(main).not.toHaveAttribute('data-voice-main', 'idle')
+})
+
+test('a chat calls itself by voice in the assistant window; messages nobody confirmed wait there', async ({
+  session,
+}) => {
+  const { app, page } = session
+  // What the two windows ask of the main process is under test, not the call itself: that needs OpenAI.
+  await app.evaluate(({ ipcMain }) => {
+    const voice = {
+      calls: [] as unknown[],
+      retries: [] as unknown[],
+      drafts: [
+        { id: 'd1', status: 'failed', text: 'Rerun the tax tests' },
+        { id: 'd2', status: 'uncertain', text: 'Stop the release' },
+      ].map((draft, i) => ({ ...draft, conversationId: 'gone', targetName: 'Checkout', createdAt: 1000 + i })),
+    }
+    ;(globalThis as any).__voice = voice
+    const replace = (channel: string, handler: (event: unknown, input: any) => unknown) => {
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, handler)
+    }
+    replace('assistant:call-conversation', (_event, id) => {
+      voice.calls.push(id)
+      return voice.calls.length > 1
+    })
+    replace('assistant:voice-drafts', () => voice.drafts)
+    replace('assistant:voice-retry', (_event, input) => {
+      voice.retries.push(input)
+      voice.drafts = voice.drafts.filter((draft) => draft.id !== input.id)
+      return { status: 'queued', messageId: 'm1' }
+    })
+    replace('assistant:voice-discard', (_event, id) => {
+      voice.drafts = voice.drafts.filter((draft) => draft.id !== id)
+    })
+  })
+  const voice = () => app.evaluate(() => (globalThis as any).__voice)
+
+  const chat = (await api(page, 'createStandaloneConversation', { name: 'Release notes' })) as { id: string }
+  const { conversationId } = (await api(page, 'assistantInfo')) as { conversationId: string }
+  // The chat was created through the API: reload so the sidebar lists it.
+  await page.reload()
+  await page.waitForFunction(() => Boolean((window as any).api))
+  await page.getByRole('tab', { name: 'Chats', exact: true }).click()
+  await page.locator('li.conv-item', { hasText: 'Release notes' }).first().click()
+  const call = page.locator('[data-testid="conversation-call"]:visible')
+  await expect(call).toHaveAttribute('aria-label', 'Talk to this conversation by voice')
+  await expect(page.getByRole('button', { name: /dictat/i }).first()).toBeVisible()
+  // Refused: the chat says so, and nothing else opens.
+  await call.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'The call could not open.' })).toBeVisible()
+  await call.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'The call could not open.' })).toHaveCount(0)
+  expect((await voice()).calls).toEqual([chat.id, chat.id])
+  // The assistant's own chat is not a destination.
+  expect(conversationId).not.toBe(chat.id)
+  await page.locator('li.conv-item', { hasText: 'Assistant' }).first().click()
+  await expect(editor(page)).toBeVisible()
+  await expect(call).toHaveCount(0)
+
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(assistant.getByText('2 voice messages were not confirmed')).toBeVisible()
+  await assistant.getByRole('button', { name: 'Review', exact: true }).click()
+  const list = assistant.getByRole('region', { name: 'Voice messages' })
+  await expect(list.getByRole('heading', { name: 'Voice messages' })).toBeFocused()
+  await expect(list.getByText(/It may have arrived\. Check Checkout/)).toBeVisible()
+  const failed = list.locator('[data-voice-draft="d1"]')
+  await failed.getByRole('textbox').fill('Rerun the tax tests with the new rates')
+  await failed.getByRole('button', { name: 'Send to Checkout', exact: true }).click()
+  await expect(failed).toHaveCount(0)
+  await expect(list.getByRole('status')).toHaveText('Waiting in the queue of Checkout.')
+  expect((await voice()).retries).toEqual([{ id: 'd1', text: 'Rerun the tax tests with the new rates' }])
+  await list.getByRole('button', { name: 'Discard' }).click()
+  await expect(list.getByText('No voice message is waiting.')).toBeVisible()
+  // Esc closes the list and leaves the window open.
+  await assistant.keyboard.press('Escape')
+  await expect(list).toHaveCount(0)
+  await expect(assistant.getByText(/voice messages? w/)).toHaveCount(0)
+  expect(await assistantVisible(app)).toBe(true)
+})

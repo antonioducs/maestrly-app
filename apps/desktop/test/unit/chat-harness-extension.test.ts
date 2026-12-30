@@ -98,7 +98,6 @@ describe('adding a model is a folder', () => {
         attachmentCount: 0,
         agentMentionCount: 0,
         invokesSkill: false,
-        maestro: false,
       })
     ).toBe('steer')
   })

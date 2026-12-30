@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   routeHarnessComposerSubmit,
   routeHarnessReasoningChange,
+  steerOutcome,
 } from '../../src/renderer/components/chat/harness-turn-controls'
 
 const plain = {
@@ -11,7 +13,6 @@ const plain = {
   attachmentCount: 0,
   agentMentionCount: 0,
   invokesSkill: false,
-  maestro: false,
 }
 
 describe('harness active-turn renderer routing', () => {
@@ -20,12 +21,39 @@ describe('harness active-turn renderer routing', () => {
     expect(routeHarnessComposerSubmit({ ...plain, attachmentCount: 1 })).toBe('queue')
     expect(routeHarnessComposerSubmit({ ...plain, agentMentionCount: 1 })).toBe('queue')
     expect(routeHarnessComposerSubmit({ ...plain, invokesSkill: true })).toBe('queue')
-    expect(routeHarnessComposerSubmit({ ...plain, maestro: true })).toBe('queue')
     expect(routeHarnessComposerSubmit({ ...plain, text: '   ' })).toBe('queue')
   })
 
   it('queues when the active execution has no steering capability', () => {
     expect(routeHarnessComposerSubmit({ ...plain, midTurnSteering: false })).toBe('queue')
+  })
+
+  it('gates Maestro by the same capability as the other modes, in the route and in what the composer says', () => {
+    const controls = readFileSync('src/renderer/components/chat/harness-turn-controls.ts', 'utf8')
+    const view = readFileSync('src/renderer/components/chat/ChatView.tsx', 'utf8')
+    expect(controls).not.toMatch(/maestro/i)
+    expect(view).toContain('sendWhileStreaming={steersNow}')
+    expect(view).toContain("? t('composer.placeholderSteer')")
+    const steersNow = view.slice(view.indexOf('const steersNow ='), view.indexOf('sendWhileStreaming={steersNow}'))
+    expect(steersNow).toContain('routeHarnessComposerSubmit({')
+    expect(steersNow.slice(0, steersNow.indexOf("=== 'steer'"))).not.toContain('isMaestro')
+  })
+
+  it('queues only an instruction that was definitely refused', () => {
+    expect(steerOutcome({ ok: true, accepted: true })).toBe('accepted')
+    expect(steerOutcome({ ok: true, accepted: false })).toBe('queue')
+    expect(steerOutcome({ ok: false, error: 'target-unavailable' })).toBe('queue')
+  })
+
+  it('never sends again an instruction that may have arrived', () => {
+    expect(steerOutcome({ ok: false, error: 'uncertain' })).toBe('uncertain')
+    // The call failed on the way: there is no receipt to tell.
+    expect(steerOutcome(null)).toBe('uncertain')
+    const view = readFileSync('src/renderer/components/chat/ChatView.tsx', 'utf8')
+    expect(view).toContain('.then(settle, () => settle(null))')
+    expect(view).toContain("if (outcome === 'queue') enqueueMessage(")
+    // A view that holds the only copy of the text is not unloaded.
+    expect(view).toContain('steers.length === 0 &&')
   })
 
   it('uses normal send outside streaming', () => {

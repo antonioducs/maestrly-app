@@ -7,6 +7,7 @@ import {
   questionsSettled,
   startVoiceCall,
   type VoiceActivity,
+  voiceActivityForCall,
   voiceActivityFromCall,
   voiceActivityFromChat,
 } from '../../src/renderer/components/assistant/voice/voice-activity'
@@ -143,5 +144,46 @@ describe('the voice screen activity', () => {
     )
     activity = chat(activity, { kind: 'tool-call', messageId: 'm', toolCallId: 'a', toolName: 'bash', input: {} })
     expect(summary(endVoiceCall(activity, 5))).toEqual(['ask_assistant:cancelled', 'bash:running'])
+  })
+
+  it.each([
+    ['started', 'done'],
+    ['steered', 'done'],
+    ['queued', 'done'],
+    ['failed', 'failed'],
+    ['uncertain', 'uncertain'],
+  ] as const)('keeps the receipt of words sent straight to a conversation: %s', (receipt, status) => {
+    let activity = voiceActivityFromCall(
+      EMPTY_VOICE_ACTIVITY,
+      { callId: 'v', name: 'ask_assistant', args: {}, done: false },
+      0,
+      'Checkout'
+    )
+    activity = voiceActivityFromCall(
+      activity,
+      { callId: 'v', name: 'ask_assistant', args: {}, done: true, output: JSON.stringify({ status: receipt }) },
+      1,
+      'Payments'
+    )
+    // It stays with the conversation it was sent to, whatever the call goes to by then.
+    expect(activity.items[0]).toMatchObject({ status, receipt, target: 'Checkout' })
+    expect(activity.done).toHaveLength(status === 'done' ? 1 : 0)
+  })
+
+  it('leaves the assistant’s own work out of a call with a conversation', () => {
+    let activity = voiceActivityFromCall(
+      EMPTY_VOICE_ACTIVITY,
+      { callId: 'v', name: 'ask_assistant', args: {}, done: false },
+      0,
+      'Checkout'
+    )
+    activity = chat(
+      activity,
+      { kind: 'tool-call', messageId: 'm', toolCallId: 'a', toolName: 'bash', input: {} },
+      { kind: 'tool-state', messageId: 'm', toolCallId: 'a', state: { status: 'completed', output: '' } }
+    )
+    const scoped = voiceActivityForCall(activity)
+    expect(summary(scoped)).toEqual(['ask_assistant:running'])
+    expect(scoped.done).toEqual([])
   })
 })

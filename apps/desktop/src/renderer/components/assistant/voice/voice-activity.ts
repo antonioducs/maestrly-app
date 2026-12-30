@@ -4,10 +4,12 @@
  * stream and call events.
  */
 import type { ChatStreamEvent, ToolState } from '../../../../shared/chat'
+import type { VoiceReceipt } from '../../../../shared/voice-chat'
 import { baseToolName } from '@/lib/agent-activity'
 import type { RealtimeToolEvent } from './realtime-client'
 
-export type VoiceActivityStatus = 'running' | 'waiting' | 'done' | 'failed' | 'cancelled'
+/** `uncertain`: nobody can tell whether the words arrived, so nothing sends them again. */
+export type VoiceActivityStatus = 'running' | 'waiting' | 'done' | 'failed' | 'uncertain' | 'cancelled'
 
 export interface VoiceActivityItem {
   /** The tool call's id. */
@@ -21,6 +23,10 @@ export interface VoiceActivityItem {
   status: VoiceActivityStatus
   startedAt: number
   endedAt: number | null
+  /** The conversation the call went to when the voice called the tool; null for the assistant. */
+  target?: string | null
+  /** What became of the words sent to it: taken now, or waiting in its queue. */
+  receipt?: VoiceReceipt['status']
 }
 
 export interface VoiceActivity {
@@ -105,20 +111,37 @@ export function voiceActivityFromChat(activity: VoiceActivity, event: ChatStream
   return activity
 }
 
-function voiceOutcome(output: string | undefined): VoiceActivityStatus {
+const RECEIPTS: ReadonlySet<unknown> = new Set<VoiceReceipt['status']>([
+  'started',
+  'steered',
+  'queued',
+  'failed',
+  'uncertain',
+])
+
+function voiceOutcome(output: string | undefined): { status: VoiceActivityStatus; receipt?: VoiceReceipt['status'] } {
   try {
     const value = JSON.parse(output ?? '{}') as Record<string, unknown>
-    if (value.error) return 'failed'
+    if (RECEIPTS.has(value.status)) {
+      const receipt = value.status as VoiceReceipt['status']
+      return { status: receipt === 'failed' || receipt === 'uncertain' ? receipt : 'done', receipt }
+    }
+    if (value.error) return { status: 'failed' }
     // The assistant waits for the person: a confirmation the voice reads, or one only the card takes.
-    if (value.needsConfirmation || value.confirmOnCard) return 'waiting'
+    if (value.needsConfirmation || value.confirmOnCard) return { status: 'waiting' }
   } catch {
     /* plain text: the overview */
   }
-  return 'done'
+  return { status: 'done' }
 }
 
 /** A tool the Realtime voice called started or returned. */
-export function voiceActivityFromCall(activity: VoiceActivity, event: RealtimeToolEvent, now: number): VoiceActivity {
+export function voiceActivityFromCall(
+  activity: VoiceActivity,
+  event: RealtimeToolEvent,
+  now: number,
+  target: string | null = null
+): VoiceActivity {
   if (!event.done) {
     if (activity.items.some((item) => item.id === event.callId)) return activity
     return add(activity, {
@@ -130,12 +153,13 @@ export function voiceActivityFromCall(activity: VoiceActivity, event: RealtimeTo
       status: 'running',
       startedAt: now,
       endedAt: null,
+      target,
     })
   }
-  const status = voiceOutcome(event.output)
-  let next = settle(activity, event.callId, { status }, now)
+  const outcome = voiceOutcome(event.output)
+  let next = settle(activity, event.callId, outcome, now)
   // The person's answer let the request it waited on go on.
-  if (event.name === 'answer_confirmation' && status === 'done') next = questionsSettled(next, now)
+  if (event.name === 'answer_confirmation' && outcome.status === 'done') next = questionsSettled(next, now)
   return next
 }
 
@@ -145,6 +169,12 @@ export function questionsSettled(activity: VoiceActivity, now: number): VoiceAct
   for (const item of activity.items)
     if (item.source === 'voice' && item.status === 'waiting') next = settle(next, item.id, { status: 'done' }, now)
   return next
+}
+
+/** What the voice itself did: a call with a conversation leaves out the assistant's own work. */
+export function voiceActivityForCall(activity: VoiceActivity): VoiceActivity {
+  const fromVoice = (item: VoiceActivityItem) => item.source === 'voice'
+  return { items: activity.items.filter(fromVoice), done: activity.done.filter(fromVoice) }
 }
 
 /** The person asks something new: what finished for the previous request leaves the list. */
