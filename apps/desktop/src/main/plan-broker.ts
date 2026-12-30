@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { autonomousPolicy, AutonomousInteractionError } from './chat/autonomous'
 import { emitChatHost } from './chat/host-events'
 import * as windowIpc from './window-ipc'
@@ -73,6 +74,7 @@ export interface PlanReceived {
 }
 
 interface Pending extends PlanSubmitInput {
+  revision: string
   version: number
   done: boolean
   /** Previous plan for revision diff, frozen at submission to reconstruct PlanReceived. */
@@ -152,7 +154,7 @@ function registerPlan(input: PlanSubmitInput): void {
   if (old && !old.done) old.done = true
 
   const previousPlan = prev?.plan ?? null
-  const entry: Pending = { ...input, version, done: false, previousPlan }
+  const entry: Pending = { ...input, revision: randomUUID(), version, done: false, previousPlan }
   pending.set(input.agentId, entry)
   lastPlan.set(input.agentId, { plan: input.plan, version })
   record((target) => target.staged(input.agentId, { version, title: input.title, content: input.plan }))
@@ -199,6 +201,7 @@ export function rehydrateMaestroPendingPlan(
   if (existing && !existing.done) return
   const plan = stripProposedPlanTag(input.plan)
   const entry: Pending = {
+    revision: randomUUID(),
     ...input,
     plan,
     version: input.version,
@@ -239,6 +242,14 @@ export function getPending(agentId: string): PlanReceived | null {
     previousPlan: p.previousPlan,
     ...(p.managedByMaestro ? { managedByMaestro: p.managedByMaestro } : {}),
   }
+}
+
+export function pendingPlanIds() {
+  return [...pending.keys()]
+}
+
+export function pendingPlanRevision(agentId: string) {
+  return pending.get(agentId)?.revision
 }
 
 /** User decision whose result IPC uses to start the next turn. */

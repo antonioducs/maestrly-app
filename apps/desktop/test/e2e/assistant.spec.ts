@@ -14,14 +14,14 @@ const editor = (page: Page) => page.locator('.chat-input[contenteditable="true"]
 const api = (page: Page, name: string, ...args: unknown[]) =>
   page.evaluate(({ name, args }) => (window as any).api[name](...args), { name, args })
 
-function chunk(response: ServerResponse, text: string, finish: string | null = null) {
+function chunk(response: ServerResponse, text: string | Record<string, unknown>, finish: string | null = null) {
   response.write(
     `data: ${JSON.stringify({
       id: 'assistant-fixture',
       object: 'chat.completion.chunk',
       created: 0,
       model: modelId,
-      choices: [{ index: 0, delta: { content: text }, finish_reason: finish }],
+      choices: [{ index: 0, delta: typeof text === 'string' ? { content: text } : text, finish_reason: finish }],
     })}\n\n`
   )
 }
@@ -56,6 +56,38 @@ const test = base.extend<{ session: Session; withHost: boolean }>({
       for await (const part of request) body += part
       requests.push(JSON.parse(body))
       response.setHeader('content-type', 'text/event-stream')
+      const message = requests.at(-1)?.messages.at(-1)
+      const spokenYes = message?.role === 'user' && JSON.stringify(message.content).includes('🎙 yes')
+      if (spokenYes) {
+        // The response arrives long after the tap-mode background poll window closed.
+        const assistant = app!.windows().find((win) => win.url().endsWith('/assistant.html'))!
+        await assistant.evaluate(() => {
+          const now = Date.now
+          Date.now = () => now() + 90000
+        })
+      }
+      if (
+        spokenYes ||
+        (message?.role === 'user' && JSON.stringify(message.content).includes('Ask the synthetic voice question'))
+      ) {
+        const questions = [
+          { header: 'Branch', question: 'Which branch?', options: [{ label: 'Main' }, { label: 'Dev' }] },
+        ]
+        chunk(response, {
+          role: 'assistant',
+          tool_calls: [
+            {
+              index: 0,
+              id: 'choose-branch',
+              type: 'function',
+              function: { name: 'ask_question', arguments: JSON.stringify({ questions }) },
+            },
+          ],
+        })
+        chunk(response, {}, 'tool_calls')
+        response.end('data: [DONE]\n\n')
+        return
+      }
       chunk(response, `Assistant reply ${requests.length}.`)
       await pause.until
       chunk(response, '', 'stop')
@@ -698,4 +730,104 @@ test.describe('voice over the desktop bridge', () => {
     await expect.poll(() => output('still')).toMatchObject({ lastAnswer: null })
     expect(requests).toHaveLength(2)
   })
+})
+
+test('a spoken selection resumes the original assistant tool through the live broker', async ({ session }) => {
+  const { app, page, requests } = session
+  await stubRealtime(app, page)
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(editor(assistant)).toBeVisible()
+  await assistant.evaluate(() => {
+    const w = window as any
+    w.voiceNotices = []
+    w.api.onAssistantVoiceNotice((notice: unknown) => w.voiceNotices.push(notice))
+  })
+  const { route } = await api(assistant, 'assistantRealtimeStart', 'v=0 offer')
+  const routeId = route.routeId
+  const say = async (id: string, text: string, promptId?: string) => {
+    await api(assistant, 'assistantVoiceTranscript', { routeId, id, text })
+    return JSON.parse(
+      await api(assistant, 'assistantRealtimeTool', {
+        routeId,
+        requestId: id,
+        transcriptIds: [id],
+        heard: [],
+        promptId,
+        name: promptId ? 'answer_confirmation' : 'ask_assistant',
+        arguments: JSON.stringify(promptId ? { option: text } : { request: text }),
+      })
+    )
+  }
+  expect(await say('request', 'Ask the synthetic voice question')).toMatchObject({ status: 'started' })
+  const notice = () =>
+    assistant.evaluate(() => (window as any).voiceNotices.find((item: any) => item.kind === 'question'))
+  await expect
+    .poll(notice)
+    .toMatchObject({ promptId: expect.any(String), text: expect.stringContaining('Which branch?') })
+  const { promptId } = await notice()
+  expect(await say('answer', 'Dev', promptId)).toMatchObject({ status: 'answered' })
+  expect(await say('duplicate', 'Dev', promptId)).toHaveProperty('error')
+  await expect
+    .poll(
+      () =>
+        requests
+          .flatMap((r) => r.messages)
+          .filter((m) => m.role === 'tool' && JSON.stringify(m.content).includes('Dev')).length
+    )
+    .toBe(1)
+  await expect
+    .poll(() => assistant.evaluate(() => (window as any).voiceNotices.some((item: any) => item.kind === 'result')))
+    .toBe(true)
+  await api(assistant, 'assistantRealtimeStop', routeId)
+})
+
+test('a short tap-mode reply reaches the agent, a late card is read and clicking stops its microphone', async ({
+  session,
+}) => {
+  const { app, page, requests } = session
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('chat:transcribe')
+    ipcMain.handle('chat:transcribe', () => ({ text: 'yes' }))
+    ipcMain.removeHandler('chat:asr-warm')
+    ipcMain.handle('chat:asr-warm', () => false)
+  })
+  const opened = app.waitForEvent('window')
+  await api(page, 'assistantShow')
+  const assistant = await opened
+  await expect(editor(assistant)).toBeVisible()
+  await assistant.evaluate(() => {
+    const w = window as any
+    w.spoken = []
+    w.tracks = []
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await open(constraints)
+      w.tracks.push(stream.getAudioTracks()[0])
+      return stream
+    }
+    speechSynthesis.speak = (utterance) => {
+      w.spoken.push(utterance.text)
+      setTimeout(() => utterance.dispatchEvent(new Event('end')), 0)
+    }
+  })
+  await assistant.getByRole('button', { name: 'Talk to the assistant', exact: true }).click()
+  await assistant.waitForFunction(() => (window as any).tracks[0]?.readyState === 'live')
+  // Let the fake microphone produce enough samples for the WebM decoder.
+  await assistant.waitForTimeout(300)
+  const stage = assistant.locator('[data-voice-stage]')
+  await stage.locator('[data-voice-main]').click()
+  await expect.poll(() => JSON.stringify(requests[0]?.messages.at(-1))).toContain('🎙 yes')
+  await expect.poll(() => assistant.evaluate(() => (window as any).spoken.join(' '))).toContain('Which branch?')
+  await assistant.waitForFunction(() => (window as any).tracks[1]?.readyState === 'live')
+  await stage.getByRole('button', { name: 'Dev', exact: true }).click()
+  await assistant.waitForFunction(() => (window as any).tracks[1]?.readyState === 'ended')
+  await expect
+    .poll(() =>
+      requests.some((r) => r.messages.some((m) => m.role === 'tool' && JSON.stringify(m.content).includes('Dev')))
+    )
+    .toBe(true)
+  await expect(stage.locator('[data-voice-main]')).toHaveAttribute('data-voice-main', 'idle')
+  expect(await assistant.evaluate(() => (window as any).tracks.length)).toBe(2)
 })

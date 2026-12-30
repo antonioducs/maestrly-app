@@ -320,7 +320,7 @@ export async function voiceConversationStatus(target: VoiceTarget): Promise<stri
       ...needs(id, runtime.pendingQuestions.length, runtime.pendingPermissions.length, plans.getPending),
       onCard: runtime.pendingQuestions
         .flatMap((card) => card.questions)
-        .filter((question) => !question.isSecret && !question.clickOnly)
+        .filter((question) => !question.isSecret && !question.clickOnly && !question.ownerApproval)
         .slice(0, 2)
         .map((question) => prose(question.question, 160)),
     },

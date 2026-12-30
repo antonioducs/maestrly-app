@@ -1,3 +1,4 @@
+import { VoicePending } from '../voice-pending'
 import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
 import { z } from 'zod'
 import type { VoiceInstruction, VoiceTarget } from '../../../shared/voice-chat'
@@ -7,7 +8,7 @@ import { isRemoteUiTarget } from '../../remote-ui-targets'
 import type { AssistantIpcDeps } from '../assistant-ipc'
 import { getAssistantSettings } from '../assistant-settings'
 import { ensureAssistantConversation } from '../assistant-conversation'
-import { collectAssistantOverview } from '../assistant-context'
+import { collectAssistantOverview, setPendingVoiceResolver } from '../assistant-context'
 import { hangUpRealtimeCall, startRealtimeCall } from './session'
 import { deliverRemoteVoice, remoteVoiceStatus } from './voice-remote'
 import { VoiceCall } from './voice-call'
@@ -41,6 +42,7 @@ const tool = z
     heard: z.array(z.string().max(200_000)).max(50),
     routeId: id.optional(),
     requestId: id.optional(),
+    promptId: id.optional(),
     transcriptIds: z.array(id).max(50).optional(),
   })
   .strict()
@@ -52,10 +54,22 @@ export function registerVoiceIpc(
 ) {
   const drafts = new VoiceDrafts(() => deps.window()?.send('assistant:voice-drafts-changed'))
   let session: { call: VoiceCall; callId: string | null; detach: () => void } | null = null
+  let tap: VoicePending | undefined
+  setPendingVoiceResolver(
+    () => session?.call.pendingActive ?? (!!tap?.active && getAssistantSettings().voice.autoSpeak)
+  )
+  let detachTap: (() => void) | undefined
+  const endTap = () => {
+    tap?.close()
+    tap = undefined
+    detachTap?.()
+    detachTap = undefined
+  }
   let generation = 0
   let observingQueue = false
 
   const closeSession = () => {
+    endTap()
     const old = session
     session = null
     if (!old) return
@@ -68,6 +82,32 @@ export function registerVoiceIpc(
     generation++
     closeSession()
   }
+
+  const pendingCommand = z.union([
+    z.object({ action: z.enum(['poll', 'list', 'close']) }).strict(),
+    z.object({ action: z.literal('answer'), id, text }).strict(),
+  ])
+  reg.mhandle('assistant:pending-voice', async (event, raw: unknown) => {
+    if (!isAssistantSender(deps, event)) throw new Error('Assistant window required')
+    const input = pendingCommand.parse(raw)
+    const { enabled, voice } = getAssistantSettings()
+    if (input.action === 'close' || session || !enabled || !voice.autoSpeak) {
+      endTap()
+      return {}
+    }
+    if (!tap) {
+      const current = new VoicePending(deps.locale() === 'pt-BR' ? 'pt-BR' : 'en')
+      tap = current
+      event.sender.once('destroyed', endTap)
+      detachTap = () => event.sender.removeListener('destroyed', endTap)
+    }
+    const current = tap
+    const message =
+      input.action === 'answer'
+        ? (await current.answer(input.id, input.text)).text
+        : await current.refresh(input.action === 'list')
+    return tap === current ? { prompt: current.prompt, localQuestion: current.localQuestion, text: message } : {}
+  })
 
   async function delivery(sender: WebContents, assistantId: string, retrying = false) {
     const chat = await import('../../chat/service')
@@ -95,7 +135,7 @@ export function registerVoiceIpc(
       const wc = input.conversationId === assistantId ? sender : (getMainWebContents() ?? sender)
       return chat.deliverVoiceInstruction(wc, input)
     }
-    return { chat, deliver }
+    return { deliver }
   }
 
   reg.mhandle('assistant:call-conversation', async (event, raw: unknown) => {
@@ -115,6 +155,8 @@ export function registerVoiceIpc(
   reg.mhandle('assistant:realtime-start', async (event, raw: unknown) => {
     if (!isAssistantSender(deps, event)) throw new Error('Only the assistant window starts a voice call')
     const { sdp, conversationId } = start.parse(raw)
+    // The call takes over from the tap-mode prompt before anything can answer it.
+    endTap()
     const current = ++generation
     const { voice, enabled } = getAssistantSettings()
     if (!enabled) throw new Error('Assistant disabled')
@@ -145,7 +187,7 @@ export function registerVoiceIpc(
         ensureAssistantConversation(),
         import('../../chat/maestro-swarm'),
       ])
-      const { chat, deliver } = await delivery(event.sender, assistant.id)
+      const { deliver } = await delivery(event.sender, assistant.id)
       if (generation !== current || !isAssistantSender(deps, event)) throw new Error('Voice start superseded')
       const call = new VoiceCall(
         {
@@ -165,8 +207,7 @@ export function registerVoiceIpc(
           overview: () => collectAssistantOverview(assistant.id),
           deliver,
           notice: (notice) => deps.window()?.send('assistant:voice-notice', notice),
-          pending: () => chat.chatPendingInteractions(assistant.id).questions,
-          answer: (toolCallId, label) => chat.replyChatQuestion(toolCallId, [[label]]),
+          pendingDialog: () => new VoicePending(locale),
         },
         target
       )

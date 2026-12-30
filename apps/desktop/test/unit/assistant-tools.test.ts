@@ -173,8 +173,7 @@ describe('maestrly_overview', () => {
       ],
       localStandalone: () => [],
       isRunning: () => false,
-      pending: () => ({ permissions: [], questions: [] }),
-      hasPendingPlan: () => false,
+      pending: () => [],
       hosts: () => [],
       invokeHost: async () => {
         throw new Error('none')

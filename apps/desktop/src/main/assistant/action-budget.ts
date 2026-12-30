@@ -92,13 +92,13 @@ export async function confirmAssistantAction(
     release: t('assistant.confirmRelease'),
     cancel: t('assistant.confirmCancel'),
   }
-  const allowRelease = opts.allowRelease !== false
+  const allowRelease = action.kind !== 'respond' && opts.allowRelease !== false
   try {
     const answers = await askQuestion([
       {
         header: t('assistant.confirmHeader'),
         question: t(QUESTION_KEY[action.kind], { target: action.targetName, preview: action.preview }),
-        ...(action.kind === 'respond' ? { clickOnly: true } : {}),
+        ...(action.kind === 'respond' ? { ownerApproval: true } : {}),
         options: [
           { label: labels.once },
           ...(allowRelease ? [{ label: labels.release }] : []),

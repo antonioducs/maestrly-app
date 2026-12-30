@@ -1,5 +1,7 @@
 import { ipcRenderer } from 'electron'
 import type {
+  PendingCommand,
+  PendingUpdate,
   VoiceDraft,
   VoiceNotice,
   VoiceReceipt,
@@ -30,6 +32,8 @@ export const assistantApi = {
   assistantShow: (listen?: boolean): Promise<void> => ipcRenderer.invoke('assistant:show', listen === true),
   assistantCallConversation: (conversationId: string): Promise<boolean> =>
     ipcRenderer.invoke('assistant:call-conversation', conversationId),
+  assistantPendingVoice: (input: PendingCommand): Promise<PendingUpdate> =>
+    ipcRenderer.invoke('assistant:pending-voice', input),
   assistantVoiceTranscript: (input: VoiceTranscript): Promise<void> =>
     ipcRenderer.invoke('assistant:voice-transcript', input),
   assistantVoiceConnect: (routeId: string, conversationId: string): Promise<string> =>

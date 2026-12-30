@@ -8,10 +8,12 @@ import { emitChatHost } from './host-events'
  * when it missed those deltas. Answers are string[][]: selected labels or free text per question.
  * Dismissal or abort resolves with [] so the tool returns as dismissed and the turn can continue.
  */
+import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { ChatQuestion, PendingChatQuestion } from '../../shared/chat'
 
 interface Pending {
+  revision: string
   conversationId: string
   messageId: string
   questions: ChatQuestion[]
@@ -39,6 +41,7 @@ export class QuestionBroker extends EventEmitter {
     let cancel = (): void => {}
     const p = new Promise<string[][]>((resolve) => {
       entry = {
+        revision: randomUUID(),
         conversationId: input.conversationId,
         messageId: input.messageId,
         questions: input.questions,
@@ -78,6 +81,14 @@ export class QuestionBroker extends EventEmitter {
       this.pending.delete(id)
       p.resolve([])
     }
+  }
+
+  pendingConversationIds(): string[] {
+    return [...this.pending.values()].map((entry) => entry.conversationId)
+  }
+
+  revision(toolCallId: string) {
+    return this.pending.get(toolCallId)?.revision
   }
 
   pendingFor(conversationId: string): string[] {

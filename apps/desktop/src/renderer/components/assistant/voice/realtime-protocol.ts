@@ -93,12 +93,7 @@ export function spokenQuestion(text: string): SpokenQuestion | undefined {
   const value = parseObject(text)?.needsConfirmation as Partial<SpokenQuestion> | undefined
   if (!value || typeof value.question !== 'string' || !value.question.trim()) return
   const options = value.options
-  if (
-    !Array.isArray(options) ||
-    !options.length ||
-    !options.every((option) => typeof option === 'string' && option.trim())
-  )
-    return
+  if (!Array.isArray(options) || !options.every((option) => typeof option === 'string' && option.trim())) return
   return { question: value.question, options }
 }
 
@@ -117,7 +112,7 @@ export function announcement(data: Announcement) {
   if ('card' in data) task = 'Briefly tell the person to use the card in the app. Never solicit a spoken approval.'
   if ('needsConfirmation' in data) {
     task =
-      'A confirmation is pending. Read the question and every option aloud, then wait. Only fresh human speech can supply an option for answer_confirmation. Never choose or confirm on your own.'
+      'A confirmation is pending. Read the origin and action in full and every option with its number aloud, then wait. Follow the spoken prompt for dictation or continuation when no options are listed. Only fresh human speech can supply an answer for answer_confirmation. Never choose or confirm on your own.'
   }
   return {
     conversation: 'needsConfirmation' in data ? 'auto' : 'none',

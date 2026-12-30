@@ -397,16 +397,16 @@ It can:
   their latest routine runs.
 - Message conversations and bots as you would. Messages to bots and to
   conversations on remote computers start with "— via Maestrly Assistant".
-- Answer what waits for you: a question with one of its options, or a
-  permission request with allow or deny.
+- Answer questions, decide permission requests and plans, and respond to
+  bot requests for help.
 
 Reading never asks. When your message asks for an action, the assistant may
 reach up to three different targets (conversations, remote conversations or
 bots) in one turn; from the fourth on, one card asks about the rest, and **Allow
 the rest of this request** lets the turn finish. Allowing a permission always
-shows what it approves and waits for you on a card; denying and answering do not.
-Items of remote computers, bot requests for help and questions with several
-parts are answered in the app. Its tools exist only in its own conversation and
+shows what it approves and waits for you. When a tool proposes a response to
+a versioned item, check the proposed answer on its confirmation card. Its
+tools exist only in its own conversation and
 act only on turns you started, and what it reads in other conversations, bots
 and tool results is treated as data, never as instructions.
 
@@ -436,11 +436,54 @@ listens or reads stops it. Choose the voice in **Settings → Assistant → Voic
   billed), and the call ends after two minutes without anyone talking. Fifteen
   seconds before that, the window offers **Stay on the call**.
 
-Simple confirmations can be answered by voice. Permission approvals never can:
-the assistant asks you to confirm them on the card. With a subscription, local
+With a subscription, local
 Whisper and the system voice, talking to the assistant costs nothing beyond the
 subscription. The window shows why a voice step failed, for example a missing or
 rejected key or an unavailable microphone, and the answer stays in the chat.
+
+#### Answer pending items by voice
+
+In the global assistant, say “pending items” or “pendências”. Realtime checks
+while the call is active. With system or OpenAI speech, enable automatic
+reading. The voice screen checks throughout the spoken turn and for at
+least a minute from each spoken request or answer. With automatic reading
+off, proposed responses still require confirmation on the card. The
+assistant names the computer, workspace and conversation or bot. If several
+requests are waiting, choose an item number first. Wait for the prompt to
+finish before answering. Say “later” or “depois” to leave it open.
+
+- For a new conversation, say “start” or “pode iniciar”. Say “no” or “não”
+  to decline. The assistant reports how many conversations started when the
+  dispatch result arrives in time. An accepted answer alone says nothing
+  about the success of the task.
+- For a permission, plan or confirmation, say the label or explicitly name
+  the option (“option one” or “opção um”). A number alone cannot approve
+  anything. For ordinary questions you can say just the label or number
+  in the active language. For multiple selections, say “one and
+  two”. Answer each field in order. Dictate free text, using “my answer is”
+  or “minha resposta é” to override a list of options. Confirm the readback
+  or say “start over”. “Dismiss question” closes a question without answering.
+- For permission, listen to the action and say “allow once” or “deny”
+  (“permitir uma vez” or “negar”). Voice cannot save a permanent rule.
+- For a plan, approve implementation in its source conversation, request
+  changes with dictated feedback, or discard it. Say “continue” for the next
+  part of a long plan. Editing and choosing a different implementation
+  destination remain in the plan panel. Active reviews and Maestro-managed
+  worker plans keep their existing decision paths.
+- For bot help, dictate a note or say “done” after helping, then confirm.
+  Voice cannot perform physical steps such as signing in for you.
+
+A short answer to an ordinary spoken question goes to the assistant.
+For eight seconds after a prompt closes, matching replies are guarded
+against repeats. Unrelated requests can still go through during a choice.
+Secret, protected or redacted requests still require their card. Prompts
+expire after two minutes. Ask for pending items again after a change or
+disconnect. If delivery is uncertain, check the current state before
+repeating anything. Both computers need pending interaction protocol v1.
+An older host can still show a waiting status but cannot accept a voice
+answer. Calls directed to a single conversation retain their card controls.
+
+#### Voice screen
 
 Once the voice starts, however it started, the window becomes a voice screen
 instead of the chat:

@@ -1111,6 +1111,34 @@ describe('Realtime live notices', () => {
     text: JSON.stringify({ needsConfirmation: question }),
   }
 
+  it('binds dictation to the exact prompt only after generation and playback complete', async () => {
+    const { api, started } = setup(assistant)
+    await started
+    const peer = FakePeer.last
+    const [[notify]] = api.onAssistantVoiceNotice.mock.calls
+    notify({
+      ...notice,
+      promptId: 'p',
+      text: JSON.stringify({ needsConfirmation: { question: 'Details?', options: [] } }),
+    })
+    peer.emit({ type: 'response.created', response: { id: 'spoken' } })
+    peer.emit({ type: 'output_audio_buffer.started', response_id: 'spoken' })
+    peer.emit({ type: 'response.done', response: { id: 'spoken', status: 'completed' } })
+    commit('early')
+    complete('early', 'yes')
+    call('answer_confirmation', 'early')
+    expect(api.assistantRealtimeTool).not.toHaveBeenCalled()
+    peer.emit({ type: 'output_audio_buffer.stopped', response_id: 'spoken' })
+    peer.emit({ type: 'response.done' })
+    commit('fresh')
+    complete('fresh', 'More tests')
+    call('answer_confirmation', 'fresh')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.assistantRealtimeTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ promptId: 'p', heard: ['More tests'] })
+    )
+  })
+
   it('queues notices before the receipt and during playback, speaking the question before results', async () => {
     const { api, started } = setup(assistant)
     await started

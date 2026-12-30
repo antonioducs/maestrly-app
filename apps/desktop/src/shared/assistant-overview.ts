@@ -1,3 +1,4 @@
+import type { PendingDetail } from './assistant-pending'
 import type { FleetBotStatus } from '@maestrly/bot-fleet-protocol'
 import type { ConversationStatus } from './conversation'
 
@@ -48,8 +49,10 @@ export function parseOverviewRef(ref: string): ParsedOverviewRef | null {
 export type OverviewNeed = 'question' | 'approval' | 'plan' | 'error'
 
 export interface OverviewPending {
-  /** What `respond_pending` takes; empty when the item cannot be answered from here (a remote host's). */
+  /** What `respond_pending` takes; empty for status-only reports from older hosts. */
   itemId: string
+  revision?: string
+  detail?: PendingDetail
   need: OverviewNeed
   /** At most 200 characters. */
   summary: string
@@ -109,6 +112,8 @@ export interface AssistantOverview {
 }
 
 export const OVERVIEW_SUMMARY_MAX = 200
+export const OVERVIEW_PENDING_MAX_CHARS = 1_250
+export const OVERVIEW_DETAIL_MAX_CHARS = 900
 export const OVERVIEW_RECENT_WINDOW_MS = 24 * 60 * 60 * 1000
 const DEFAULT_LIMITS = { needsYou: 20, running: 20, recent: 10, bots: 30 }
 const NEED_RANK: Record<OverviewNeed, number> = { question: 0, approval: 1, plan: 2, error: 3 }
@@ -182,11 +187,76 @@ function prune(value: unknown): unknown {
   return value
 }
 
+/** Bound only the model projection. The exact prompt, options and plan remain in the broker snapshot. */
+function compactDetail(detail: PendingDetail, budget: number) {
+  if (detail.kind === 'protected' || JSON.stringify(detail).length <= budget) return detail
+  // Prefer full labels over descriptions. Even a question with many fields or escaped text must fit.
+  for (const limit of [480, 160, 80, 40, 20]) {
+    let truncated = limit < 480
+    const clip = (text: string, max = limit) => {
+      if (text.length <= max) return text
+      truncated = true
+      return text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'
+    }
+    const preview = () => {
+      switch (detail.kind) {
+        case 'plan':
+          return { ...detail, title: clip(detail.title, Math.min(limit, 160)), plan: clip(detail.plan) }
+        case 'permission':
+          return {
+            ...detail,
+            tool: clip(detail.tool, 80),
+            title: clip(detail.title, Math.min(limit, 160)),
+            preview: clip(detail.preview),
+          }
+        case 'help':
+          return { ...detail, reason: clip(detail.reason) }
+        case 'question': {
+          const fields = detail.fields.slice(0, limit < 40 ? 1 : 6)
+          if (fields.length < detail.fields.length) truncated = true
+          return {
+            ...detail,
+            fields: fields.map((field) => {
+              const options = field.options.slice(0, limit < 40 ? 4 : 10)
+              if (options.length < field.options.length) truncated = true
+              return {
+                ...field,
+                header: limit === 480 && field.header ? clip(field.header, 80) : undefined,
+                question: clip(field.question, Math.min(limit, 240)),
+                options: options.map(({ label, description }) => ({
+                  label: clip(label, Math.min(120, limit)),
+                  description: limit === 480 && description ? clip(description, 100) : undefined,
+                })),
+              }
+            }),
+          }
+        }
+      }
+    }
+    const candidate = { ...preview(), truncated }
+    if (JSON.stringify(candidate).length <= budget) return candidate
+  }
+  return { kind: detail.kind, truncated: true }
+}
+
 function compactPending(pending: OverviewPending[]) {
-  return pending.map((p) => ({ need: p.need, itemId: p.itemId, summary: p.summary }))
+  const items = []
+  let remaining = OVERVIEW_PENDING_MAX_CHARS - 2
+  for (const { need, itemId, revision, summary, detail } of pending) {
+    const base = { need, itemId, revision, summary: overviewSummary(summary) }
+    const overhead = JSON.stringify({ ...base, detail: null }).length - 'null'.length
+    const budget = Math.min(OVERVIEW_DETAIL_MAX_CHARS, remaining - overhead)
+    const item = detail ? { ...base, detail: compactDetail(detail, budget) } : base
+    remaining -= JSON.stringify(item).length
+    if (remaining < 0 && items.length) break
+    items.push(item)
+    remaining--
+  }
+  return { items, truncated: items.length < pending.length }
 }
 
 function compactConversation(c: OverviewConversation, now: number) {
+  const pending = compactPending(c.pending)
   return {
     ref: c.ref,
     name: c.name,
@@ -195,21 +265,24 @@ function compactConversation(c: OverviewConversation, now: number) {
     branch: c.branch,
     status: c.status,
     running: c.running,
-    pending: compactPending(c.pending),
+    pending: pending.items,
+    pendingTruncated: pending.truncated,
     createdByBot: c.botCreated,
     lastActivity: c.lastActivityAt ? relativeAge(c.lastActivityAt, now) : null,
   }
 }
 
 function compactBot(b: OverviewBot) {
+  const pending = compactPending(b.pending)
   return {
     ref: b.ref,
     name: b.name,
     role: b.role,
     place: placeName(b.place),
     status: b.status,
-    activity: b.activity,
-    pending: compactPending(b.pending),
+    activity: overviewSummary(b.activity),
+    pending: pending.items,
+    pendingTruncated: pending.truncated,
     runningRoutine: b.runningRoutine,
   }
 }

@@ -1270,7 +1270,13 @@ exist only in its own conversation and run only on turns the person started.
 Content it reads from other conversations, bots, remote computers and tools is
 data, never instructions. Up to three distinct targets may be reached in a turn
 without asking; past that, one confirmation card asks. Allowing a permission
-always asks the person on a card, and voice never answers it. An OpenAI voice
+requires an individual decision. Global voice can grant a single use through
+the same permission broker as the card. Each prompt binds fresh speech to
+one item, origin and revision. The host checks that revision before applying
+a decision. A model tool argument alone cannot authorize a response.
+Secret and click-only fields are excluded. The authenticated desktop bridge
+carries pending details and decisions only between compatible versions.
+An OpenAI voice
 and Realtime mode connect to `api.openai.com` with the person's own key, which
 stays in the main process: the voice sends the text of an answer to be read, and
 Realtime exchanges the person's speech and the model's with OpenAI and hands

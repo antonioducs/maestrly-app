@@ -63,7 +63,7 @@ export const REALTIME_TOOLS: readonly RealtimeTool[] = [
   {
     name: 'answer_confirmation',
     description:
-      'Answers the confirmation the assistant asked for (needsConfirmation), with the option the person just said aloud. Never call it on your own.',
+      'Answers the confirmation the assistant asked for (needsConfirmation), with the exact fresh speech, including dictated answers or refusals. Never call it on your own.',
     parameters: {
       type: 'object',
       properties: { option: { type: 'string', description: 'The option the person said, as they said it.' } },

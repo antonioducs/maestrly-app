@@ -406,7 +406,13 @@ function ConfirmCard({
         </>
       ) : (
         <>
-          <p className="mt-1 text-[12px] text-muted-foreground">{t('assistant.voice.stage.confirm.inConversation')}</p>
+          <p className="mt-1 text-[12px] text-muted-foreground">
+            {t(
+              voiceAnswers && question.questions.every((q) => !q.clickOnly && !q.isSecret)
+                ? 'assistant.voice.stage.confirm.spoken'
+                : 'assistant.voice.stage.confirm.inConversation'
+            )}
+          </p>
           <Button size="sm" variant="secondary" className="mt-3" onClick={onOpenConversation}>
             {t('assistant.voice.stage.confirm.open')}
           </Button>

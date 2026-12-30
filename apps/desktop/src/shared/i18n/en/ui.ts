@@ -2901,6 +2901,7 @@ export default {
         },
         confirm: {
           say: 'Or say {{options}}',
+          spoken: 'Wait for the spoken prompt or open the conversation.',
           tap: 'Tap an option to answer',
           inConversation: 'This one is answered in the conversation.',
           open: 'Open the conversation',

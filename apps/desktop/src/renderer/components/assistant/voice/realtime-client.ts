@@ -183,7 +183,23 @@ export async function startRealtimeClient(opts: {
   >()
   let transferring = false
   let handoff: RealtimeHandoff | undefined
-  let confirmation: { after: number; answering: boolean } | undefined
+  let confirmation: { after: number; answering: boolean; promptId?: string } | undefined
+  let dueId: string | undefined
+  let reading:
+    | {
+        promptId: string
+        responseId?: string
+        completed: boolean
+        played: boolean
+        started: boolean
+        notice: ReturnType<typeof announcement>
+      }
+    | undefined
+  const finishPrompt = () => {
+    if (!reading?.completed || !reading.played || personSpeaking || interrupted) return
+    confirmation = { after: input.position, answering: false, promptId: reading.promptId }
+    reading = undefined
+  }
   // Generation and playback can finish in either order. An empty ID means the event omitted it.
   let response: ReturnType<typeof generation> | null = null
   let playing: string | null = null
@@ -263,7 +279,11 @@ export async function startRealtimeClient(opts: {
     if (!reply && !next) return
     if (next && next === questionDue) {
       questionDue = undefined
-      if (next.conversation === 'auto') confirmation = { after: input.position, answering: false }
+      if (next.conversation === 'auto') {
+        if (dueId) reading = { promptId: dueId, completed: false, started: false, played: false, notice: next }
+        else confirmation = { after: input.position, answering: false }
+      }
+      dueId = undefined
     }
     waiting = true
     announcing = next?.conversation
@@ -286,6 +306,11 @@ export async function startRealtimeClient(opts: {
   const interrupt = (manual = true) => {
     if (closed) return
     interrupted = true
+    if (reading && !manual) {
+      questionDue = reading.notice
+      dueId = reading.promptId
+    }
+    reading = undefined
     history.interrupt()
     response?.settle()
     audio.muted = true
@@ -296,6 +321,7 @@ export async function startRealtimeClient(opts: {
     cancelTools(!manual && personSpeaking)
     if (manual) {
       questionDue = undefined
+      dueId = undefined
       announcements.length = 0
       input.discard()
       if (playing !== null) {
@@ -429,6 +455,7 @@ export async function startRealtimeClient(opts: {
                 name,
                 arguments: json,
                 ...(fallback && { fallback }),
+                ...(answer?.promptId && { promptId: answer.promptId }),
                 heard: batch.map((item) => item.text),
                 ...(source && { routeId: source.routeId, requestId, transcriptIds: batch.map((item) => item.id) }),
               })
@@ -445,7 +472,12 @@ export async function startRealtimeClient(opts: {
       name = fallback
       changingRoute = false
     }
-    if (answer && confirmation === answer && result?.status === 'answered') confirmation = undefined
+    if (
+      answer &&
+      confirmation === answer &&
+      (result?.status === 'answered' || (answer.promptId && result?.status !== 'waiting'))
+    )
+      confirmation = undefined
     if (work.silent) {
       opts.onTool?.({ ...tool, done: true, output })
       return
@@ -569,6 +601,7 @@ export async function startRealtimeClient(opts: {
           if (!history.stale(response.id)) cancelTools()
         }
         response = generation(responseId)
+        if (reading && announcing === 'auto') reading.responseId = responseId
         if (announcing && responseId) history.announce(responseId, announcing)
         if (interrupted) {
           history.interrupt()
@@ -582,6 +615,10 @@ export async function startRealtimeClient(opts: {
         if (!response) waiting = false
         if (response) {
           response.completed = !event.response?.status || event.response.status === 'completed'
+          if (reading && response.completed && responseId && responseId === reading.responseId) {
+            reading.completed = true
+            finishPrompt()
+          }
           response.settle()
         }
         response = null
@@ -595,6 +632,7 @@ export async function startRealtimeClient(opts: {
       case 'output_audio_buffer.started':
         if (interrupted || personSpeaking) return
         audio.muted = false
+        if (reading && responseId && responseId === reading.responseId) reading.started = true
         playing = responseId ?? ''
         lastActivity = Date.now()
         break
@@ -602,6 +640,10 @@ export async function startRealtimeClient(opts: {
       case 'output_audio_buffer.cleared':
         if (playing && responseId && playing !== responseId) return
         if (playing === null && history.stale(responseId)) return
+        if (reading?.started && reading.responseId === responseId && event.type === 'output_audio_buffer.stopped') {
+          reading.played = true
+          finishPrompt()
+        }
         playing = null
         lastActivity = Date.now()
         if (interruptTimer) clearTimeout(interruptTimer)
@@ -672,6 +714,8 @@ export async function startRealtimeClient(opts: {
       opts.onNotice?.(notice)
       if (notice.kind === 'question') {
         confirmation = undefined
+        reading = undefined
+        dueId = notice.promptId
         const question = !route?.target && spokenQuestion(notice.text)
         questionDue = announcement(question ? { needsConfirmation: question } : { card: notice.text.slice(0, 500) })
       } else {

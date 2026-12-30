@@ -489,7 +489,9 @@ export interface ChatQuestion {
   multiSelect?: boolean
 
   isSecret?: boolean
-  /** Answered only by a click on the card: the assistant's voice reads it but never answers it (approvals). */
+  /** An individual assistant approval. Only the owner may answer, by card or a scoped spoken choice. */
+  ownerApproval?: boolean
+  /** Requires a click on the card. */
   clickOnly?: boolean
   options: ChatQuestionOption[]
 }

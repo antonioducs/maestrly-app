@@ -6,6 +6,7 @@
  */
 import { z } from 'zod'
 import { type AssistantOverview, compactOverview } from '../../../shared/assistant-overview'
+import { pendingAnswer } from '../../../shared/assistant-pending'
 import type { ChatQuestion } from '../../../shared/chat'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
 import type {
@@ -17,7 +18,7 @@ import {
   assertConversationTurnProvenanceCurrent,
   currentConversationTurnProvenance,
 } from '../conversation-link-authorization'
-import { isAssistantRoleConversation } from '../harness/assistant-role'
+import { ASSISTANT_VOICE_MARKER, isAssistantRoleConversation } from '../harness/assistant-role'
 import {
   HOST_BOT_READ_GUIDANCE,
   HOST_BOT_SEND_GUIDANCE,
@@ -78,14 +79,15 @@ export const respondPendingInputSchema = z
   .object({
     ref: z.string().trim().min(1).max(300).describe('The conversation or bot ref from maestrly_overview.'),
     itemId: z.string().trim().min(1).max(300).describe("The pending item's itemId from maestrly_overview."),
-    answer: z.discriminatedUnion('kind', [
+    revision: z.string().trim().min(1).max(512).optional(),
+    answer: z.union([
+      pendingAnswer,
       z
         .object({
           kind: z.literal('question'),
           option: z.string().trim().min(1).max(200).describe("The label of one of the question's options."),
         })
         .strict(),
-      z.object({ kind: z.literal('permission'), decision: z.enum(['allow', 'deny']) }).strict(),
     ]),
   })
   .strict()
@@ -216,6 +218,33 @@ export function assistantRuntimeFor(conversationId: string, mode: ChatBehavior):
     async respondPending(input, askQuestion) {
       const refusal = ended()
       if (refusal) return { ok: false, code: 'unavailable', error: refusal }
+      const { currentHumanTurnOrigin } = await import('../conversation-dispatch-authorization')
+      const spoken = currentHumanTurnOrigin(conversationId)?.text.trimStart().startsWith(ASSISTANT_VOICE_MARKER)
+      if (spoken && (await import('../../assistant/assistant-context')).hasPendingVoicePrompt())
+        return {
+          ok: false,
+          code: 'unavailable',
+          error:
+            'The voice handles pending items directly. Wait for the spoken prompt. Do not send the answer as a message.',
+        }
+      if (
+        spoken ||
+        input.revision ||
+        input.ref.startsWith('host:') ||
+        !('option' in input.answer || input.answer.kind === 'permission')
+      ) {
+        const [{ respondVersioned }, budget] = await Promise.all([
+          import('../../assistant/respond-pending'),
+          import('../../assistant/action-budget'),
+        ])
+        return respondVersioned(
+          input,
+          conversationId,
+          () => !ended(),
+          async (action) =>
+            (await budget.confirmAssistantAction(askQuestion, action, { allowRelease: false })) === 'once'
+        )
+      }
       const [{ respondPending }, budget, chat, { assistantBotServer }, bots, { getConversation }] = await Promise.all([
         import('../../assistant/respond-pending'),
         import('../../assistant/action-budget'),
@@ -250,7 +279,7 @@ export function assistantRuntimeFor(conversationId: string, mode: ChatBehavior):
             (await budget.confirmAssistantAction(askQuestion, action, { allowRelease: false })) === 'once' &&
             !ended(),
         },
-        input
+        { ...input, answer: input.answer }
       )
     },
   }

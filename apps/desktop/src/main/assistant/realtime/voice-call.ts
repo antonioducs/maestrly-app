@@ -1,7 +1,8 @@
+import { pendingLookup } from '../../../shared/voice-chat'
+import type { VoicePending } from '../voice-pending'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { AssistantOverview } from '../../../shared/assistant-overview'
-import type { PendingChatQuestion } from '../../../shared/chat'
 import type { MaestroSwarmTask } from '../../../shared/maestro-swarm'
 import type { SupportedLocale } from '../../../shared/locale'
 import { tFor } from '../../../shared/i18n'
@@ -16,7 +17,7 @@ import type {
 } from '../../../shared/voice-chat'
 import { VoiceObserver } from './voice-observer'
 import { watchRemoteVoice } from './voice-remote'
-import { createRealtimeToolBridge, realtimeQuestion } from './tool-bridge'
+import { createRealtimeToolBridge } from './tool-bridge'
 import type { VoiceDrafts } from './voice-drafts'
 import { voiceRouteConfig } from './session'
 
@@ -35,8 +36,7 @@ export interface VoiceCallDeps {
   deliver(input: VoiceInstruction): Promise<VoiceReceipt>
   notice(notice: VoiceNotice): void
   tasks(conversationId: string): Pick<MaestroSwarmTask, 'key' | 'phase' | 'title'>[]
-  pending(): PendingChatQuestion[]
-  answer(toolCallId: string, label: string): void
+  pendingDialog?(): VoicePending
 }
 
 const json = JSON.stringify
@@ -56,6 +56,12 @@ export class VoiceCall {
   private recent: { id?: string; request: string; status: VoiceReceipt['status'] | 'cancelled' }[] = []
   private readonly seen = new Set<string>()
   private readonly beforeQuestion = new Set<string>()
+  private dialog?: VoicePending
+  private pendingTimer?: ReturnType<typeof setInterval>
+  private announced?: string
+  private refreshing = false
+  /** Destination lookups in flight. */
+  private resolving = 0
 
   constructor(
     private readonly deps: VoiceCallDeps,
@@ -64,6 +70,7 @@ export class VoiceCall {
     this.route = { routeId: randomUUID(), target }
     this.bridge = this.newBridge()
     if (!target?.hostName) this.unsubscribe = this.observe(this.route)
+    this.startPending()
   }
 
   async attachRemote() {
@@ -81,14 +88,14 @@ export class VoiceCall {
     return createRealtimeToolBridge({
       overview: deps.overview,
       locale: () => deps.locale,
-      answerQuestion: (toolCallId, index) => {
-        const current = deps.pending().find((q) => q.toolCallId === toolCallId)
-        if (!current || realtimeQuestion(current, deps.locale).clickOnly) throw new Error('Confirmation unavailable')
-        const label = current.questions[0]?.options[index]?.label
-        if (!label) throw new Error('Option unavailable')
-        deps.answer(toolCallId, label)
+      answerQuestion: () => {
+        throw new Error('A live voice prompt is required')
       },
     })
+  }
+
+  get pendingActive() {
+    return this.dialog?.active ?? false
   }
 
   get current() {
@@ -120,41 +127,49 @@ export class VoiceCall {
       this.deps,
       route,
       route.target?.conversationId ?? this.deps.assistantId,
-      route.target ? undefined : (questions) => this.onQuestions(questions)
+      route.target || !this.deps.pendingDialog ? undefined : () => void this.refreshPending()
     )
     return () => observer.close()
   }
 
-  private onQuestions(questions: PendingChatQuestion[]) {
-    const ask = (text: string) => this.deps.notice({ routeId: this.route.routeId, kind: 'question', text })
-    const cardOnly = () => ask(tFor(this.deps.locale, 'main')('assistant.voiceCard'))
-    const [first] = questions
-    if (!first) {
-      this.bridge.question(null)
-      return
-    }
-    if (first.questions.some((q) => q.isSecret || q.clickOnly)) {
-      this.bridge.question(null)
-      cardOnly()
-      return
-    }
-    const card = realtimeQuestion(first, this.deps.locale)
-    const labels = [card.question, ...card.options]
-    // A redacted or clipped choice cannot be understood and confirmed reliably by voice.
-    if (
-      card.clickOnly ||
-      labels.some((label) => !label || this.deps.excerpt(label, 300) !== label) ||
-      JSON.stringify(labels).length > 430
-    ) {
-      this.bridge.question(null)
-      cardOnly()
-      return
-    }
-    const question = this.bridge.question(card)
-    if (question) {
-      this.beforeQuestion.clear()
-      for (const id of this.heard.keys()) this.beforeQuestion.add(id)
-      ask(question)
+  /** Only an active global route owns a dialog. A proposed route must not replace or outlive the current one. */
+  private startPending() {
+    if (this.route.target || !this.deps.pendingDialog) return
+    this.dialog = this.deps.pendingDialog()
+    // Start after the renderer has attached the notice listener.
+    this.pendingTimer = setInterval(() => void this.refreshPending(), 2500)
+  }
+
+  private announce() {
+    const prompt = this.dialog?.prompt
+    if (!prompt || prompt.id === this.announced) return
+    // The renderer drops prompts while the call moves. Wait until it settles on a route.
+    if (this.resolving || (this.proposal && Date.now() < this.proposal.expires)) return
+    this.announced = prompt.id
+    this.beforeQuestion.clear()
+    for (const id of this.heard.keys()) this.beforeQuestion.add(id)
+    const { id, ...needsConfirmation } = prompt
+    this.deps.notice({ routeId: this.route.routeId, kind: 'question', promptId: id, text: json({ needsConfirmation }) })
+  }
+
+  private async refreshPending(explicit = false) {
+    const dialog = this.dialog
+    if (!dialog || (this.refreshing && !explicit)) return
+    this.refreshing = true
+    try {
+      const warning = await dialog.refresh(explicit)
+      if (dialog !== this.dialog || this.closed) return
+      if (warning) this.deps.notice({ routeId: this.route.routeId, kind: 'error', text: warning })
+      this.announce()
+    } catch {
+      if (dialog === this.dialog && explicit)
+        this.deps.notice({
+          routeId: this.route.routeId,
+          kind: 'error',
+          text: tFor(this.deps.locale, 'main')('assistant.pendingStale'),
+        })
+    } finally {
+      this.refreshing = false
     }
   }
 
@@ -165,18 +180,29 @@ export class VoiceCall {
     this.seen.add(input.id)
   }
 
+  private async lookup(input: Parameters<VoiceCallDeps['resolve']>[0]) {
+    this.resolving++
+    try {
+      return await this.deps.resolve(input)
+    } finally {
+      this.resolving--
+    }
+  }
+
   private prepare(target: VoiceTarget | null) {
     const route = { routeId: randomUUID(), target }
     const config = voiceRouteConfig(target, this.deps.locale)
     const previous = voiceRouteConfig(this.route.target, this.deps.locale)
     this.proposal = { route, expires: Date.now() + 10_000 }
+    // Moving the call clears the prompt from the renderer. If the move fails, read a live one again.
+    this.announced = undefined
     return json({ route, ...config, previous })
   }
 
   /** The direct call button supplies an exact ID independently of spoken commands. */
   async connect(routeId: string, conversationId: string) {
     if (this.closed || routeId !== this.route.routeId) return changed()
-    const resolved = await this.deps.resolve({ conversationId })
+    const resolved = await this.lookup({ conversationId })
     if (this.closed || routeId !== this.route.routeId) return changed()
     return 'error' in resolved ? json(resolved) : this.prepare(resolved.target)
   }
@@ -220,6 +246,7 @@ export class VoiceCall {
     this.route = proposal.route
     this.bridge = this.newBridge()
     this.unsubscribe = detach
+    this.startPending()
     return true
   }
 
@@ -227,6 +254,10 @@ export class VoiceCall {
     this.deps.drafts.release([...this.heard.values()], true)
     this.proposal = undefined
     this.unsubscribe?.()
+    clearInterval(this.pendingTimer)
+    this.dialog?.close()
+    this.dialog = undefined
+    this.announced = undefined
     this.recent = []
     this.seen.clear()
     this.beforeQuestion.clear()
@@ -259,8 +290,6 @@ export class VoiceCall {
     const live = () => !this.closed && route === this.route
     const deps = this.deps
     const ids = input.transcriptIds ?? []
-    if (input.name === 'answer_confirmation' && ids.some((id) => this.beforeQuestion.has(id)))
-      return json({ error: 'Ask the person to answer the pending question.' })
     const drafts = ids.map((id) => this.heard.get(id))
     if (drafts.some((id) => !id) || new Set(ids).size !== ids.length)
       return json({ error: 'This speech was already handled or is unavailable. Do not retry.' })
@@ -280,7 +309,7 @@ export class VoiceCall {
     if (name === 'transfer_call') {
       const parsed = transferInput.safeParse(args)
       if (!heard || !parsed.success) return json({ error: 'Ask the person which conversation to connect.' })
-      const resolved = await deps.resolve(parsed.data)
+      const resolved = await this.lookup(parsed.data)
       if (!live()) return changed()
       if ('target' in resolved) {
         consume()
@@ -318,6 +347,50 @@ export class VoiceCall {
         ...status,
         recentVoiceRequests: this.recent.map(({ request, status }) => ({ request, status })),
         ...(notForwarded.length ? { notForwarded } : {}),
+      })
+    }
+    if (!route.target && name === 'answer_confirmation') {
+      const dialog = this.dialog
+      if (
+        !input.promptId ||
+        !dialog ||
+        speech.length !== 1 ||
+        dialog.prompt?.id !== input.promptId ||
+        ids.some((id) => this.beforeQuestion.has(id))
+      ) {
+        consume(true)
+        return json({ error: 'Missing, ambiguous or stale speech. Ask for pending items again.' })
+      }
+      const option = z.object({ option: z.string() }).strict().safeParse(args)
+      const agrees = option.success && dialog.agrees(heard, option.data.option)
+      consume(!agrees)
+      const result = await dialog.answer(input.promptId, agrees ? heard : '')
+      if (!live()) return changed()
+      this.announce()
+      return json(result)
+    }
+    if (
+      !route.target &&
+      this.dialog &&
+      (name === 'maestrly_overview' || name === 'ask_assistant') &&
+      pendingLookup(heard)
+    ) {
+      await this.refreshPending(true)
+      if (!live()) return changed()
+      if (name === 'ask_assistant') {
+        consume()
+        return json({ status: 'Pending notices follow. Wait for the person.' })
+      }
+    }
+    if (
+      !route.target &&
+      name === 'ask_assistant' &&
+      (this.dialog?.couldBeReply(heard) ||
+        (speech.length > 1 && speech.some((part) => this.dialog?.couldBeReply(part))))
+    ) {
+      consume(true)
+      return json({
+        error: 'Never send a confirmation as an instruction. Use the current prompt, or ask for pending items again.',
       })
     }
     if (name === 'ask_assistant' && !heard)

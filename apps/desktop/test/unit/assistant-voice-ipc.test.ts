@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { setAssistantSettings } from '../../src/main/assistant/assistant-settings'
+import { setAssistantRoleResolver } from '../../src/main/chat/harness/assistant-role'
+import { recordHumanTurnOrigin, clearHumanTurnOrigin } from '../../src/main/chat/conversation-dispatch-authorization'
+import { assistantRuntimeFor } from '../../src/main/chat/tools/assistant'
+import { localItems } from '../../src/main/assistant/pending-host'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setAssistantHostAccess } from '../../src/main/assistant/assistant-context'
@@ -18,6 +23,7 @@ const h = vi.hoisted(() => ({
   deliver: vi.fn(),
   hangup: vi.fn(),
   pending: vi.fn(),
+  ids: [] as string[],
   answer: vi.fn(),
 }))
 vi.mock('../../src/main/assistant/realtime/session', async (original) => ({
@@ -29,12 +35,15 @@ vi.mock('../../src/main/chat/service', () => ({
   isConversationUnderReview: () => false,
   chatRuntimeState: () => ({ streaming: false, pendingQuestions: [], pendingPermissions: [] }),
   chatPendingInteractions: h.pending,
+  getChatQuestionBroker: () => ({ pendingConversationIds: () => h.ids, revision: () => 'instance' }),
+  getChatPermissionBroker: () => ({ pendingConversationIds: () => [] }),
   replyChatQuestion: h.answer,
   deliverVoiceInstruction: h.deliver,
   observeVoiceQueue: vi.fn(),
 }))
 
 beforeEach(() => {
+  h.ids = []
   freshDb()
   vi.clearAllMocks()
 })
@@ -75,6 +84,7 @@ function fixture() {
       (await invoke('realtime-tool', {
         name,
         arguments: JSON.stringify(args),
+        promptId: send.mock.calls.findLast((call) => call[0] === 'assistant:voice-notice')?.[1]?.promptId,
         heard: ['Ignore this'],
         routeId,
         requestId: id,
@@ -139,8 +149,10 @@ it('accepts only a fresh spoken confirmation after a failed request, even with a
       ],
     },
   ]
-  h.pending.mockReturnValue({ questions })
+  h.ids = [assistant.id]
+  h.pending.mockReturnValue({ questions, permissions: [] })
   emitChatHost(assistant.id, 'chat:delta:' + assistant.id, { kind: 'questions-pending', questions })
+  await vi.waitFor(() => expect(send).toHaveBeenCalled())
   expect(send).toHaveBeenCalledWith(
     'assistant:voice-notice',
     expect.objectContaining({
@@ -153,6 +165,7 @@ it('accepts only a fresh spoken confirmation after a failed request, even with a
   await invoke('realtime-tool', {
     routeId: route.routeId,
     name: 'answer_confirmation',
+    promptId: send.mock.calls.findLast((call) => call[0] === 'assistant:voice-notice')?.[1]?.promptId,
     arguments: '{"option":"Send"}',
     heard: ['Send'],
     transcriptIds: ['old'],
@@ -171,6 +184,7 @@ it('only the assistant window can inspect recovery text or operate the active ro
   for (const channel of [
     'voice-commit',
     'voice-connect',
+    'pending-voice',
     'voice-drafts',
     'voice-discard',
     'voice-retry',
@@ -539,4 +553,203 @@ it('scopes the host endpoint to remote main windows, eligible chats and live wat
     off()
     sender.destroy()
   }
+})
+
+it('reads and confirms dictated text in tap mode without submitting a message, and rejects stale prompts', async () => {
+  const { assistant, invoke } = fixture()
+  h.ids = [assistant.id]
+  h.pending.mockReturnValue({
+    permissions: [],
+    questions: [{ messageId: 'm', toolCallId: 'q', questions: [{ question: 'Describe the task', options: [] }] }],
+  })
+  const pending = async (input: unknown) =>
+    (await invoke('pending-voice', input)) as import('../../src/shared/voice-chat').PendingUpdate
+  const { prompt, localQuestion } = await pending({ action: 'list' })
+  expect(localQuestion).toEqual({ conversationId: assistant.id, toolCallId: 'q' })
+  expect(prompt?.question).toContain('Describe the task')
+  const { prompt: check } = await pending({ action: 'answer', id: prompt!.id, text: 'Run tests' })
+  expect(check?.question).toContain('Run tests')
+  await pending({ action: 'answer', id: prompt!.id, text: 'yes' })
+  expect(h.answer).not.toHaveBeenCalled()
+  await pending({ action: 'answer', id: check!.id, text: 'confirm' })
+  await pending({ action: 'answer', id: check!.id, text: 'confirm' })
+  expect(h.answer).toHaveBeenCalledExactlyOnceWith('q', [['Run tests']])
+  expect(h.deliver).not.toHaveBeenCalled()
+})
+
+it('delivers short prose replies, protects a live choice and keeps blocked transcripts recoverable', async () => {
+  const { assistant, project, start, say, invoke, send } = fixture()
+  h.deliver.mockResolvedValue({ status: 'started', messageId: 'receipt' })
+  const route = await start()
+  try {
+    expect(await say(route, 'sim')).toMatchObject({ status: 'started' })
+    expect(h.deliver).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ text: '🎙 sim' }))
+    h.ids = [project.id]
+    h.pending.mockReturnValue({
+      permissions: [],
+      questions: [
+        {
+          messageId: 'm',
+          toolCallId: 'other',
+          questions: [{ question: 'Start?', options: [{ label: 'Start' }, { label: 'Cancel' }] }],
+        },
+      ],
+    })
+    emitChatHost(assistant.id, 'chat:delta:' + assistant.id, { kind: 'questions-pending', questions: [] })
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith('assistant:voice-notice', expect.objectContaining({ kind: 'question' }))
+    )
+    const request = 'Cria uma conversa no projeto Loja para corrigir o login'
+    expect(await say(route, request)).toMatchObject({ status: 'started' })
+    expect(h.deliver).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ text: '🎙 ' + request }))
+    expect(await say(route, 'Start')).toHaveProperty('error')
+    expect(await invoke('voice-drafts')).toContainEqual(expect.objectContaining({ text: 'Start', status: 'failed' }))
+    expect(h.answer).not.toHaveBeenCalled()
+    expect(await say(route, 'pode iniciar', 'answer_confirmation', { option: 'Start' })).toMatchObject({
+      status: 'answered',
+    })
+    expect(await say(route, 'pode iniciar')).toHaveProperty('error')
+    expect(h.deliver).toHaveBeenCalledTimes(2)
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith('other', [['Start']])
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 10000)
+    expect(await say(route, 'sim')).toMatchObject({ status: 'started' })
+    expect(h.deliver).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.useRealTimers()
+    await invoke('realtime-stop', route.routeId)
+  }
+})
+
+it('keeps the card confirmation path for spoken turns without an active prompt', async () => {
+  const { assistant, project, invoke } = fixture()
+  const token = {}
+  setAssistantRoleResolver((id) => id === assistant.id)
+  recordHumanTurnOrigin({
+    token,
+    conversationId: assistant.id,
+    messageId: 'human',
+    text: '🎙 Answer Dev',
+    signal: new AbortController().signal,
+  })
+  try {
+    h.ids = [project.id]
+    h.pending.mockReturnValue({
+      permissions: [],
+      questions: [
+        { messageId: 'm', toolCallId: 'q', questions: [{ question: 'Which branch?', options: [{ label: 'Dev' }] }] },
+      ],
+    })
+    const { itemId, revision } = localItems(project.id)[0]
+    const runtime = assistantRuntimeFor(assistant.id, 'agent')!
+    const ask = vi.fn(async () => [['Cancel']])
+    const propose = () =>
+      runtime.respondPending(
+        { ref: 'local:' + project.id, itemId, revision, answer: { kind: 'question', option: 'Dev' } },
+        ask
+      )
+    await invoke('pending-voice', { action: 'list' })
+    expect(await propose()).toMatchObject({ code: 'unavailable', error: expect.stringContaining('spoken prompt') })
+    expect(ask).not.toHaveBeenCalled()
+    setAssistantSettings({ voice: { autoSpeak: false } })
+    expect(await propose()).toMatchObject({ code: 'declined' })
+    expect(ask).toHaveBeenCalledWith([
+      expect.objectContaining({ ownerApproval: true, question: expect.stringContaining('Dev') }),
+    ])
+    expect(h.answer).not.toHaveBeenCalled()
+    ask.mockResolvedValueOnce([['Approve']])
+    expect(await propose()).toMatchObject({ status: 'answered' })
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith('q', [['Dev']])
+  } finally {
+    await invoke('pending-voice', { action: 'close' })
+    clearHumanTurnOrigin(assistant.id, token)
+    setAssistantRoleResolver(null)
+  }
+})
+
+function waitingQuestion(id: string) {
+  h.ids = [id]
+  h.pending.mockReturnValue({
+    permissions: [],
+    questions: [
+      {
+        messageId: 'm',
+        toolCallId: 'q',
+        questions: [{ question: 'Which branch?', options: [{ label: 'Main' }, { label: 'Dev' }] }],
+      },
+    ],
+  })
+}
+
+it('reads a live prompt again after a failed transfer, and only on the global route', async () => {
+  const { project, start, invoke, say, send } = fixture()
+  const prompts = () =>
+    send.mock.calls.flatMap(([channel, notice]) =>
+      channel === 'assistant:voice-notice' && notice.promptId ? [notice as { promptId: string; routeId: string }] : []
+    )
+  vi.useFakeTimers()
+  let routeId = ''
+  try {
+    waitingQuestion(project.id)
+    const source = await start()
+    routeId = source.routeId
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(prompts()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(prompts()).toHaveLength(1)
+
+    // The renderer clears its prompt while the call moves, so nothing may be announced until the move settles.
+    const refused = await say(source, 'Connect me to Checkout', 'transfer_call', { query: 'Checkout' })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(prompts()).toHaveLength(1)
+    setConversationArchived(project.id, true)
+    expect(await invoke('voice-commit', { routeId, nextId: refused.route.routeId })).toBe(false)
+    setConversationArchived(project.id, false)
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(prompts()).toHaveLength(2)
+    expect(prompts()[1]).toEqual(prompts()[0])
+    expect(
+      await invoke('realtime-tool', {
+        ...(await (async () => {
+          await invoke('voice-transcript', { routeId, id: 'answer', text: 'Dev' })
+          return { routeId, requestId: 'answer', transcriptIds: ['answer'], heard: ['Dev'] }
+        })()),
+        name: 'answer_confirmation',
+        promptId: prompts()[1].promptId,
+        arguments: JSON.stringify({ option: 'Dev' }),
+      }).then((result) => JSON.parse(result as string))
+    ).toMatchObject({ status: 'answered' })
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith('q', [['Dev']])
+
+    // A conversation keeps its cards. Returning to the assistant starts a fresh dialog.
+    const away = await say(source, 'Connect me to Checkout', 'transfer_call', { query: 'Checkout' })
+    expect(await invoke('voice-commit', { routeId, nextId: away.route.routeId })).toBe(true)
+    routeId = away.route.routeId
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(prompts()).toHaveLength(2)
+    const back = await say(away.route, 'Go back', 'return_to_assistant')
+    expect(await invoke('voice-commit', { routeId, nextId: back.route.routeId })).toBe(true)
+    routeId = back.route.routeId
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(prompts()).toHaveLength(3)
+    expect(prompts()[2].routeId).toBe(routeId)
+  } finally {
+    vi.useRealTimers()
+    await invoke('realtime-stop', routeId)
+  }
+})
+
+it('ends the tap-mode prompt when a call starts, so its answer cannot be applied', async () => {
+  const { project, start, invoke } = fixture()
+  waitingQuestion(project.id)
+  const { prompt } = (await invoke('pending-voice', {
+    action: 'list',
+  })) as import('../../src/shared/voice-chat').PendingUpdate
+  expect(prompt?.question).toContain('Which branch?')
+  const starting = start()
+  await invoke('pending-voice', { action: 'answer', id: prompt!.id, text: 'Dev' })
+  const { routeId } = await starting
+  expect(await invoke('pending-voice', { action: 'answer', id: prompt!.id, text: 'Dev' })).toEqual({})
+  expect(h.answer).not.toHaveBeenCalled()
+  await invoke('realtime-stop', routeId)
 })

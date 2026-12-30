@@ -3,13 +3,12 @@
  * engine, the message sent through the composer, and the answer read aloud as it streams.
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useTranslation } from 'react-i18next'
 import type { AssistantVoiceSettings } from '../../../../shared/assistant'
 import { dictationLanguage } from '../../../../shared/asr'
 import type { ChatStreamEvent, PendingChatQuestion } from '../../../../shared/chat'
 import { LOCAL_HOST_ID } from '../../../../shared/host-key'
 import type { SupportedLocale } from '../../../../shared/locale'
-import type { VoiceNotice } from '../../../../shared/voice-chat'
+import { REPLY_GUARD_MS, type PendingCommand, type VoiceNotice } from '../../../../shared/voice-chat'
 import { MIC_DEVICE_KEY, readLanguageMode } from '@/lib/dictation'
 import { createEndOfSpeechDetector } from '@/lib/end-of-speech'
 import { hostApi } from '@/lib/hosts/host-context'
@@ -36,8 +35,10 @@ import { createVoiceCalls, type VoiceCallEnd, type VoiceCalls, type VoiceDestina
 import type { VoiceCaption } from './voice-caption'
 import {
   createVoiceMachine,
-  questionPrompt,
-  type Translate,
+  missingQuestion,
+  requestsPending,
+  shouldPollPending,
+  VOICE_MARKER,
   type VoiceEffect,
   type VoiceEvent,
   type VoiceState,
@@ -120,14 +121,12 @@ interface Following {
 }
 
 export function useVoiceSession(opts: {
+  voiceMode: boolean
   conversationId: string | null
   voice: AssistantVoiceSettings | null
   locale: SupportedLocale
 }): VoiceSession {
   const { conversationId, voice, locale } = opts
-  const { t } = useTranslation('ui')
-  const translate = useRef<Translate>(t)
-  translate.current = t
   const [state, setState] = useState<VoiceState>('idle')
   const [level, setLevel] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -140,8 +139,8 @@ export function useVoiceSession(opts: {
   const transcription = useRef(0)
   const speaker = useRef<{ key: string; speaker: Speaker } | null>(null)
   const following = useRef<Following>({ awaiting: false, messageId: null, partId: null })
-  /** The cards waiting in the conversation, as last published. */
-  const questions = useRef(new Set<string>())
+  const recentPrompt = useRef<{ until: number; options: string[] } | undefined>(undefined)
+  const pendingSession = useRef({ generation: 0, until: 0, busy: false })
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const dispatchRef = useRef<(event: VoiceEvent) => void>(() => {})
   const [caption, setCaption] = useState<VoiceCaption | null>(null)
@@ -198,6 +197,67 @@ export function useVoiceSession(opts: {
     }
   }, [])
 
+  const stopPending = useCallback(() => {
+    pendingSession.current = { generation: pendingSession.current.generation + 1, until: 0, busy: false }
+    void window.api.assistantPendingVoice({ action: 'close' }).catch(() => {})
+  }, [])
+  const pendingVoice = useCallback(
+    async (command: PendingCommand) => {
+      const session = pendingSession.current
+      if (
+        command.action === 'poll' &&
+        (session.busy ||
+          !settings.current.voice?.autoSpeak ||
+          !shouldPollPending(
+            machine.current,
+            following.current.awaiting || !!following.current.messageId,
+            session.until,
+            Date.now()
+          ) ||
+          document.hidden)
+      )
+        return
+      const polling = machine.current.question
+      session.busy = true
+      const generation = ++session.generation
+      try {
+        const { prompt, text, localQuestion } = await window.api.assistantPendingVoice(command)
+        if (pendingSession.current !== session || generation !== session.generation || document.hidden) return
+        const current = machine.current.question
+        // A click during a poll may already have stopped this recording.
+        if (command.action === 'poll' && current !== polling) return
+        if (current) {
+          if (current.pendingId === prompt?.id) return
+          dispatchRef.current({ type: 'question-gone', id: current.pendingId })
+        }
+        if (prompt || text) {
+          const speech = [text, prompt?.question, ...(prompt?.options ?? []).map((label, i) => i + 1 + '. ' + label)]
+            .filter(Boolean)
+            .join(' ')
+          dispatchRef.current({
+            type: 'pending',
+            id: prompt?.id,
+            options: prompt?.options,
+            localQuestion,
+            speech,
+            standalone: !following.current.awaiting && !following.current.messageId,
+          })
+        }
+        if (prompt || command.action === 'answer') session.until = Date.now() + 60000
+        if (command.action === 'answer' && recentPrompt.current)
+          recentPrompt.current.until = Date.now() + REPLY_GUARD_MS
+      } catch {
+        if (pendingSession.current === session && command.action !== 'poll') {
+          showNotice('unavailable')
+          dispatchRef.current({ type: 'turn-ended' })
+        }
+      } finally {
+        if (generation === session.generation) session.busy = false
+      }
+    },
+    [showNotice]
+  )
+
   const run = useCallback(
     (effect: VoiceEffect) => {
       if (effect === 'start-mic') {
@@ -240,40 +300,69 @@ export function useVoiceSession(opts: {
         else void pending.then((rec) => rec.cancel()).catch(() => {})
         return
       }
+      if (effect === 'stop-prompt') {
+        speaker.current?.speaker.stop()
+        return
+      }
       if (effect === 'stop-speaking') {
         following.current = { awaiting: false, messageId: null, partId: null }
         speaker.current?.speaker.stop()
         return
       }
+      if ('pendingId' in effect) {
+        void pendingVoice({ action: 'answer', id: effect.pendingId, text: effect.text })
+        return
+      }
       if ('submit' in effect) {
+        if (machine.current.autoSpeak) {
+          pendingSession.current.until = Date.now() + 60000
+          const words = effect.submit.slice(VOICE_MARKER.length)
+          if (requestsPending(words, recentPrompt.current, Date.now())) {
+            void pendingVoice({ action: 'list' })
+            return
+          }
+        }
         following.current = { awaiting: true, messageId: null, partId: null }
         setActivity(newVoiceTurn)
-        if (!submitRef.current?.(effect.submit)) dispatchRef.current({ type: 'turn-ended' })
+        if (!submitRef.current?.(effect.submit)) {
+          following.current.awaiting = false
+          dispatchRef.current({ type: 'turn-ended' })
+        }
         return
       }
       if ('speak' in effect) {
         currentSpeaker().speak(effect.speak)
         return
       }
-      if ('answer' in effect) {
-        hostApi(LOCAL_HOST_ID).chatQuestionRespond(effect.answer.toolCallId, [[effect.answer.label]])
-        return
-      }
       showNotice(effect.notice)
     },
-    [currentSpeaker, showNotice, transcribe]
+    [currentSpeaker, showNotice, transcribe, pendingVoice]
   )
 
   const dispatch = useCallback(
     (event: VoiceEvent) => {
       const before = { ...machine.current, ...settingsFor(settings.current) }
       const { next, effects } = voiceReducer(before, event)
+      if (before.question && !next.question) {
+        const options = before.question.options
+        recentPrompt.current = {
+          until: Date.now() + REPLY_GUARD_MS,
+          options: event.type === 'transcribed' ? [...options, event.text] : options,
+        }
+      }
+      if (
+        event.type === 'escape' ||
+        (event.type === 'tap' && next.state === 'idle') ||
+        event.type === 'speech-failed' ||
+        (before.question && ['no-speech', 'mic-failed', 'transcribe-failed'].includes(event.type))
+      )
+        stopPending()
       machine.current = next
       setState(next.state)
       if (event.type === 'tap' && before.state === 'idle') showNotice(null)
       for (const effect of effects) run(effect)
     },
-    [run, showNotice]
+    [run, showNotice, stopPending]
   )
   dispatchRef.current = dispatch
 
@@ -286,20 +375,12 @@ export function useVoiceSession(opts: {
       if (event.kind === 'questions-pending') {
         setQuestion(event.questions[0] ?? null)
         if (!event.questions.length) setActivity((current) => questionsSettled(current, Date.now()))
-        const known = questions.current
-        const now = new Set(event.questions.map((pending) => pending.toolCallId))
-        for (const id of known) if (!now.has(id)) dispatchRef.current({ type: 'question-gone', toolCallId: id })
-        const fresh = event.questions.find((pending) => !known.has(pending.toolCallId))
-        questions.current = now
-        if (fresh) {
-          const prompt = questionPrompt(fresh, translate.current, settings.current.locale)
-          dispatchRef.current({
-            type: 'question',
-            toolCallId: fresh.toolCallId,
-            retry: translate.current('assistant.voice.notUnderstood'),
-            ...prompt,
-          })
+        const current = machine.current
+        if (current.question && missingQuestion(current, conversationId, event.questions)) {
+          // Stop immediately, without waiting for a remote snapshot or the next timer tick.
+          dispatchRef.current({ type: 'question-gone', id: current.question.pendingId })
         }
+        if (event.questions.length || current.question) void pendingVoice({ action: 'poll' })
         return
       }
       const follow = following.current
@@ -320,7 +401,7 @@ export function useVoiceSession(opts: {
         dispatchRef.current({ type: 'turn-ended' })
       }
     })
-  }, [conversationId])
+  }, [conversationId, pendingVoice])
 
   // A new session (or leaving the window) stops the voice and starts the screen over.
   useEffect(
@@ -328,10 +409,10 @@ export function useVoiceSession(opts: {
       // The first session arriving is not a new one: the voice may already listen by then.
       if (!conversationId) return
       dispatchRef.current({ type: 'escape' })
-      questions.current = new Set()
       setCaption(null)
       setActivity(EMPTY_VOICE_ACTIVITY)
       setQuestion(null)
+      recentPrompt.current = undefined
     },
     [conversationId]
   )
@@ -411,6 +492,14 @@ export function useVoiceSession(opts: {
   }, [calls, realtimeMode])
 
   const inCall = call.state !== null
+  useEffect(() => {
+    if (!opts.voiceMode || inCall || realtimeMode || !voice?.autoSpeak) return
+    const timer = setInterval(() => void pendingVoice({ action: 'poll' }), 2000)
+    return () => {
+      clearInterval(timer)
+      stopPending()
+    }
+  }, [opts.voiceMode, inCall, realtimeMode, voice?.autoSpeak, pendingVoice, stopPending])
   const shownState: VoiceSessionState = call.state ? (call.state === 'connecting' ? 'thinking' : call.state) : state
   const destination = call.destination ?? call.end?.destination ?? null
 

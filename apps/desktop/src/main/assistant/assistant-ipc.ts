@@ -69,6 +69,7 @@ export function registerAssistantIpc(reg: IpcRegistrar, deps: AssistantIpcDeps):
   reg.handle('assistant:settings-get', () => state())
   reg.mhandle('assistant:settings-set', (_event, patch: unknown) => {
     const settings = setAssistantSettings(patch)
+    if (!settings.enabled) stopVoice()
     const error = deps.applySettings(settings)
     return { ...state(settings), shortcutError: error }
   })

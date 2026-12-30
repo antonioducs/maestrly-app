@@ -1,4 +1,4 @@
-import type { ChatStreamEvent, PendingChatQuestion } from '../../../shared/chat'
+import type { ChatStreamEvent } from '../../../shared/chat'
 import type { VoiceRoute, VoiceNotice } from '../../../shared/voice-chat'
 import { tFor } from '../../../shared/i18n'
 import { observeChatHost, type ChatHostEvent } from '../../chat/host-events'
@@ -18,7 +18,8 @@ export class VoiceObserver {
     private readonly deps: Pick<VoiceCallDeps, 'locale' | 'tasks' | 'notice' | 'excerpt'>,
     private readonly route: VoiceRoute,
     id: string,
-    private readonly questions?: (questions: PendingChatQuestion[]) => void
+    /** The global assistant reads pending items aloud. Without it, the person answers on the card. */
+    private readonly pending?: () => void
   ) {
     if (route.target?.maestro) this.phases = new Map(deps.tasks(id).map((task) => [task.key, task.phase]))
     this.unsubscribe = observeChatHost(id, (event) => {
@@ -36,7 +37,8 @@ export class VoiceObserver {
     const notify = (kind: VoiceNotice['kind'], text: string) => this.deps.notice({ routeId, kind, text })
     const t = tFor(this.deps.locale, 'main')
     if (event.channel === `chat:permission:${id}` && (event.payload as { kind: string })?.kind === 'request') {
-      notify('question', t('assistant.voiceCard'))
+      if (this.pending) this.pending()
+      else notify('question', t('assistant.voiceCard'))
       return
     }
     if (event.channel === 'maestro:swarm-changed' && this.route.target?.maestro) {
@@ -73,7 +75,7 @@ export class VoiceObserver {
     const delta = event.payload as ChatStreamEvent
     switch (delta.kind) {
       case 'questions-pending': {
-        if (this.questions) this.questions(delta.questions)
+        if (this.pending) this.pending()
         else if (delta.questions.length) notify('question', t('assistant.voiceCard'))
         return
       }

@@ -2928,6 +2928,7 @@ export default {
         confirm: {
           say: 'Ou diga {{options}}',
           tap: 'Toque numa opção para responder',
+          spoken: 'Aguarde a pergunta por voz ou abra a conversa.',
           inConversation: 'Esta pergunta se responde na conversa.',
           open: 'Abrir a conversa',
         },

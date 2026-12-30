@@ -126,9 +126,10 @@ function voiceOutcome(output: string | undefined): { status: VoiceActivityStatus
       const receipt = value.status as VoiceReceipt['status']
       return { status: receipt === 'failed' || receipt === 'uncertain' ? receipt : 'done', receipt }
     }
-    if (value.error) return { status: 'failed' }
+    if (value.error || value.status === 'error') return { status: 'failed' }
+    if (value.status === 'cancelled') return { status: 'cancelled' }
     // The assistant waits for the person: a confirmation the voice reads, or one only the card takes.
-    if (value.needsConfirmation || value.confirmOnCard) return { status: 'waiting' }
+    if (value.status === 'waiting' || value.needsConfirmation || value.confirmOnCard) return { status: 'waiting' }
   } catch {
     /* plain text: the overview */
   }

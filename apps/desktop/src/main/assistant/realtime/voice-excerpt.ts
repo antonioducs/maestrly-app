@@ -4,7 +4,7 @@ import { redactTokens } from '../../pii-scrub'
 /** Redact before clipping, including free text in titles, questions and Maestro notes. */
 export function voiceExcerpt(value: string, limit: number): string {
   if (!(limit >= 1)) return ''
-  const safe = redactTokens(botPublicText(value.slice(0, 4096)))
+  const safe = redactTokens(botPublicText(value.slice(0, Math.max(4096, limit))))
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, '[redacted]')
     .replace(
       /(?:password|passwd|pwd|senha|secret|token|api[ _-]?key|authorization|credential|cookie)["']?\s*(?:[:=]|is\b|é(?=\s))[\s\S]*/i,

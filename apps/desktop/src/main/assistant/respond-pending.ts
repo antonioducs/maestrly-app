@@ -1,7 +1,9 @@
+import { tMain } from '../i18n'
+import { dispatchReceipt } from '../chat/dispatch-confirmation'
 /**
  * The assistant answers what waits for the person in their conversations and bots: a question with one of its
  * options, or a permission request. Approving always shows the person what it approves and waits for them; denying
- * and answering a question do not, within the turn's action budget. A remote computer's requests are answered there.
+ * and answering a question do not, within the turn's action budget.
  */
 import type { FleetInboxItem, FleetInteractionResolution } from '@maestrly/bot-fleet-protocol'
 import { parseOverviewRef } from '../../shared/assistant-overview'
@@ -84,7 +86,7 @@ async function respondLocal(
     if (!question) return fail('not-found', RESOLVED)
     if (answer.kind !== 'question') return wrongKind('question')
     const [only, ...rest] = question.questions
-    if (!only || rest.length || only.isSecret || only.clickOnly)
+    if (!only || rest.length || only.isSecret || only.clickOnly || only.ownerApproval || dispatchReceipt(only))
       return fail('unavailable', 'This question needs the person in the app: tell them to open the conversation.')
     const label = matchOption(only.options, answer.option)
     if (!label)
@@ -94,6 +96,14 @@ async function respondLocal(
       )
     if (!(await deps.admit(`local:${conversationId}`, { kind: 'answer', targetName: pending.name, preview: label })))
       return fail('declined', 'The person declined. Do not answer it or retry.')
+    if (
+      !deps
+        .localPending(conversationId)
+        ?.questions.some(
+          (q) => q.toolCallId === item.id && q.messageId === question.messageId && q.questions === question.questions
+        )
+    )
+      return fail('not-found', RESOLVED)
     deps.replyQuestion(item.id, [[label]])
     return { ok: true, status: 'answered', target: pending.name }
   }
@@ -108,6 +118,12 @@ async function respondLocal(
     const preview = request.preview ? `${request.title}\n\n${request.preview}` : request.title
     if (!(await deps.confirmApproval({ kind: 'respond', targetName: pending.name, preview })))
       return fail('declined', 'The person did not approve it. Do not approve it or retry.')
+    if (
+      !deps
+        .localPending(conversationId)
+        ?.permissions.some((p) => p.id === request.id && JSON.stringify(p) === JSON.stringify(request))
+    )
+      return fail('not-found', RESOLVED)
     deps.replyPermission(request.id, 'once')
     return { ok: true, status: 'approved', target: pending.name }
   }
@@ -183,10 +199,78 @@ export async function respondPending(
   if (ref.kind === 'host')
     return fail(
       'unavailable',
-      "A remote computer's pending items are answered there: tell the person to open the conversation in the app."
+      'Remote answers require a revision. Refresh maestrly_overview and check the host version.'
     )
   const item = parseItem(input.itemId)
   if (!item) return fail('not-found', 'Not an itemId from maestrly_overview.')
   if (ref.kind === 'local') return respondLocal(deps, ref.conversationId, item, input.answer)
   return respondBot(deps, ref.serverId, ref.botId, item, input.answer)
+}
+
+/** A model proposal is never the person's consent. Confirm the exact version and response on a separate card. */
+export async function respondVersioned(
+  input: import('../chat/tools/assistant').RespondPendingToolInput,
+  assistantId: string,
+  live: () => boolean,
+  confirm: (action: AssistantAction) => Promise<boolean>
+): Promise<RespondPendingResult> {
+  const ref = parseOverviewRef(input.ref)
+  if (!input.revision || !ref || (ref.kind === 'local' && ref.conversationId === assistantId))
+    return fail('unavailable', 'Use a current item with a revision from maestrly_overview.')
+  const [{ readPending, applyPending }, { acceptsAnswer }] = await Promise.all([
+    import('./pending-access'),
+    import('../../shared/assistant-pending'),
+  ])
+  const target = (await readPending()).items.find(
+    (p) => p.ref === input.ref && p.itemId === input.itemId && p.revision === input.revision
+  )
+  if (!target || !live()) return fail('not-found', RESOLVED)
+  const { detail } = target
+  if (detail.kind === 'question' && detail.confirmation === 'approval')
+    return fail('unavailable', 'Only the person may approve this prompt.')
+  let answer: import('../../shared/assistant-pending').PendingAnswer
+  if ('option' in input.answer) {
+    const label =
+      detail.kind === 'question' &&
+      detail.fields.length === 1 &&
+      matchOption(detail.fields[0].options, input.answer.option)
+    if (!label) return fail('invalid', 'Choose one of the available options.')
+    answer = { kind: 'question', answers: [[label]] }
+  } else answer = input.answer
+  if (!acceptsAnswer(detail, answer)) return fail('invalid', 'That answer does not match this item.')
+  const targetName = [target.place, target.workspace, target.name].filter(Boolean).join(' / ')
+  const t = tMain('main')
+  const subject =
+    detail.kind === 'plan'
+      ? [detail.title, detail.plan]
+      : detail.kind === 'permission'
+        ? [detail.tool, detail.title, detail.preview]
+        : detail.kind === 'help'
+          ? [detail.reason]
+          : []
+  const response =
+    answer.kind === 'permission'
+      ? t(answer.decision === 'allow' ? 'assistant.pendingAllow' : 'assistant.pendingDeny')
+      : answer.kind === 'revision'
+        ? t('assistant.pendingRevise') + ' — ' + answer.feedback
+        : answer.kind === 'plan'
+          ? t(answer.action === 'approve' ? 'assistant.pendingApprove' : 'assistant.pendingDiscard')
+          : answer.kind === 'help'
+            ? (answer.note ?? t('assistant.pendingDone'))
+            : answer.kind === 'question' && detail.kind === 'question'
+              ? detail.fields
+                  .map((field, index) => field.question + ' — ' + answer.answers[index].join(', '))
+                  .join('\n')
+              : t('assistant.pendingDismiss')
+  const preview = [...subject, response].filter(Boolean).join('\n')
+  if (!(await confirm({ kind: 'respond', targetName, preview })) || !live())
+    return fail('declined', 'The person did not confirm this response.')
+  const result = await applyPending(target, answer, live)
+  if (result === 'unknown' || result === 'stale')
+    return fail('delivery-failed', 'Response not confirmed. Check the current state. Do not retry.')
+  return {
+    ok: true,
+    status: answer.kind === 'permission' ? (answer.decision === 'allow' ? 'approved' : 'denied') : 'answered',
+    target: targetName,
+  }
 }

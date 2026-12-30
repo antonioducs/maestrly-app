@@ -249,6 +249,7 @@ import {
 import { type McpOAuthStoreResult, registerMcpOAuthIpc } from './chat/mcp-oauth-ipc'
 import { reconcilePluginsOnStartup } from './plugins/service'
 
+import { registerPendingIpc } from './assistant/pending-host'
 import { registerPlanIpc } from './plan-ipc'
 import { getConversationDispatchService } from './conversation-dispatch-service'
 import { registerDrawerIpc } from './drawer-ipc'
@@ -1074,7 +1075,7 @@ function registerIpc(): void {
   }
 
   registerPtyIpc(reg)
-  registerPlanIpc(reg, {
+  const decidePlan = registerPlanIpc(reg, {
     sendToWindow,
     createMaestroOrchestrator: (sourceConversationId, options) =>
       createMaestroWorktreeConversation(sourceConversationId, options),
@@ -1115,6 +1116,7 @@ function registerIpc(): void {
       }),
   })
 
+  registerPendingIpc(reg, decidePlan)
   registerWorkspaceIpc(reg, {
     getMainWindow: () => mainWindow,
     stopChat,

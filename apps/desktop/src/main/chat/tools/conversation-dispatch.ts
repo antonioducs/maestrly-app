@@ -5,6 +5,7 @@
  * happens in main-owned services. Child contexts never receive the runtime, and the tool names are parent-only in
  * every child filter.
  */
+import { dispatchConfirmation } from '../dispatch-confirmation'
 import { z } from 'zod'
 import {
   CONVERSATION_DISPATCH_MAX_PROMPT,
@@ -111,7 +112,11 @@ async function destinationLabel(workspaceId: string | undefined, thisProject: st
  * Ask the person in the chat to start conversations their message did not ask for in so many words. A dismissed or
  * unavailable question starts nothing.
  */
-async function confirmConversationBatch(askQuestion: AskQuestion, batch: ConversationDispatchBatch): Promise<boolean> {
+async function confirmConversationBatch(
+  askQuestion: AskQuestion,
+  batch: ConversationDispatchBatch,
+  receipt: ReturnType<typeof dispatchConfirmation>
+): Promise<boolean> {
   const { tMain } = await import('../../i18n')
   const t = tMain('main')
   const labels = { start: t('conversationDispatch.confirmStart'), cancel: t('conversationDispatch.confirmCancel') }
@@ -126,14 +131,14 @@ async function confirmConversationBatch(askQuestion: AskQuestion, batch: Convers
   )
   try {
     const answers = await askQuestion([
-      {
+      receipt.track({
         header: t('conversationDispatch.confirmHeader'),
         question: t('conversationDispatch.confirmQuestion', {
           count: String(batch.tasks.length),
           list: list.join('\n'),
         }),
         options: [{ label: labels.start }, { label: labels.cancel }],
-      },
+      }),
     ])
     return answers[0]?.[0] === labels.start
   } catch {
@@ -431,6 +436,7 @@ export function conversationDispatchRuntimeFor(
         batch = { ...batch, tasks: routed.tasks }
       }
 
+      let receipt: ReturnType<typeof dispatchConfirmation> | undefined
       let grant: ConversationDispatchGrant
       if (evaluated.ok) grant = evaluated.grant
       else {
@@ -453,23 +459,33 @@ export function conversationDispatchRuntimeFor(
           const { getConfirmConversationDispatch } = await import('../../store')
           const confirmed = confirmedKeys.get(origin.token) ?? new Set<string>()
           if (getConfirmConversationDispatch() && !batch.tasks.every((task) => confirmed.has(task.requestKey))) {
-            if (!(await confirmConversationBatch(askQuestion, batch)))
+            receipt = dispatchConfirmation(batch.tasks.length)
+            if (!(await confirmConversationBatch(askQuestion, batch, receipt))) {
+              receipt.declined()
               return { ok: false, error: conversationDispatchDenialMessage('declined'), items: [] }
+            }
             for (const task of batch.tasks) confirmed.add(task.requestKey)
             confirmedKeys.set(origin.token, confirmed)
           }
           grant = { ...turn.grant, maxConversations: null }
         }
       }
-      const { getConversationDispatchService } = await import('../../conversation-dispatch-service')
-      const service = await getConversationDispatchService()
-      const result = await service.dispatchBatch({
-        grant,
-        batch,
-        ...(routed ? { dispatchAgents: routed.dispatchAgents } : {}),
-        signal: AbortSignal.any([signal, grant.signal]),
-        assertCurrent: () => assertConversationDispatchGrantCurrent(grant),
-      })
+      let result: ConversationDispatchBatchResult
+      try {
+        const { getConversationDispatchService } = await import('../../conversation-dispatch-service')
+        const service = await getConversationDispatchService()
+        result = await service.dispatchBatch({
+          grant,
+          batch,
+          ...(routed ? { dispatchAgents: routed.dispatchAgents } : {}),
+          signal: AbortSignal.any([signal, grant.signal]),
+          assertCurrent: () => assertConversationDispatchGrantCurrent(grant),
+        })
+        receipt?.settled(result)
+      } catch (error) {
+        receipt?.failed()
+        throw error
+      }
       if (!routed?.failures.size) return result
       const byKey = new Map(result.items.map((item) => [item.requestKey, item]))
       return {

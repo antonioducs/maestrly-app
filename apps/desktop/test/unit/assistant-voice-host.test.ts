@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { VoiceCall, type VoiceCallDeps } from '../../src/main/assistant/realtime/voice-call'
+import { VoicePending } from '../../src/main/assistant/voice-pending'
+import { summarizeOverview } from '../../src/shared/assistant-overview'
 import { VoiceDrafts } from '../../src/main/assistant/realtime/voice-drafts'
 import { emitChatHost } from '../../src/main/chat/host-events'
 import { upsertChatMessage } from '../../src/main/chat/chat-store'
-import { summarizeOverview } from '../../src/shared/assistant-overview'
 import type { VoiceInstruction, VoiceReceipt, VoiceTarget } from '../../src/shared/voice-chat'
 import { closeDb, freshDb, restartDb } from '../helpers/db'
 import { makeConversation, makeStandaloneConversation, makeWorkspace } from '../helpers/factories'
@@ -15,7 +16,7 @@ vi.mock('../../src/main/assistant/realtime/session', () => ({
 beforeEach(freshDb)
 afterEach(closeDb)
 
-function setup() {
+function setup(pendingDialog?: VoiceCallDeps['pendingDialog']) {
   const assistant = makeStandaloneConversation()
   const project = makeConversation(makeWorkspace().id, { experience: 'maestro' })
   const target = { conversationId: project.id, name: project.name, workspaceName: 'Checkout', maestro: true }
@@ -34,12 +35,11 @@ function setup() {
     deliver,
     notice,
     resolve,
+    pendingDialog,
     overview: vi.fn(async () => summarizeOverview({ conversations: [], bots: [], hosts: [], workspaces: [], now: 1 })),
     excerpt: (value, limit) => value.slice(0, limit),
     status: vi.fn(async () => '{"running":true}'),
     tasks,
-    pending: () => [],
-    answer: vi.fn(),
   }
   const call = new VoiceCall(deps, null)
   const speak = (id: string, text: string, name = 'ask_assistant') => {
@@ -357,4 +357,22 @@ it('recovers a queued remote draft after restart without matching a local row wi
   expect(recovered.list()).toMatchObject([{ ...remote, status: 'uncertain', text }])
   recovered.discard(result.messageId)
   expect(recovered.list()).toEqual([])
+})
+
+it('announces unavailable hosts for a pending lookup, never for an unrelated overview', async () => {
+  const { call, speak, notice } = setup(
+    () =>
+      new VoicePending('en', undefined, async () => ({
+        items: [],
+        unavailable: ['Studio'],
+      }))
+  )
+  try {
+    await call.call(speak('status', 'What is running?', 'maestrly_overview'), {})
+    expect(notice).not.toHaveBeenCalled()
+    await call.call(speak('pending', 'Pending items', 'maestrly_overview'), {})
+    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: expect.stringContaining('Studio') }))
+  } finally {
+    call.close()
+  }
 })

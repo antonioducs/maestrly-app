@@ -16,6 +16,7 @@ exports[`preload API — exposure > preserves the public preload API inventory 1
   "assistantNewSession",
   "assistantOpenInApp",
   "assistantOpenSettings",
+  "assistantPendingVoice",
   "assistantRealtimeStart",
   "assistantRealtimeStop",
   "assistantRealtimeTool",
