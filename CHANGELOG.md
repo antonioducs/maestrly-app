@@ -5,6 +5,46 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-30
+
+### Added
+
+- **Move voice calls to local and remote conversations**: matches conversations
+  by name and workspace in either order, tolerates misheard names, and offers
+  choices instead of guessing on ambiguous or approximate matches. Extends
+  Realtime calls to conversations on paired computers while keeping audio and
+  the Realtime session on the calling computer and sending instructions as text
+  (queued when a remote conversation is busy). Switches destinations only after
+  Realtime accepts the new session and the main process confirms the target,
+  keeps the previous route when a move fails, and forwards ordinary instructions
+  that only sound like a call request to the active conversation once.
+- **Answer pending requests by voice in the global assistant**: reads and
+  answers questions (including compound and dictated ones), single-use
+  permissions, plans, bot help requests, and assistant confirmations across
+  this computer, paired computers, and bots. Binds each answer to fresh speech,
+  one item, origin, and revision through the same brokers as the card without
+  automatic retries, reports how many requested conversations actually started,
+  blocks bare numbers and filler words from granting permissions or deciding
+  plans and confirmations, and keeps secret and click-only fields on the card.
+  Unrelated requests still go through while something waits, and blocked
+  speech remains recoverable as a draft.
+
+### Changed
+
+- **Voice recovery, compatibility, and privacy**: stores remote call recovery
+  text in `remote_voice_drafts` (leaving existing tables unchanged), adds the
+  `chat:voice`, `chat:pending-snapshot`, and `chat:pending-decide` host
+  channels, and restricts `assistant:` channels to the local computer. Stops
+  pending prompts while a call is focused on a conversation, resumes them when
+  returning to the global assistant, and re-reads a live prompt if a move fails.
+  Both computers require `0.56.0` for remote calls and remote voice answers;
+  older hosts keep showing waiting status without falling back to relayed
+  messages. Direct conversation calls still handle pending items on the card,
+  bots cannot take calls, and remote conversation creation remains unavailable.
+  See [Privacy](PRIVACY.md), [Chat context](docs/chat-context.md),
+  [Local data](docs/local-data.md#desktop-voice-recovery), and
+  [Security model](docs/security-model.md).
+
 ## [0.55.0] - 2026-12-30
 
 ### Added
