@@ -65,7 +65,7 @@
     "bot-fleet:dev": "node scripts/bot-fleet-dev.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@electron/asar": "4.3.4",
     "electron": "45.8.2",
     "tar-stream": "3.3.0",
