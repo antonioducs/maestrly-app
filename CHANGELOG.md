@@ -5,6 +5,53 @@ User-visible changes by version. Downloads are on
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-31
+
+### Added
+
+- **Silence Maestro worker alerts by default**: adds a host-scoped **Maestro
+  worker alerts** toggle (`chat.maestroWorkerAlerts`, off by default) in
+  **Settings → Appearance & sound → Alert sounds**, with a host selector when
+  multiple hosts are online. While off, Maestro-orchestrated worker turns stay
+  silent on `working`, `ready`, `error`, and `idle` across desktop sounds,
+  system and remote notifications, app/sidebar/Inbox badges, and mobile
+  push/badges/Inbox (direct pairing and bot-server gateway paths). Permission
+  requests (`waiting`) still alert everywhere and clear once resolved or
+  aborted, manual turns sent directly in a worker conversation still alert
+  normally, and Maestro-managed worker plans are excluded from
+  `hasPendingPlan` in mobile attention sync.
+
+### Fixed
+
+- **OpenAI dictation model migration**: switches API dictation (desktop and
+  `bot-gateway` for phone dictation via `@maestrly/bot-fleet-protocol`) from
+  the deprecated `gpt-4o-transcribe` model to `gpt-transcribe` and sends
+  `languages[]` for OpenAI while keeping `language` for Groq. Updates the
+  desktop pricing estimate to about `$0.0045/min`.
+- **Inline consumed mid-turn steering messages**: records consumption anchors
+  (`status: 'consumed'` with `assistantMessageId` and `afterPartId`) in SQLite
+  for Codex, Claude Agent SDK, and Antigravity turns, keeping existing
+  `queued`/`failed` records compatible. Interleaves consumed instructions
+  chronologically between pre-steer and post-steer assistant slices across the
+  desktop chat UI (clearing the queued badge and keeping active scroll/thinking
+  below the steer), fleet/mobile transcript projections, and portable
+  transcripts.
+- **Unnecessary Codex compaction and oversized summaries**: uses the matching
+  thread's measured occupancy during preflight, defers transcript reads until
+  needed, checks actual replacement history when resume fails or configuration
+  changes, rejects pending requests that cannot fit even after compaction,
+  caps recent tool output protected from clipping in automatic Codex summaries
+  (preserving originals and the verbatim tail), avoids overlapping foreground
+  preparation, keeps ready summaries available, and distinguishes oversized
+  history estimates from measured usage in the context meter.
+
+### Changed
+
+- **Dependency maintenance**: refreshes transitive `js-yaml` to `4.3.3` and
+  affected `ws` `7.x` copies to `7.5.16`, and updates the `glob` override to
+  `15.0.20` for `@electron/asar` to clear `audit:dependencies` advisories with
+  no exceptions.
+
 ## [0.56.0] - 2026-12-30
 
 ### Added
