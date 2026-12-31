@@ -63,9 +63,10 @@ describe('transcribeWithProvider', () => {
     expect(calls[0].init.method).toBe('POST')
     expect(new Headers(calls[0].init.headers).get('authorization')).toBe('Bearer sk-test')
     const body = form(calls[0])
-    expect(body.get('model')).toBe('gpt-4o-transcribe')
+    expect(body.get('model')).toBe('gpt-transcribe')
     expect(body.get('response_format')).toBe('json')
-    expect(body.get('language')).toBe('pt')
+    expect(body.get('languages[]')).toBe('pt')
+    expect(body.has('language')).toBe(false)
     const file = body.get('file') as File
     expect(file.name).toBe('dictation.m4a')
     expect(file.size).toBe(3)
@@ -83,6 +84,8 @@ describe('transcribeWithProvider', () => {
     })
     expect(calls[0].url).toBe('https://api.groq.com/openai/v1/audio/transcriptions')
     expect(form(calls[0]).get('model')).toBe('whisper-large-v3-turbo')
+    expect(form(calls[0]).get('language')).toBe('en')
+    expect(form(calls[0]).has('languages[]')).toBe(false)
   })
 
   it('leaves the language to the provider when none is given, and sends no prompt unless asked', async () => {
@@ -96,6 +99,7 @@ describe('transcribeWithProvider', () => {
       fetch,
     })
     expect(form(calls[0]).has('language')).toBe(false)
+    expect(form(calls[0]).has('languages[]')).toBe(false)
     expect(form(calls[0]).has('prompt')).toBe(false)
   })
 

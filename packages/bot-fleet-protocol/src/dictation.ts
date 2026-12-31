@@ -6,8 +6,19 @@ import { z } from 'zod'
  * for the phones paired with it.
  */
 export const DICTATION_PROVIDERS = {
-  openai: { label: 'OpenAI', baseURL: 'https://api.openai.com/v1', model: 'gpt-4o-transcribe' },
-  groq: { label: 'Groq', baseURL: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
+  openai: {
+    label: 'OpenAI',
+    baseURL: 'https://api.openai.com/v1',
+    model: 'gpt-transcribe',
+    /** `gpt-transcribe` uses the plural `languages` array and rejects sending singular `language` alongside it. */
+    languageField: 'languages[]',
+  },
+  groq: {
+    label: 'Groq',
+    baseURL: 'https://api.groq.com/openai/v1',
+    model: 'whisper-large-v3-turbo',
+    languageField: 'language',
+  },
 } as const
 
 export const dictationProviderSchema = z.enum(['openai', 'groq'])
@@ -82,7 +93,7 @@ export async function transcribeWithProvider(input: {
   form.append('file', input.file, input.fileName)
   form.append('model', spec.model)
   form.append('response_format', 'json')
-  if (input.language) form.append('language', input.language)
+  if (input.language) form.append(spec.languageField, input.language)
   if (input.prompt) form.append('prompt', input.prompt)
   let response: Response
   try {

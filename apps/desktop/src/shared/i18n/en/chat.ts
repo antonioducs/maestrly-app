@@ -1824,7 +1824,7 @@ export default {
     webSearchKeyRemove: 'Remove',
     dictationHeading: 'Dictation',
     dictationDescription:
-      'Where your voice becomes text. This computer runs Whisper locally, free and private. OpenAI and Groq transcribe in the cloud with your API key: the audio goes to them and is billed to your account (about US$0.006 and US$0.0007 per minute).',
+      'Where your voice becomes text. This computer runs Whisper locally, free and private. OpenAI and Groq transcribe in the cloud with your API key: the audio goes to them and is billed to your account (about US$0.0045 and US$0.0007 per minute).',
     dictationEngine: { local: 'This computer (Whisper)', openai: 'OpenAI', groq: 'Groq' },
     dictationKeyLabel: { openai: 'OpenAI API key', groq: 'Groq API key' },
     dictationKeyRejected: 'The provider refused this key.',

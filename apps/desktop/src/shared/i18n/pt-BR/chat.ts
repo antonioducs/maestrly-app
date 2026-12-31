@@ -1842,7 +1842,7 @@ export default {
     webSearchKeyRemove: 'Remover',
     dictationHeading: 'Ditado',
     dictationDescription:
-      'Onde a sua voz vira texto. Este computador roda o Whisper localmente, de graça e sem enviar nada. OpenAI e Groq transcrevem na nuvem com a sua chave de API: o áudio vai para eles e é cobrado na sua conta (cerca de US$ 0,006 e US$ 0,0007 por minuto).',
+      'Onde a sua voz vira texto. Este computador roda o Whisper localmente, de graça e sem enviar nada. OpenAI e Groq transcrevem na nuvem com a sua chave de API: o áudio vai para eles e é cobrado na sua conta (cerca de US$ 0,0045 e US$ 0,0007 por minuto).',
     dictationEngine: { local: 'Este computador (Whisper)', openai: 'OpenAI', groq: 'Groq' },
     dictationKeyLabel: { openai: 'Chave de API da OpenAI', groq: 'Chave de API da Groq' },
     dictationKeyRejected: 'O provedor recusou esta chave.',

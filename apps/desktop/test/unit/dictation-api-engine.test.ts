@@ -61,7 +61,9 @@ describe('API dictation engine', () => {
   it('lets the provider detect the language in automatic mode', async () => {
     const { fetch, seen } = provider()
     await transcribeWithApi(speech(), 'openai', 'auto', { fetch, key: withKey })
+    expect(seen[0].form.get('model')).toBe('gpt-transcribe')
     expect(seen[0].form.has('language')).toBe(false)
+    expect(seen[0].form.has('languages[]')).toBe(false)
   })
 
   it('maps provider failures', async () => {

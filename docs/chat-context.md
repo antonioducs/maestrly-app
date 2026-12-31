@@ -321,9 +321,9 @@ is, whether the chat runs here, in a remote workspace, or on a bot.
   Maestrly transcribes it locally with whisper.cpp and the Whisper
   large-v3-turbo model, and a voice-activity check discards recordings with no
   speech, so silence or room noise never becomes a message.
-- **OpenAI** (`gpt-4o-transcribe`) or **Groq** (`whisper-large-v3-turbo`): each
+- **OpenAI** (`gpt-transcribe`) or **Groq** (`whisper-large-v3-turbo`): each
   recording goes to that provider with your API key and is billed to your
-  account (about US$0.006 and US$0.0007 per minute). Enter the key in the same
+  account (about US$0.0045 and US$0.0007 per minute). Enter the key in the same
   section; Maestrly checks it with the provider before keeping it in the system
   keyring, and never shows it again. These engines work on any system,
   including those where the local model does not run, need no download, and
