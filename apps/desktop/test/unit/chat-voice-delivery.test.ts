@@ -402,6 +402,84 @@ it('never injects a relay into pending permissions, plans or a run with outdated
   expect(steer).not.toHaveBeenCalled()
 })
 
+it('persists consumed steering anchors (including in-flight consumption), ignores late failures, and trims post-steer parts on resend', async () => {
+  await running()
+  const assistantId = 'assistant-turn-1'
+  upsertChatMessage({
+    id: assistantId,
+    conversationId,
+    role: 'assistant',
+    parts: [
+      { type: 'text', id: 'part-before', text: 'Before steer' },
+      { type: 'text', id: 'part-after', text: 'After steer' },
+    ],
+    createdAt: Date.now(),
+  })
+
+  // Case 1: consumed after steer() already persisted the queued row.
+  const first = instruction('Read after part-before')
+  expect(await handlers.get('chat:steer')!({}, conversationId, first.text, first.id)).toEqual({
+    ok: true,
+    accepted: true,
+  })
+  expect(getChatMessage(conversationId, first.id)?.steering).toEqual({ status: 'queued' })
+  h.run.mock.calls[0][0].onSteeringConsumed?.(first.id, {
+    assistantMessageId: assistantId,
+    afterPartId: 'part-before',
+  })
+  expect(getChatMessage(conversationId, first.id)?.steering).toEqual({
+    status: 'consumed',
+    assistantMessageId: assistantId,
+    afterPartId: 'part-before',
+  })
+  expect(h.wc.send).toHaveBeenCalledWith(
+    `chat:delta:${conversationId}`,
+    expect.objectContaining({
+      kind: 'steering-accepted',
+      message: expect.objectContaining({
+        id: first.id,
+        steering: { status: 'consumed', assistantMessageId: assistantId, afterPartId: 'part-before' },
+      }),
+    })
+  )
+
+  // Case 2: runtime consumes the instruction synchronously inside steer() before steer() resolves.
+  const second = instruction('Consumed in flight')
+  steer.mockImplementationOnce(async (_text, id) => {
+    h.run.mock.calls[0][0].onSteeringConsumed?.(id, {
+      assistantMessageId: assistantId,
+      afterPartId: null,
+    })
+    return 'accepted'
+  })
+  expect(await handlers.get('chat:steer')!({}, conversationId, second.text, second.id)).toEqual({
+    ok: true,
+    accepted: true,
+  })
+  expect(getChatMessage(conversationId, second.id)?.steering).toEqual({
+    status: 'consumed',
+    assistantMessageId: assistantId,
+    afterPartId: null,
+  })
+
+  // Consumed instructions must never flip back to failed on late failure or abort.
+  h.run.mock.calls[0][0].onSteeringFailed?.(first.id)
+  handlers.get('chat:stop')!({}, conversationId)
+  await vi.waitFor(() => expect(isChatConversationRunning(conversationId)).toBe(false))
+  expect(getChatMessage(conversationId, first.id)?.steering?.status).toBe('consumed')
+  expect(getChatMessage(conversationId, second.id)?.steering?.status).toBe('consumed')
+
+  // Editing the consumed steering message trims post-steer parts from the assistant message.
+  expect(
+    await handlers.get('chat:resend')!(
+      { sender: wc },
+      { conversationId, fromMessageId: first.id, text: 'Edited steer prompt' }
+    )
+  ).toMatchObject({ ok: true })
+  expect(getChatMessage(conversationId, assistantId)?.parts.map((part) => part.id)).toEqual(['part-before'])
+  expect(getChatMessage(conversationId, first.id)).toBeNull()
+})
+
 it('cancels voice queue entries on clear and ignores a renderer-supplied voice marker', async () => {
   const slot = await acquireChatConversationSlot(conversationId, new AbortController().signal)
   const input = instruction()

@@ -176,7 +176,7 @@ import {
   normalizeGeneratedImageUsage,
 } from '../image-gen'
 import { type CodexAppServerClient, CodexAppServerRpcError } from './client'
-import type { ActiveSteering } from '../active-steering'
+import type { ActiveSteering, SteeringCallbacks } from '../active-steering'
 import { CodexVideoSession, videoAttachmentPrompt, withVideoReader } from './video'
 import { videoUploadApproval } from './video-upload'
 import {
@@ -448,6 +448,7 @@ export interface RunCodexSubscriptionChatArgs {
   onTerminalFailure?: (error: unknown) => void
   /** Active-turn controls are valid only until the runner publishes null or replaces the port. */
   onTurnControl?: (control: CodexActiveTurnControlPort | null) => void
+  onSteeringConsumed?: SteeringCallbacks['onSteeringConsumed']
 }
 
 export interface CodexActiveTurnControlPort extends ActiveSteering {
@@ -4786,6 +4787,54 @@ export async function runCodexSubscriptionChat(
     // by partId, but each write would create a new artifactId, redirecting the part to the second file
     // and leaving the first as a permanently orphaned sidecar.
     const persistedGeneratedImages = new Set<string>()
+    const pendingSteers = new Map<string, { text: string }>()
+    const consumedSteers = new Set<string>()
+    let initialUserMessageItemId: string | null = null
+    let seenInitialRawUserMessage = false
+    const codexUserItemText = (content: unknown): string => {
+      if (!Array.isArray(content)) return ''
+      return content
+        .map((entry) => {
+          if (!isRecord(entry)) return ''
+          if (
+            (entry.type === 'text' || entry.type === 'inputText' || entry.type === 'input_text') &&
+            typeof entry.text === 'string'
+          ) {
+            return entry.text
+          }
+          return ''
+        })
+        .filter(Boolean)
+        .join('\n')
+    }
+    const consumeCodexSteer = (messageId: string, afterPartId: string | null): void => {
+      if (!pendingSteers.delete(messageId) || consumedSteers.has(messageId)) return
+      consumedSteers.add(messageId)
+      backgroundPrefix.closeAll()
+      persistNow()
+      coalescer.flush()
+      args.onSteeringConsumed?.(messageId, { assistantMessageId: assistantId, afterPartId })
+    }
+    const matchCodexUserMessageItem = (item: Record<string, unknown>): string | null => {
+      const clientId = typeof item.clientId === 'string' && item.clientId ? item.clientId : null
+      if (clientId && pendingSteers.has(clientId)) return clientId
+      if (clientId) {
+        if (initialUserMessageItemId === null && typeof item.id === 'string') initialUserMessageItemId = item.id
+        return null
+      }
+      if (initialUserMessageItemId === null && pendingSteers.size === 0) {
+        if (typeof item.id === 'string') initialUserMessageItemId = item.id
+        return null
+      }
+      if (typeof item.id === 'string' && item.id === initialUserMessageItemId) return null
+      if (pendingSteers.size === 0) return null
+      const text = codexUserItemText(item.content).trim()
+      if (!text) return null
+      for (const [id, entry] of pendingSteers) {
+        if (entry.text.trim() === text) return id
+      }
+      return null
+    }
 
     /**
      * Write the artifact and close the card. Never rejects: every failure (invalid base64, empty result,
@@ -4952,6 +5001,9 @@ export async function runCodexSubscriptionChat(
             turnId = startedTurnId
             route.activeRootTurn = turnId
             rootTurnAccepted = true
+            pendingSteers.clear()
+            initialUserMessageItemId = null
+            seenInitialRawUserMessage = false
             const controlledClient = currentClient
             const controlledThreadId = threadId
             const controlledTurnId = startedTurnId
@@ -4973,6 +5025,7 @@ export async function runCodexSubscriptionChat(
               liveReasoningReset: false,
               steer: async (text, clientUserMessageId) => {
                 if (!controlledProfile.capabilities.steering || !isActiveTarget()) return 'target-unavailable'
+                pendingSteers.set(clientUserMessageId, { text })
                 try {
                   const result = await controlledClient.steerTurn(
                     {
@@ -4983,8 +5036,12 @@ export async function runCodexSubscriptionChat(
                     },
                     { signal: args.signal, timeoutMs: 30_000 }
                   )
-                  if (result?.turnId !== controlledTurnId) return 'uncertain'
+                  if (result?.turnId !== controlledTurnId) {
+                    pendingSteers.delete(clientUserMessageId)
+                    return 'uncertain'
+                  }
                 } catch (error) {
+                  pendingSteers.delete(clientUserMessageId)
                   // Only a definite rejection allows the host to try the next turn.
                   if (
                     error instanceof CodexAppServerRpcError &&
@@ -5142,6 +5199,19 @@ export async function runCodexSubscriptionChat(
         return
       }
       if (rootEvent && method === 'turn/completed') {
+        if (pendingSteers.size > 0 && isRecord(params.turn) && Array.isArray(params.turn.items)) {
+          const partIds = new Set(messages[0].parts.map((part) => part.id))
+          let lastSeenPartId: string | null = null
+          for (const entry of params.turn.items) {
+            if (!isRecord(entry)) continue
+            if (entry.type === 'userMessage') {
+              const matchedId = matchCodexUserMessageItem(entry)
+              if (matchedId) consumeCodexSteer(matchedId, lastSeenPartId)
+            } else if (typeof entry.id === 'string' && partIds.has(entry.id)) {
+              lastSeenPartId = entry.id
+            }
+          }
+        }
         commands.flush()
         route.activeRootTurn = ''
         args.onTurnControl?.(null)
@@ -5248,9 +5318,33 @@ export async function runCodexSubscriptionChat(
         }
         return
       }
+      if (rootEvent && method === 'rawResponseItem/completed') {
+        const item = isRecord(params.item) ? params.item : null
+        if (item?.type === 'message' && item.role === 'user') {
+          if (!seenInitialRawUserMessage && pendingSteers.size === 0) {
+            seenInitialRawUserMessage = true
+          } else if (pendingSteers.size > 0) {
+            const text = codexUserItemText(item.content).trim()
+            if (text) {
+              for (const [id, entry] of pendingSteers) {
+                if (entry.text.trim() === text) {
+                  consumeCodexSteer(id, messages[0].parts.at(-1)?.id ?? null)
+                  break
+                }
+              }
+            }
+          }
+        }
+        return
+      }
       if (method === 'item/started') {
         const item = isRecord(params.item) ? params.item : null
         if (!item || typeof item.id !== 'string') return
+        if (rootEvent && item.type === 'userMessage') {
+          const matchedId = matchCodexUserMessageItem(item)
+          if (matchedId) consumeCodexSteer(matchedId, messages[0].parts.at(-1)?.id ?? null)
+          return
+        }
         inspectItem(item)
         const tool = itemTool(item)
         if (!tool) return
@@ -5270,6 +5364,11 @@ export async function runCodexSubscriptionChat(
       if (method === 'item/completed') {
         const item = isRecord(params.item) ? params.item : null
         if (!item || typeof item.id !== 'string') return
+        if (rootEvent && item.type === 'userMessage') {
+          const matchedId = matchCodexUserMessageItem(item)
+          if (matchedId) consumeCodexSteer(matchedId, messages[0].parts.at(-1)?.id ?? null)
+          return
+        }
         if (!rootEvent && (item.type === 'agentMessage' || item.type === 'plan' || item.type === 'reasoning')) return
         inspectItem(item)
         const progress = commands.finish(item.id)

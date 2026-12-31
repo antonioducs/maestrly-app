@@ -14,6 +14,7 @@ export function ChatAgentActivity({
   message,
   steps,
   live,
+  showDuration = true,
   writing,
   waitingAnswer,
   subagents,
@@ -24,6 +25,7 @@ export function ChatAgentActivity({
   message: ChatMessage
   steps: ActivityStep<MessagePart>[]
   live: boolean
+  showDuration?: boolean
   writing: boolean
   waitingAnswer: boolean
   subagents: { total: number; running: number }
@@ -48,7 +50,7 @@ export function ChatAgentActivity({
       waitingAnswer={waitingAnswer}
       runningSubagents={subagents.running}
       worked={subagents.total > 0}
-      durationMs={live ? null : (message.responseDurationMs ?? null)}
+      durationMs={live || !showDuration ? null : (message.responseDurationMs ?? null)}
       renderToolDetail={renderToolDetail}
       onOpenMention={onOpenMention}
       searchQuery={searchQuery}

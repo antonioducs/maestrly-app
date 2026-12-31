@@ -11294,6 +11294,128 @@ describe('Codex subscription runner', () => {
     await expect(control.steer('too late', 'client-steer-2')).resolves.toBe('target-unavailable')
   })
 
+  it('reports steering consumption anchors when Codex emits userMessage items or raw response items', async () => {
+    const workspace = makeWorkspace()
+    const conversation = makeConversation(workspace.id, {})
+    persistUser(conversation.id, 'user_steer_anchor', 'Start task', 1)
+    const client = new FakeCodexClient()
+    client.turnControlCapabilities = { turnSteer: true, turnSettingsUpdate: true }
+    client.queueTurn({
+      turnId: 'turn_astra_controls',
+      notifications: [
+        {
+          method: 'turn/started',
+          params: { threadId: 'thread_1', turn: { id: 'turn_astra_controls', status: 'inProgress' } },
+        },
+      ],
+    })
+    const controls: CodexActiveTurnControlPort[] = []
+    const consumed: Array<{ messageId: string; assistantMessageId: string; afterPartId: string | null }> = []
+    const args = runArgs(conversation.id, workspace.id, conversation.cwd, client)
+    args.selection = { providerId: 'builtin_codex_subscription', modelId: astraRuntimeModel().id }
+    args.runtimeModel = astraRuntimeModel()
+    args.eligibleChatGptSession = true
+    args.onTurnControl = (control) => {
+      if (control) controls.push(control)
+    }
+    args.onSteeringConsumed = (messageId, anchor) => {
+      consumed.push({ messageId, ...anchor })
+    }
+
+    const running = runCodexSubscriptionChat(args)
+    await vi.waitFor(() => expect(controls).toHaveLength(1))
+    const control = controls[0]
+
+    // Initial prompt userMessage must not trigger consumption.
+    client.emit({
+      method: 'item/started',
+      params: {
+        threadId: 'thread_1',
+        turnId: 'turn_astra_controls',
+        item: { type: 'userMessage', id: 'init-user-item', clientId: 'user_steer_anchor', content: [{ type: 'text', text: 'Start task' }] },
+      },
+    })
+    // Pre-steer assistant text.
+    client.emit({
+      method: 'item/agentMessage/delta',
+      params: { threadId: 'thread_1', turnId: 'turn_astra_controls', itemId: 'msg_before', delta: 'Before steer.' },
+    })
+
+    // First steer: matched by clientId on item/started.
+    await expect(control.steer('Check +5 instead', 'steer-by-client-id')).resolves.toBe('accepted')
+    client.emit({
+      method: 'item/started',
+      params: {
+        threadId: 'thread_1',
+        turnId: 'turn_astra_controls',
+        item: {
+          type: 'userMessage',
+          id: 'steer-item-1',
+          clientId: 'steer-by-client-id',
+          content: [{ type: 'text', text: 'Check +5 instead' }],
+        },
+      },
+    })
+
+    // Post-steer assistant text.
+    client.emit({
+      method: 'item/agentMessage/delta',
+      params: { threadId: 'thread_1', turnId: 'turn_astra_controls', itemId: 'msg_after_1', delta: 'Adjusted for +5.' },
+    })
+
+    // Second steer: matched by text when clientId is omitted.
+    await expect(control.steer('Also test floor', 'steer-by-text')).resolves.toBe('accepted')
+    client.emit({
+      method: 'item/started',
+      params: {
+        threadId: 'thread_1',
+        turnId: 'turn_astra_controls',
+        item: {
+          type: 'userMessage',
+          id: 'steer-item-2',
+          clientId: null,
+          content: [{ type: 'text', text: 'Also test floor' }],
+        },
+      },
+    })
+
+    // Third steer: matched via turn/completed turn.items fallback.
+    client.emit({
+      method: 'item/agentMessage/delta',
+      params: { threadId: 'thread_1', turnId: 'turn_astra_controls', itemId: 'msg_after_2', delta: 'Floor tested.' },
+    })
+    await expect(control.steer('Final tweak', 'steer-by-completed')).resolves.toBe('accepted')
+    client.emit({
+      method: 'item/agentMessage/delta',
+      params: { threadId: 'thread_1', turnId: 'turn_astra_controls', itemId: 'msg_after_3', delta: 'Done.' },
+    })
+    client.emit({
+      method: 'turn/completed',
+      params: {
+        threadId: 'thread_1',
+        turn: {
+          id: 'turn_astra_controls',
+          status: 'completed',
+          items: [
+            { type: 'agentMessage', id: 'msg_before', text: 'Before steer.' },
+            { type: 'agentMessage', id: 'msg_after_1', text: 'Adjusted for +5.' },
+            { type: 'agentMessage', id: 'msg_after_2', text: 'Floor tested.' },
+            { type: 'userMessage', id: 'steer-item-3', clientId: 'steer-by-completed', content: [{ type: 'text', text: 'Final tweak' }] },
+            { type: 'agentMessage', id: 'msg_after_3', text: 'Done.' },
+          ],
+        },
+      },
+    })
+
+    await running
+    const assistant = listChatMessages(conversation.id).find((m) => m.role === 'assistant')!
+    expect(consumed).toEqual([
+      { messageId: 'steer-by-client-id', assistantMessageId: assistant.id, afterPartId: 'msg_before' },
+      { messageId: 'steer-by-text', assistantMessageId: assistant.id, afterPartId: 'msg_after_1' },
+      { messageId: 'steer-by-completed', assistantMessageId: assistant.id, afterPartId: 'msg_after_2' },
+    ])
+  })
+
   it.each(['before', 'after'] as const)(
     'observes automatic native compaction with the reduction sample %s completion',
     async (sampleOrder) => {

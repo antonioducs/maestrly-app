@@ -285,11 +285,16 @@ export function isSharedScreenshot(part: MessagePart): part is ToolPart {
  * one comes: what the agent last said while it works, then its answer; older text folds into the activity. A message
  * with no step renders as it is, with a live line while it has no text yet.
  */
-export function chatActivitySegments(parts: readonly MessagePart[], live: boolean): ChatActivitySegment[] {
+export function chatActivitySegments(
+  parts: readonly MessagePart[],
+  live: boolean,
+  options?: { turnLive?: boolean }
+): ChatActivitySegment[] {
+  const toolLive = options?.turnLive ?? live
   const classes = parts.map(classifyPart)
   const last = classes.lastIndexOf('step')
   const waitingAnswer =
-    live &&
+    toolLive &&
     parts.some(
       (part) =>
         part.type === 'tool' &&
@@ -301,7 +306,7 @@ export function chatActivitySegments(parts: readonly MessagePart[], live: boolea
   const tasks = parts.filter(isSubagentPart)
   const subagents = {
     total: tasks.length,
-    running: tasks.filter((part) => chatToolStep(part, live).status === 'running').length,
+    running: tasks.filter((part) => chatToolStep(part, toolLive).status === 'running').length,
   }
   const asParts = (from: number, to: number, keep: (index: number) => boolean = () => true): ChatActivitySegment[] =>
     parts
@@ -322,7 +327,7 @@ export function chatActivitySegments(parts: readonly MessagePart[], live: boolea
     const part = parts[index]
     if (classes[index] === 'step') {
       if (part.type === 'reasoning') steps.push({ kind: 'reasoning', id: part.id, text: part.text, source: part })
-      else if (part.type === 'tool') steps.push(chatToolStep(part, live))
+      else if (part.type === 'tool') steps.push(chatToolStep(part, toolLive))
     } else if (classes[index] === 'text' && index !== newestText && part.type === 'text')
       steps.push({ kind: 'narration', id: part.id, text: part.text, source: part })
   }

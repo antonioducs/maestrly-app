@@ -256,6 +256,55 @@ describe('message rows render only for their own changes', () => {
     // The earlier to-do card hides, the new one shows; the rows without one stay as they were.
     expect(rows).toEqual(['First answer', 'Third question', 'Third answer'])
   })
+
+  it('moves a mid-turn steering message inline once consumed and renders subsequent assistant text after it', async () => {
+    const initial: ChatMessage[] = [
+      user('u1', 'Initial prompt'),
+      {
+        id: 'a1',
+        conversationId: CONVERSATION,
+        role: 'assistant',
+        parts: [{ type: 'text', id: 'p-before', text: 'Before steer' }],
+        createdAt: 2,
+      },
+      {
+        id: 's1',
+        conversationId: CONVERSATION,
+        role: 'user',
+        parts: [{ type: 'text', id: 's1-t', text: 'Actually use +5' }],
+        steering: { status: 'queued' },
+        createdAt: 3,
+      },
+    ]
+    const { element, control } = harness(initial)
+    await render(element)
+    // Before consumption: queued steering message sits after the assistant with its active-turn caption.
+    expect(document.body.textContent).toContain('messages.steeringQueued')
+    expect(rendered.markdown).toEqual(['Initial prompt', 'Before steer', 'Actually use +5'])
+
+    // Once the agent reads the steer and replies, the steer moves inline before the new reply and drops the queued caption.
+    const consumed: ChatMessage[] = [
+      initial[0],
+      {
+        ...initial[1],
+        parts: [
+          { type: 'text', id: 'p-before', text: 'Before steer' },
+          { type: 'text', id: 'p-after', text: 'Reply after steer' },
+        ],
+      },
+      {
+        ...initial[2],
+        steering: { status: 'consumed', assistantMessageId: 'a1', afterPartId: 'p-before' },
+      },
+    ]
+    const updatedRows = await rowsRenderedBy(() => control.set!(consumed))
+    expect(document.body.textContent ?? '').not.toContain('messages.steeringQueued')
+    // The earlier user row does not re-render; the split assistant and consumed steer render in chronological order.
+    expect(updatedRows).toEqual(['Before steer', 'Actually use +5', 'Reply after steer'])
+    const listRoot = document.body.lastChild?.firstChild as { childNodes?: Array<{ getAttribute?: (k: string) => string | null }> } | null
+    const rowIds = (listRoot?.childNodes ?? []).map((node) => node.getAttribute?.('data-msg-id') ?? null)
+    expect(rowIds.slice(0, 4)).toEqual(['u1', 'a1', 's1', null])
+  })
 })
 
 describe('a conversation view renders only for its own changes', () => {

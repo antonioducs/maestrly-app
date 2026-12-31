@@ -55,6 +55,7 @@ import {
   type MessagePart,
 } from '../../../shared/chat'
 import type { Conversation, ConversationStatus } from '../../../shared/conversation'
+import { interleaveConsumedSteering } from '../../../shared/steering-timeline'
 import type { MaestroStrategyProfileCatalog } from '../../../shared/maestro'
 import { reviewLocksConversation, type ReviewJobInfo } from '../../../shared/review'
 import { permissionExtraResources } from '../../../shared/permission-preview'
@@ -1070,10 +1071,19 @@ export class MobileApi {
     order: Map<string, number> | null = null
   ): MobileChatItem[] {
     let previous = -Infinity
-    const messages = raw.map((message) => {
-      const time = Math.max(order?.get(message.id) ?? message.createdAt, previous + 1)
-      order?.set(message.id, time)
+    const messageTimes = new Map<string, number>()
+    const tailTimes = new Map<string, number>()
+    for (const entry of interleaveConsumedSteering(raw)) {
+      const key =
+        entry.kind === 'assistant-slice' && !entry.isFirst ? `${entry.message.id}#${entry.sliceIndex}` : entry.message.id
+      const time = Math.max(order?.get(key) ?? entry.message.createdAt, previous + 1)
+      order?.set(key, time)
       previous = time
+      if (entry.kind === 'message' || entry.isFirst) messageTimes.set(entry.message.id, time)
+      if (entry.kind === 'assistant-slice' && entry.isTail) tailTimes.set(entry.message.id, time)
+    }
+    const messages = raw.map((message) => {
+      const time = messageTimes.get(message.id) ?? message.createdAt
       // A transcript's user item holds at most FLEET_MESSAGE_TEXT_MAX characters; a longer paste would drop the item.
       const parts =
         message.role === 'user' &&
@@ -1174,7 +1184,7 @@ export class MobileApi {
         items.push({
           kind: 'system',
           id: `${message.id}:end`,
-          at: new Date(message.createdAt).toISOString(),
+          at: new Date(tailTimes.get(message.id) ?? message.createdAt).toISOString(),
           code,
           text: message.error ? message.error.slice(0, 500) : null,
           durationMs: message.responseDurationMs ?? null,

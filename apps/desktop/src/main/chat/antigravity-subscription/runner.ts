@@ -1071,6 +1071,14 @@ export async function runAntigravitySubscriptionChat(
       onTextAccepted: (text, messageId) => {
         lastBindingMessageId = messageId
         steeringTokens += estimateAntigravityMessageTokens([{ type: 'text', id: messageId, text }])
+        mapper.breakTextPart()
+        backgroundPrefix.closeAll()
+        persist()
+        coalescer.flush()
+        args.onSteeringConsumed?.(messageId, {
+          assistantMessageId: assistantId,
+          afterPartId: messages[0].parts.at(-1)?.id ?? null,
+        })
       },
       client,
       sessionId: session.sessionId,

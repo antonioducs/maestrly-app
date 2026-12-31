@@ -29,11 +29,7 @@ import { ChatAgentActivity } from './ChatAgentActivity'
 import { SharedToolImages, ToolCallCard } from './ToolCallCard'
 import { ConversationDispatchCard, openConversationById } from './ConversationDispatchCard'
 import { WorkspaceCreationCard } from './WorkspaceCreationCard'
-import {
-  LiveRoutineCreatedNotice,
-  RoutineProposalCard,
-  interleaveChatMenuRoutines,
-} from '../routines/RoutineProposalCard'
+import { LiveRoutineCreatedNotice, RoutineProposalCard } from '../routines/RoutineProposalCard'
 import { RoutineReportCard } from '../routines/RoutineReportCard'
 import { RoutineRunFailureCard } from '../routines/RoutineRunFailureCard'
 import { RoutineRunTrigger } from '../routines/RoutineRunTrigger'
@@ -53,6 +49,7 @@ import type { ReviewJobInfo } from '../../../shared/review'
 import { CUT_FINISH_REASONS, toolOutputText } from '../../../shared/chat'
 import { formatResponseDuration, responseDurationMs } from '../../../shared/response-duration'
 import type { ChatMessage, MessagePart } from '../../../shared/chat'
+import { interleaveConsumedSteering, type SteeringTimelineEntry } from '../../../shared/steering-timeline'
 import type { StructuredAgentMentionDraft } from '../../../shared/chat-agent-mentions'
 import type { ConversationExperience } from '../../../shared/conversation-experience'
 import type { SubagentAgentDto } from '../../../shared/subagent-profiles'
@@ -61,11 +58,70 @@ import { MentionEditor, type MentionEditorHandle } from './MentionEditor'
 import { StandaloneEmptyState } from './StandaloneEmptyState'
 import { TurnChanges, visibleTurnChanges, type TurnChangesEntry, type TurnChangesState } from './TurnChanges'
 
-function textOnly(m: ChatMessage): string {
-  return m.parts
+type AssistantSlice = Extract<SteeringTimelineEntry, { kind: 'assistant-slice' }>
+
+type ChatMessageListEntry = SteeringTimelineEntry | { kind: 'menu-routine'; routine: LocalRoutine }
+
+function interleaveMenuRoutines(
+  entries: readonly SteeringTimelineEntry[],
+  menuRoutines: readonly LocalRoutine[]
+): ChatMessageListEntry[] {
+  if (menuRoutines.length === 0) return [...entries]
+  const sortedRoutines = [...menuRoutines].sort((a, b) => a.createdAt - b.createdAt)
+  const out: ChatMessageListEntry[] = []
+  let rIdx = 0
+  for (const entry of entries) {
+    // Only place routine notices before a full message or the first slice of a split turn.
+    const anchorTime = entry.kind === 'message' || entry.isFirst ? entry.message.createdAt : null
+    if (anchorTime !== null) {
+      while (rIdx < sortedRoutines.length && sortedRoutines[rIdx].createdAt <= anchorTime) {
+        out.push({ kind: 'menu-routine', routine: sortedRoutines[rIdx] })
+        rIdx += 1
+      }
+    }
+    out.push(entry)
+  }
+  while (rIdx < sortedRoutines.length) {
+    out.push({ kind: 'menu-routine', routine: sortedRoutines[rIdx] })
+    rIdx += 1
+  }
+  return out
+}
+
+function textOnlyParts(parts: readonly MessagePart[]): string {
+  return parts
     .filter((p): p is Extract<MessagePart, { type: 'text' }> => p.type === 'text')
     .map((p) => p.text)
     .join('')
+}
+
+function textOnly(m: ChatMessage): string {
+  return textOnlyParts(m.parts)
+}
+
+function messagePartsMarker(parts: readonly MessagePart[]): string {
+  return parts
+    .map((p) => {
+      if (p.type === 'text' || p.type === 'reasoning' || p.type === 'compaction' || p.type === 'context')
+        return `${p.type}:${p.text.length}`
+      if (p.type === 'file') return `file:${p.kind}:${p.hidden ? 'h' : 'v'}:${p.name.length}`
+
+      if (p.type === 'generated-image') return `img:${p.id}:${p.artifactId}`
+      if (p.type === 'skill-invocation') return `skill:${p.name}:${p.args?.length ?? 0}`
+      if (p.type === 'agent-mention') return `agent-mention:${p.name}`
+      const out =
+        p.state.status === 'completed'
+          ? toolOutputText(p.state.output).length
+          : p.state.status === 'error'
+            ? p.state.error.length
+            : p.state.status === 'denied'
+              ? (p.state.reason?.length ?? 0)
+              : p.state.status === 'running'
+                ? toolOutputText(p.state.output).length // Follow live task output as the card grows.
+                : 0
+      return `tool:${p.toolCallId}:${p.toolName}:${p.state.status}:${out}`
+    })
+    .join('|')
 }
 
 const todoWriters = new WeakMap<ChatMessage, boolean>()
@@ -531,6 +587,8 @@ function FileParts({
 
 const Bubble = memo(function Bubble({
   message,
+  slice,
+  steeringPending,
   isRoutineRun = false,
   onEditRoutineModel,
   onRunRoutineAgain,
@@ -553,6 +611,9 @@ const Bubble = memo(function Bubble({
   turnChangesEntry,
 }: {
   message: ChatMessage
+  slice?: AssistantSlice
+  /** True only for a queued steering message while its turn is still running. */
+  steeringPending?: boolean
   isRoutineRun?: boolean
   onEditRoutineModel?: () => void
   onRunRoutineAgain?: () => void
@@ -582,12 +643,19 @@ const Bubble = memo(function Bubble({
 }) {
   const { t } = useTranslation('chat')
   const { openSettings } = useSettings()
+  const isFirst = slice ? slice.isFirst : true
+  const isTail = slice ? slice.isTail : true
+  const sliceLive = isTail && live
+  const renderedParts = slice ? slice.parts : message.parts
+  const partOffset = slice ? slice.partOffset : 0
   const previews = useMemo(() => genUiPreviewsOf(message.parts), [message.parts])
-  const genUiHost = useMemo<GenUiHost>(() => ({ live, send: onUiSend, previews }), [live, onUiSend, previews])
+  const genUiHost = useMemo<GenUiHost>(() => ({ live: sliceLive, send: onUiSend, previews }), [sliceLive, onUiSend, previews])
   const isUser = message.role === 'user'
   const text = plainText(message)
   const bodyText = textOnly(message)
-  const turnChanges = visibleTurnChanges(message, turnChangesEntry)
+  const sliceText = slice ? textOnlyParts(renderedParts) : text
+  const copyText = sliceText.trim() ? sliceText : text
+  const turnChanges = isTail ? visibleTurnChanges(message, turnChangesEntry) : null
 
   const files = message.parts.filter((p): p is Extract<MessagePart, { type: 'file' }> => p.type === 'file' && !p.hidden)
 
@@ -662,26 +730,31 @@ const Bubble = memo(function Bubble({
           </div>
         )}
         <MemorySourcesChip message={message} variant="recalled" onOpenMention={onOpenMention} />
-        {message.steering && (
-          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-            <span>
-              {message.steering.unconfirmed
-                ? t('view.steerUncertain')
-                : message.steering.status === 'failed'
-                  ? t('messages.steeringFailed', { defaultValue: 'Not applied to the active turn.' })
-                  : t('messages.steeringQueued', { defaultValue: 'Queued into the active turn.' })}
-            </span>
-            {message.steering.status === 'failed' && !message.steering.unconfirmed && !message.peer && onRetrySteering && (
-              <button
-                type="button"
-                onClick={() => onRetrySteering(text)}
-                className="rounded border border-white/10 px-1.5 py-0.5 text-foreground hover:bg-white/[0.06]"
-              >
-                {t('messages.steeringRetry', { defaultValue: 'Queue retry' })}
-              </button>
-            )}
-          </div>
-        )}
+        {message.steering &&
+          message.steering.status !== 'consumed' &&
+          (message.steering.status === 'failed' || steeringPending) && (
+            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span>
+                {message.steering.unconfirmed
+                  ? t('view.steerUncertain')
+                  : message.steering.status === 'failed'
+                    ? t('messages.steeringFailed', { defaultValue: 'Not applied to the active turn.' })
+                    : t('messages.steeringQueued', { defaultValue: 'Queued into the active turn.' })}
+              </span>
+              {message.steering.status === 'failed' &&
+                !message.steering.unconfirmed &&
+                !message.peer &&
+                onRetrySteering && (
+                  <button
+                    type="button"
+                    onClick={() => onRetrySteering(text)}
+                    className="rounded border border-white/10 px-1.5 py-0.5 text-foreground hover:bg-white/[0.06]"
+                  >
+                    {t('messages.steeringRetry', { defaultValue: 'Queue retry' })}
+                  </button>
+                )}
+            </div>
+          )}
         {/* Sits in the gap under the bubble (the list pulls the next message up by its height), shown on hover. */}
         <div className="-mt-1 flex h-5 items-center justify-end gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [&_button]:p-[3px]">
           <CopyButton text={text} />
@@ -748,15 +821,16 @@ const Bubble = memo(function Bubble({
 
   const body = (
     <>
-      <MemorySourcesChip message={message} variant="used" onOpenMention={onOpenMention} />
+      {isFirst && <MemorySourcesChip message={message} variant="used" onOpenMention={onOpenMention} />}
       {compact
-        ? chatActivitySegments(message.parts, live).map((segment) =>
+        ? chatActivitySegments(renderedParts, sliceLive, { turnLive: live }).map((segment) =>
             segment.kind === 'activity' ? (
               <ChatAgentActivity
-                key="agent-activity"
+                key={`agent-activity-${slice ? slice.sliceIndex : 0}`}
                 message={message}
                 steps={segment.steps}
-                live={live}
+                live={sliceLive}
+                showDuration={isTail}
                 writing={segment.writing}
                 waitingAnswer={segment.waitingAnswer}
                 subagents={segment.subagents}
@@ -767,21 +841,22 @@ const Bubble = memo(function Bubble({
             ) : segment.kind === 'images' ? (
               renderSharedImages(segment.part)
             ) : (
-              renderPart(segment.part, segment.index)
+              renderPart(segment.part, partOffset + segment.index)
             )
           )
-        : message.parts.map((p, i) =>
+        : renderedParts.map((p, i) =>
             // The expanded view shows a shared screenshot under its tool card, which stays collapsed.
             isSharedScreenshot(p) ? (
               <Fragment key={p.toolCallId}>
-                {renderPart(p, i)}
+                {renderPart(p, partOffset + i)}
                 {renderSharedImages(p)}
               </Fragment>
             ) : (
-              renderPart(p, i)
+              renderPart(p, partOffset + i)
             )
           )}
-      {message.error &&
+      {isTail &&
+        message.error &&
         (isRoutineRun ? (
           <RoutineRunFailureCard
             error={
@@ -830,16 +905,16 @@ const Bubble = memo(function Bubble({
             )}
           </div>
         ))}
-      {wasCut && (
+      {isTail && wasCut && (
         <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-3 py-1.5 text-[12px] text-amber-200/90">
           <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
           {t('messages.interrupted')}
         </div>
       )}
-      {(text.trim() || turnChanges || message.responseDurationMs != null || message.responseStartedAt != null) && (
+      {isTail && (copyText.trim() || turnChanges || message.responseDurationMs != null || message.responseStartedAt != null) && (
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="opacity-0 transition-opacity group-hover:opacity-100">
-            {text.trim() && <CopyButton text={text} />}
+            {copyText.trim() && <CopyButton text={copyText} />}
           </div>
           <ResponseDuration message={message} />
           {turnChanges && <TurnChanges entry={turnChanges} />}
@@ -997,36 +1072,11 @@ export const ChatMessageList = memo(function ChatMessageList({
   }, [activeConversationId, isRoutineRun, hostId, onlineRoutineHostKey])
 
   const visibleMessages = useMemo(() => messages.filter((m) => !m.internal), [messages])
+  const steeredTimeline = useMemo(() => interleaveConsumedSteering(visibleMessages), [visibleMessages])
   const timeline = useMemo(
-    () => interleaveChatMenuRoutines(visibleMessages, menuRoutines),
-    [visibleMessages, menuRoutines]
+    () => interleaveMenuRoutines(steeredTimeline, menuRoutines),
+    [steeredTimeline, menuRoutines]
   )
-
-  const last = visibleMessages.length ? visibleMessages[visibleMessages.length - 1] : null
-  const lastMarker = last
-    ? last.parts
-        .map((p) => {
-          if (p.type === 'text' || p.type === 'reasoning' || p.type === 'compaction' || p.type === 'context')
-            return `${p.type}:${p.text.length}`
-          if (p.type === 'file') return `file:${p.kind}:${p.hidden ? 'h' : 'v'}:${p.name.length}`
-
-          if (p.type === 'generated-image') return `img:${p.id}:${p.artifactId}`
-          if (p.type === 'skill-invocation') return `skill:${p.name}:${p.args?.length ?? 0}`
-          if (p.type === 'agent-mention') return `agent-mention:${p.name}`
-          const out =
-            p.state.status === 'completed'
-              ? toolOutputText(p.state.output).length
-              : p.state.status === 'error'
-                ? p.state.error.length
-                : p.state.status === 'denied'
-                  ? (p.state.reason?.length ?? 0)
-                  : p.state.status === 'running'
-                    ? toolOutputText(p.state.output).length // Follow live task output as the card grows.
-                    : 0
-          return `tool:${p.toolCallId}:${p.toolName}:${p.state.status}:${out}`
-        })
-        .join('|')
-    : ''
 
   let lastUserId: string | null = null
   for (let i = visibleMessages.length - 1; i >= 0; i--) {
@@ -1051,13 +1101,33 @@ export const ChatMessageList = memo(function ChatMessageList({
       break
     }
   const liveMessage = liveMessageId ? visibleMessages.find((m) => m.id === liveMessageId) : undefined
+  const liveTailEntry = liveMessageId
+    ? steeredTimeline.find(
+        (entry): entry is AssistantSlice =>
+          entry.kind === 'assistant-slice' && entry.message.id === liveMessageId && entry.isTail
+      )
+    : undefined
+  const liveTailParts = liveTailEntry ? liveTailEntry.parts : liveMessage?.parts
   // The live activity line replaces the "generating" footer; a plain answer still streaming keeps the footer.
   const liveLine =
-    compact && !!liveMessage && chatActivitySegments(liveMessage.parts, true).some((s) => s.kind === 'activity')
+    compact &&
+    !!liveMessage &&
+    !!liveTailParts &&
+    chatActivitySegments(liveTailParts, true).some((s) => s.kind === 'activity')
+
+  const last = visibleMessages.length ? visibleMessages[visibleMessages.length - 1] : null
+  const trackedMessage = liveMessage ?? last
+  const lastMarker = `${timeline.length}:${trackedMessage ? messagePartsMarker(trackedMessage.parts) : ''}`
+  const lastTimelineEntry = timeline.length ? timeline[timeline.length - 1] : null
+  const trailingUserId =
+    lastTimelineEntry?.kind === 'message' && lastTimelineEntry.message.role === 'user'
+      ? lastTimelineEntry.message.id
+      : null
 
   const previousOwnerWindowRef = useRef(ownerWindow)
   const nearBottomRef = useRef(true)
   const prevVisibleRef = useRef(false)
+  const lastScrolledUserIdRef = useRef<string | null>(null)
 
   const postSendScrollRafRef = useRef<number | null>(null)
 
@@ -1111,7 +1181,9 @@ export const ChatMessageList = memo(function ChatMessageList({
     if (anchorRef.current) return
     const el = scrollContainerRef?.current
     if (!el) return
-    if (!destinationChanged && visibleMessages[visibleMessages.length - 1]?.role === 'user') {
+    const userMessageArrived = !destinationChanged && trailingUserId !== null && trailingUserId !== lastScrolledUserIdRef.current
+    lastScrolledUserIdRef.current = trailingUserId
+    if (userMessageArrived) {
       nearBottomRef.current = true
       if (postSendScrollRafRef.current !== null) ownerWindow.cancelAnimationFrame(postSendScrollRafRef.current)
       postSendScrollRafRef.current = ownerWindow.requestAnimationFrame(() => {
@@ -1123,7 +1195,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       })
     }
     if (becameVisible || nearBottomRef.current) el.scrollTop = el.scrollHeight
-  }, [ownerWindow, visibleMessages, lastMarker, visible, scrollContainerRef])
+  }, [ownerWindow, visibleMessages, lastMarker, trailingUserId, visible, scrollContainerRef])
 
   useEffect(() => {
     const content = contentRef.current
@@ -1183,12 +1255,28 @@ export const ChatMessageList = memo(function ChatMessageList({
           )
         }
         const m = entry.message
+        const slice = entry.kind === 'assistant-slice' ? entry : undefined
+        const isLiveMessage = m.id === liveMessageId
+        const messageTurnChanges = turnChanges?.byMessage.get(m.id)
+        if (slice?.isTail && !isLiveMessage && slice.parts.length === 0) {
+          const wasCut = !m.error && m.finishReason != null && CUT_FINISH_REASONS.has(m.finishReason)
+          const hasFooter = Boolean(
+            textOnly(m).trim() ||
+              visibleTurnChanges(m, messageTurnChanges) ||
+              m.responseDurationMs != null ||
+              m.responseStartedAt != null
+          )
+          const hasMemory = slice.isFirst && Boolean(m.memoryContext?.sources?.length)
+          if (!m.error && !wasCut && !hasFooter && !hasMemory) return null
+        }
+        const entryKey = slice && !slice.isFirst ? `${m.id}:slice:${slice.sliceIndex}` : m.id
+        const anchorMsgId = !slice || slice.isFirst ? m.id : undefined
         return (
           // Keep the scroll anchor stable while content visibility updates card height.
 
           <div
-            key={m.id}
-            data-msg-id={m.id}
+            key={entryKey}
+            data-msg-id={anchorMsgId}
             className={cn(
               'min-w-0 max-w-full scroll-mt-16 rounded-xl transition-shadow',
               // A user message's hover actions fill the gap before the next message instead of adding a row. The
@@ -1204,6 +1292,8 @@ export const ChatMessageList = memo(function ChatMessageList({
           >
             <Bubble
               message={m}
+              slice={slice}
+              steeringPending={m.steering?.status === 'queued' ? streaming : undefined}
               isRoutineRun={isRoutineRun}
               onEditRoutineModel={onEditRoutineModel}
               onRunRoutineAgain={onRunRoutineAgain}
@@ -1212,7 +1302,7 @@ export const ChatMessageList = memo(function ChatMessageList({
               // Each to-do update moves the latest list; rows without a to-do card do not render for it.
               latestTodoId={writesTodos(m) ? latestTodoId : null}
               compact={compact}
-              live={m.id === liveMessageId}
+              live={isLiveMessage}
               // Only a user message's edit reads the catalog, which reloads (empty, then listed) whenever the
               // conversation is shown: answers do not render for it.
               agents={m.role === 'user' ? agents : undefined}
@@ -1227,7 +1317,7 @@ export const ChatMessageList = memo(function ChatMessageList({
               onUiSend={readOnly ? undefined : onUiSend}
               searchQuery={searchHitIds?.has(m.id) ? searchQuery : undefined}
               currentSearchMatch={currentSearchHitId === m.id}
-              turnChangesEntry={turnChanges?.byMessage.get(m.id)}
+              turnChangesEntry={messageTurnChanges}
             />
           </div>
         )

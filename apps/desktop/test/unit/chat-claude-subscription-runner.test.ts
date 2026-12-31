@@ -3823,6 +3823,7 @@ describe('Claude account rotation', () => {
 
   it('folds concurrent instructions after tools and resumes from the last consumed row', async () => {
     const onSteering = vi.fn<(port: ActiveSteering | null) => void>()
+    const onSteeringConsumed = vi.fn()
     const onSteeringFailed = vi.fn()
     const run = await setupRotation(async function* (options, input, initial) {
       if (options.resume) {
@@ -3879,10 +3880,17 @@ describe('Claude account rotation', () => {
       expect((await eof).done).toBe(true)
       expect(getClaudeSessionBinding(run.conversation.id)).toBeNull()
     })
-    await runClaudeChat({ ...run.args, onSteering, onSteeringFailed })
+    await runClaudeChat({ ...run.args, onSteering, onSteeringConsumed, onSteeringFailed })
     expect(run.events.at(-1)?.kind).toBe('finish')
     expect(run.a.manager.assertSubscriptionRuntimeAccount).toHaveBeenCalledBefore(onSteering)
     expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null]])
+    const assistantRow = listChatMessages(run.conversation.id).find((m) => m.role === 'assistant')!
+    // Even when Claude only echoes the UUIDs on `result`, both instructions anchor after the pre-steer tool call
+    // and before the post-steer `Verified.` answer.
+    expect(onSteeringConsumed.mock.calls).toEqual([
+      ['instruction-one', { assistantMessageId: assistantRow.id, afterPartId: 'read-file' }],
+      ['instruction-two', { assistantMessageId: assistantRow.id, afterPartId: 'read-file' }],
+    ])
     expect(onSteeringFailed).not.toHaveBeenCalled()
     expect(run.a.manager.createQuery.mock.results[0].value.interrupt).not.toHaveBeenCalled()
     const conversationId = run.conversation.id

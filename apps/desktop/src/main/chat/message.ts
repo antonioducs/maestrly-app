@@ -20,6 +20,7 @@ import {
   type MessagePart,
   type ToolOutput,
 } from '../../shared/chat'
+import { flattenConsumedSteeringMessages } from '../../shared/steering-timeline'
 import type { StoredChatMessage } from './chat-store'
 import type { InterleavedReplayPolicy } from './reasoning-replay'
 import { chatToolOutputToAiSdkOutput } from './tool-output'
@@ -607,6 +608,50 @@ export function canReplayPersistedReasoning(
   return classifyPersistedReasoningOrigin(message, policy) === 'match'
 }
 
+function activeChronologicalContext<T extends ChatMessage>(
+  messages: T[]
+): {
+  summary: string
+  messages: T[]
+} {
+  const active = activeChatContext(messages)
+  const hasConsumedSteer = active.messages.some(
+    (m) => m.role === 'user' && m.steering?.status === 'consumed' && typeof m.steering.assistantMessageId === 'string'
+  )
+  if (!hasConsumedSteer) return active
+
+  // If a portable compaction marker lives inside an assistant message, drop consumed steers anchored to its
+  // already-compacted prefix so they are not re-emitted after the compaction suffix.
+  let filtered = active.messages
+  if (active.summary) {
+    let markerMessage: T | null = null
+    let markerPartIndex = -1
+    for (const msg of messages) {
+      for (let pi = 0; pi < msg.parts.length; pi++) {
+        const part = msg.parts[pi]
+        if (part.type === 'compaction' && isPortableCompactionMarker(part)) {
+          markerMessage = msg
+          markerPartIndex = pi
+        }
+      }
+    }
+    if (markerMessage && markerPartIndex >= 0) {
+      const compactedPrefixIds = new Set(markerMessage.parts.slice(0, markerPartIndex + 1).map((part) => part.id))
+      filtered = active.messages.filter((msg) => {
+        if (msg.role !== 'user' || msg.steering?.status !== 'consumed') return true
+        if (msg.steering.assistantMessageId !== markerMessage!.id) return true
+        const anchor = msg.steering.afterPartId
+        if (anchor === null) return false
+        return typeof anchor !== 'string' || !compactedPrefixIds.has(anchor)
+      })
+    }
+  }
+  return {
+    summary: active.summary,
+    messages: flattenConsumedSteeringMessages(filtered),
+  }
+}
+
 export function toModelMessages(
   messages: StoredChatMessage[],
   opts: {
@@ -627,7 +672,7 @@ export function toModelMessages(
   } = {}
 ): ModelMessage[] {
   const out: ModelMessage[] = []
-  const active = activeChatContext(messages)
+  const active = activeChronologicalContext(messages)
   if (active.summary) {
     out.push({
       role: 'assistant',
@@ -891,7 +936,7 @@ export function renderTranscript(
     videoText?: (messageId: string, part: Extract<MessagePart, { type: 'file' }>) => string | null
   } = {}
 ): string {
-  const active = activeChatContext(messages)
+  const active = activeChronologicalContext(messages)
   const imageText = opts.imageText ?? transcriptImageText
   // Plans are appended to every summary from their store; the summarizer never needs to read them again.
   const previous = summaryWithoutPlans(active.summary)

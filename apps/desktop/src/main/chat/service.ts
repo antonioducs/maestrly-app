@@ -8,7 +8,8 @@ import { nameStandaloneConversationFromText } from '../standalone-conversation-t
 import { autonomousPolicy } from './autonomous'
 import { ChatMessageQueue } from './message-queue'
 import type { VoiceInstruction, VoiceReceipt } from '../../shared/voice-chat'
-import type { ActiveSteering, SteeringCallbacks } from './active-steering'
+import type { ActiveSteering, SteeringAnchor, SteeringCallbacks } from './active-steering'
+import { resolveSteeringCutIndex } from '../../shared/steering-timeline'
 import { deliverOnce, finishVoiceQueueItem, voicePending, voiceSteeringUnconsumed } from './voice-delivery'
 import { isAssistantRoleConversation } from './harness/assistant-role'
 export { observeVoiceQueue } from './voice-delivery'
@@ -322,6 +323,7 @@ import { listEffectiveAgents } from './virtual-subagents'
 import {
   chatHistoryStats,
   clearChatMessages,
+  deleteChatMessage,
   deleteChatMessagesFrom,
   findAttachmentImagePart,
   findAttachmentMediaPart,
@@ -343,6 +345,7 @@ import {
   reconcileInterruptedTurnMessages,
   searchChatMessages,
   toPublicChatHistoryStats,
+  updateChatMessageParts,
   upsertChatMessage,
   type StoredChatHistoryStats,
   type StoredChatMessage,
@@ -748,6 +751,8 @@ interface ActiveRun {
   steeringInFlight?: string
   /** Only a directly spoken instruction can be recovered as a voice draft. */
   acceptedSteering: Map<string, VoiceInstruction | null>
+  consumedSteeringIds: Set<string>
+  consumedSteeringAnchors: Map<string, SteeringAnchor>
   failedSteeringMessageIds: Set<string>
 }
 
@@ -5192,6 +5197,8 @@ async function startSendAttempt(
       liveReasoningEfforts: [],
       liveReasoningReset: false,
       acceptedSteering: new Map(),
+      consumedSteeringIds: new Set(),
+      consumedSteeringAnchors: new Map(),
       failedSteeringMessageIds: new Set(),
     }
     if (admittedCodexTarget) acquireActiveProvider(run, admittedCodexTarget.providerId)
@@ -5458,8 +5465,36 @@ async function startSendAttempt(
       run.liveReasoningReset = control?.liveReasoningReset === true
       applySteering(control?.midTurnSteering ? control : null)
     }
+    const consumeSteering = (id: string, anchor: SteeringAnchor): void => {
+      if (active.get(conversationId) !== run) return
+      if (!anchor || typeof anchor.assistantMessageId !== 'string' || !anchor.assistantMessageId) return
+      if (run.consumedSteeringIds.has(id)) return
+      run.consumedSteeringIds.add(id)
+      // The runtime can consume the instruction before steer() resolves and persists the row.
+      if (run.steeringInFlight === id) {
+        run.consumedSteeringAnchors.set(id, anchor)
+        return
+      }
+      try {
+        const message = getChatMessage(conversationId, id)
+        if (message?.steering?.status !== 'queued') return
+        const consumed: ChatMessage = {
+          ...message,
+          steering: {
+            status: 'consumed',
+            assistantMessageId: anchor.assistantMessageId,
+            afterPartId: anchor.afterPartId,
+          },
+        }
+        upsertChatMessage(consumed)
+        send(`chat:delta:${conversationId}`, { kind: 'steering-accepted', message: consumed } satisfies ChatStreamEvent)
+      } catch {
+        chatDiag({ kind: 'steering-service', conv: conversationId, result: 'consumed-persistence-failed' })
+      }
+    }
     const failSteering = (id: string): void => {
       if (active.get(conversationId) !== run) return
+      if (run.consumedSteeringIds.has(id)) return
       // The provider can close before its acceptance microtask reaches the host.
       if (run.steeringInFlight === id) run.failedSteeringMessageIds.add(id)
       const voice = run.acceptedSteering.get(id)
@@ -5475,10 +5510,16 @@ async function startSendAttempt(
       }
       if (voice && !controller.signal.aborted) voiceSteeringUnconsumed(voice)
     }
-    const steeringCallbacks: SteeringCallbacks = { onSteering: applySteering, onSteeringFailed: failSteering }
+    const steeringCallbacks: SteeringCallbacks = {
+      onSteering: applySteering,
+      onSteeringConsumed: consumeSteering,
+      onSteeringFailed: failSteering,
+    }
     const markAcceptedSteeringFailed = (): void => {
-      if (run.steeringInFlight) failSteering(run.steeringInFlight)
-      for (const messageId of run.acceptedSteering.keys()) failSteering(messageId)
+      if (run.steeringInFlight && !run.consumedSteeringIds.has(run.steeringInFlight)) failSteering(run.steeringInFlight)
+      for (const messageId of run.acceptedSteering.keys()) {
+        if (!run.consumedSteeringIds.has(messageId)) failSteering(messageId)
+      }
     }
 
     // A target that became larger after the lease-free preflight must not reopen room within this admission.
@@ -5711,6 +5752,7 @@ async function startSendAttempt(
             releaseActiveProvider(run, providerId)
           },
           onTurnControl: applyCodexTurnControl,
+          onSteeringConsumed: consumeSteering,
           onFailoverTransition: (info) => {
             chatDiag({
               type: 'subscription-failover',
@@ -12530,7 +12572,8 @@ async function steerInstruction(
   if (steeringReservations.has(id)) return 'uncertain'
   if (getMessageSeq(id) != null) {
     const existing = getChatMessage(conversationId, id)
-    return matchesInstruction(existing, text, peer) && existing?.steering?.status === 'queued'
+    return matchesInstruction(existing, text, peer) &&
+      (existing?.steering?.status === 'queued' || existing?.steering?.status === 'consumed')
       ? 'accepted'
       : 'uncertain'
   }
@@ -12599,17 +12642,31 @@ async function steerInstruction(
     }
     if (result === 'target-unavailable' && !run.failedSteeringMessageIds.has(id)) {
       steeringReservations.delete(id)
+      run.consumedSteeringIds.delete(id)
+      run.consumedSteeringAnchors.delete(id)
       if (peer && active.get(conversationId) === run && !origin.signal.aborted) recordHumanTurnOrigin(origin)
       return result
     }
     // Never resurrect history after a late reply to a stopped, cleared or replaced turn.
     if (active.get(conversationId) !== run || run.controller.signal.aborted) return 'uncertain'
-    if (run.failedSteeringMessageIds.has(id)) message.steering = { status: 'failed', unconfirmed: true }
+    if (run.failedSteeringMessageIds.has(id)) {
+      message.steering = { status: 'failed', unconfirmed: true }
+    } else {
+      const consumedAnchor = run.consumedSteeringAnchors.get(id)
+      if (consumedAnchor) {
+        message.steering = {
+          status: 'consumed',
+          assistantMessageId: consumedAnchor.assistantMessageId,
+          afterPartId: consumedAnchor.afterPartId,
+        }
+      }
+    }
     if (result === 'accepted' && getMessageSeq(id) == null) {
       try {
         upsertChatMessage(message)
         steeringReservations.delete(id)
-        if (message.steering?.status === 'queued') run.acceptedSteering.set(id, source === 'voice' ? input : null)
+        if (message.steering?.status === 'queued' || message.steering?.status === 'consumed')
+          run.acceptedSteering.set(id, source === 'voice' ? input : null)
       } catch {
         chatDiag({ kind: 'steering-service', conv: conversationId, result: 'accepted-persistence-failed' })
         result = 'uncertain'
@@ -12625,6 +12682,7 @@ async function steerInstruction(
     return 'uncertain'
   } finally {
     run.steeringInFlight = undefined
+    run.consumedSteeringAnchors.delete(id)
     run.failedSteeringMessageIds.delete(id)
   }
 }
@@ -12803,6 +12861,20 @@ export async function truncateConversationForResend(
   if (!conversationOperationIsCurrent(conversationId, operation)) return { ok: false, error: 'busy' }
   cancelBackgroundJob(conversationId, false)
   deleteChatMessagesFrom(conversationId, original.seq)
+  // Editing a consumed mid-turn instruction also trims the assistant parts produced after it.
+  if (
+    original.message.steering?.status === 'consumed' &&
+    typeof original.message.steering.assistantMessageId === 'string'
+  ) {
+    const assistant = getChatMessage(conversationId, original.message.steering.assistantMessageId)
+    if (assistant?.role === 'assistant') {
+      const cutIndex = resolveSteeringCutIndex(assistant.parts, original.message.steering.afterPartId)
+      if (cutIndex === 0) deleteChatMessage(assistant.id)
+      else if (cutIndex != null && cutIndex < assistant.parts.length) {
+        updateChatMessageParts(conversationId, assistant.id, assistant.parts.slice(0, cutIndex))
+      }
+    }
+  }
   publishBackgroundCompactionStatus(conversationId, backgroundCompactionStatus(conversationId))
   return { ok: true, attachments }
 }
