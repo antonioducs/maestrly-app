@@ -84,8 +84,9 @@ describe('dictation routes', () => {
     expect(await json(result)).toEqual({ text: 'olá mundo' })
     const call = seen.find((each) => each.url.endsWith('/audio/transcriptions'))!
     expect(call.authorization).toBe(`Bearer ${KEY}`)
-    expect(call.form?.get('model')).toBe('gpt-4o-transcribe')
-    expect(call.form?.get('language')).toBe('pt')
+    expect(call.form?.get('model')).toBe('gpt-transcribe')
+    expect(call.form?.get('languages[]')).toBe('pt')
+    expect(call.form?.has('language')).toBe(false)
     const file = call.form?.get('file') as File
     expect(file.name).toBe('dictation.m4a')
     expect(file.size).toBe(3)
