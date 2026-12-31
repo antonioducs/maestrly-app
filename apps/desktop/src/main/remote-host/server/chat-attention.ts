@@ -21,13 +21,18 @@ export interface ChatAttentionState {
   routine?: boolean
 }
 
+export interface ChatAttentionStatusMeta {
+  /** True when alerts/attention should be suppressed for this transition (for example, quiet Maestro worker turns). */
+  suppressAttention?: boolean
+}
+
 export interface ChatAttentionDeps {
   /** Requests for approval of the host's chats. */
   permissions: Emitter
   /** Questions the host's chats ask. */
   questions: Emitter
   /** Follows the status of the host's conversations; returns how to stop. */
-  watchStatuses(listener: (conversationId: string, status: string) => void): () => void
+  watchStatuses(listener: (conversationId: string, status: string, meta?: ChatAttentionStatusMeta) => void): () => void
   conversation(id: string): { name: string } | undefined
   /** Whether the conversation's turn ended with a plan to decide. */
   hasPendingPlan(id: string): boolean
@@ -238,9 +243,10 @@ export function createChatAttentionSync(deps: ChatAttentionDeps): ChatAttentionS
   }
   deps.permissions.on('asked', asked)
   deps.questions.on('asked', question)
-  const stopStatuses = deps.watchStatuses((conversationId, status) => {
+  const stopStatuses = deps.watchStatuses((conversationId, status, meta) => {
     const previous = statuses.get(conversationId)
     statuses.set(conversationId, status)
+    const suppressed = meta?.suppressAttention === true
     // Questions and approvals said so when they were asked; only a turn's end is news here.
     let publishedKind: FleetChatAttentionKind | undefined
     if (status !== previous) {
@@ -252,12 +258,12 @@ export function createChatAttentionSync(deps: ChatAttentionDeps): ChatAttentionS
         routineNotices.delete(conversationId)
       } else if (status === 'ready') {
         const routine = runTurns.delete(conversationId) ? (deps.routineRun?.(conversationId) ?? null) : null
-        if (!routine || isAlerting({ status: routine.outcome }, routine.notify)) {
+        if (!suppressed && (!routine || isAlerting({ status: routine.outcome }, routine.notify))) {
           publishedKind = publish(conversationId, deps.hasPendingPlan(conversationId) ? 'plan' : 'finished')
         }
       } else if (status === 'error') {
         runTurns.delete(conversationId)
-        publishedKind = publish(conversationId, 'failed')
+        if (!suppressed) publishedKind = publish(conversationId, 'failed')
       }
     }
     syncConversation(conversationId, publishedKind)

@@ -1636,6 +1636,10 @@ export default {
       notificationsTitle: 'System notifications',
       notificationsDesc:
         'Shows a notification when a conversation or bot finishes, fails, asks you something, brings a plan, or needs you, unless you are looking at it. Muting the sounds does not turn them off.',
+      maestroWorkersTitle: 'Maestro worker alerts',
+      maestroWorkersDesc:
+        'Plays sounds, shows desktop and mobile notifications, and marks badges when Maestro worker turns finish or fail. Permission requests and your own messages in those conversations still alert.',
+      maestroWorkersHost: 'Applies to',
       events: {
         ready: 'Turn ready',
         error: 'Turn failed',

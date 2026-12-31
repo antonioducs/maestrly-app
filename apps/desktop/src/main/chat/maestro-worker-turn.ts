@@ -31,6 +31,11 @@ export function currentMaestroWorkerTurn(conversationId: string): MaestroWorkerT
   return origin && !origin.signal.aborted ? origin : null
 }
 
+/** True while a Maestro-orchestrated turn is still unwinding, even after its AbortSignal fires. */
+export function hasActiveMaestroWorkerTurn(conversationId: string): boolean {
+  return workerTurns.has(conversationId)
+}
+
 /**
  * Shared plan-staging entry point for all chat runners: tags the staged plan as Maestro-managed when
  * called inside a live Maestro worker turn, and as a normal human plan otherwise.

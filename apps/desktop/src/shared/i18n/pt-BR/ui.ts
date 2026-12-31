@@ -1642,6 +1642,10 @@ export default {
       notificationsTitle: 'Notificações do sistema',
       notificationsDesc:
         'Mostra uma notificação quando uma conversa ou um bot termina, falha, pergunta algo, traz um plano ou precisa de você, a menos que você esteja olhando para ele. Silenciar os sons não as desliga.',
+      maestroWorkersTitle: 'Alertas dos workers do Maestro',
+      maestroWorkersDesc:
+        'Toca sons, mostra notificações no desktop e no celular e marca badges quando turnos de workers do Maestro terminam ou falham. Pedidos de permissão e mensagens enviadas por você nessas conversas continuam alertando.',
+      maestroWorkersHost: 'Aplica-se a',
       events: {
         ready: 'Turno pronto',
         error: 'Turno falhou',

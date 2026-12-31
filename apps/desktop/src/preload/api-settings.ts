@@ -74,6 +74,9 @@ export function makeSettingsHostApi(ipcRenderer: IpcTransport) {
     setConfirmConversationDispatch: (enabled: boolean): void =>
       ipcRenderer.send('chat:confirm-conversation-dispatch-set', enabled),
 
+    getMaestroWorkerAlerts: (): Promise<boolean> => ipcRenderer.invoke('chat:maestro-worker-alerts-get'),
+    setMaestroWorkerAlerts: (enabled: boolean): void => ipcRenderer.send('chat:maestro-worker-alerts-set', enabled),
+
     getFreeTerminalShell: (): Promise<string> => ipcRenderer.invoke('settings:free-terminal-shell-get'),
 
     setFreeTerminalShell: (value: string): void => ipcRenderer.send('settings:free-terminal-shell-set', value),

@@ -487,7 +487,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(766)
+    expect(keys).toHaveLength(768)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -1429,6 +1429,15 @@ describe('preload API — Chat settings wrappers', () => {
   it('setConfirmConversationDispatch -> chat:confirm-conversation-dispatch-set (send)', () => {
     api.setConfirmConversationDispatch(false)
     expect(sendSpy).toHaveBeenCalledWith('chat:confirm-conversation-dispatch-set', false)
+    expect(invokeSpy).not.toHaveBeenCalled()
+  })
+  it('getMaestroWorkerAlerts -> chat:maestro-worker-alerts-get (invoke)', () => {
+    api.getMaestroWorkerAlerts()
+    expect(invokeSpy).toHaveBeenCalledWith('chat:maestro-worker-alerts-get')
+  })
+  it('setMaestroWorkerAlerts -> chat:maestro-worker-alerts-set (send)', () => {
+    api.setMaestroWorkerAlerts(true)
+    expect(sendSpy).toHaveBeenCalledWith('chat:maestro-worker-alerts-set', true)
     expect(invokeSpy).not.toHaveBeenCalled()
   })
 

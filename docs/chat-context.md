@@ -59,6 +59,14 @@ them off with **System notifications** in **Settings → Appearance & sound**;
 muting the sounds does not turn them off. Bots notify too (see
 [Alerts, notifications, and marks](bot-fleet.md#alerts-notifications-and-marks)).
 
+Turns orchestrated by Maestro in worker conversations stay silent by default:
+they do not play alert sounds, show desktop or mobile notifications, or add
+unread badges when they finish or fail, and Maestro-managed worker plans never
+surface as human plan alerts. Permission requests (`waiting`) still alert until
+resolved, and messages you send directly in a worker conversation alert
+normally until Maestro drives the conversation again. Re-enable worker alerts
+with **Maestro worker alerts** in **Settings → Appearance & sound**.
+
 The app icon counts what needs you: the conversations with a red dot in the
 sidebar, this computer's and those of the servers and computers it reaches,
 plus the count on the **Bots** tab. On macOS the

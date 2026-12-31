@@ -1013,7 +1013,13 @@ async function buildDefaultConversationDispatchService(): Promise<ConversationDi
     openConversation: (conversation, focus) =>
       windowIpc.broadcast('conversation:open', { conversation: store.withDispatchOrigin(conversation), focus }),
     notifyChanged: (conversationId) => windowIpc.broadcast('conversation-dispatch:changed', { conversationId }),
-    reportStartFailure: chat.reportConversationDispatchStartFailure,
+    reportStartFailure: (conversationId, reason) => {
+      const record = dispatchStore.getConversationDispatchByDestination(conversationId)
+      const maestroWorker = Boolean(
+        record && store.getConversation(record.sourceConversationId)?.experience === 'maestro'
+      )
+      chat.reportConversationDispatchStartFailure(conversationId, reason, { maestroWorker })
+    },
     onStarted: (record) => {
       if (store.getConversation(record.sourceConversationId)?.experience === 'maestro') {
         maestroSwarm.onSwarmDispatchStarted({
