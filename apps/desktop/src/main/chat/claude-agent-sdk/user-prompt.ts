@@ -62,7 +62,12 @@ type Pull = (item: IteratorResult<SDKUserMessage>) => void
 export function createClaudeSteeringInput(
   initial: AsyncIterable<SDKUserMessage>,
   sent: Map<string, ClaudeInstruction>,
-  options: SteeringCallbacks & { signal: AbortSignal; canSend: () => boolean }
+  options: SteeringCallbacks & {
+    signal: AbortSignal
+    canSend: () => boolean
+    onSteeringDelivered?: (messageId: string) => void
+    onSteeringObserved?: (messageId: string, source: 'live' | 'result') => void
+  }
 ) {
   const initialUuid = randomUUID()
   const iterator = initial[Symbol.asyncIterator]()
@@ -98,6 +103,7 @@ export function createClaudeSteeringInput(
       pending.delete(id)
       sent.set(id, { initialUuid, uuid, text: item.text, consumed: false })
       unconfirmed.set(uuid, id)
+      options.onSteeringDelivered?.(id)
       handedOff++
       pulls.shift()!({
         done: false,
@@ -194,17 +200,31 @@ export function createClaudeSteeringInput(
     },
     close,
     observe(message: SDKMessage) {
+      if (message.type === 'user' && !message.parent_tool_use_id) {
+        const uuid = message.uuid
+        if (uuid) {
+          const id = unconfirmed.get(uuid)
+          if (id) {
+            sent.get(id)!.consumed = true
+            unconfirmed.delete(uuid)
+            options.onSteeringObserved?.(id, 'live')
+          }
+        }
+        return
+      }
       if (
         message.type !== 'result' &&
         !((message.type === 'assistant' || message.type === 'stream_event') && !message.parent_tool_use_id)
       )
         return
+      const source = message.type === 'result' ? 'result' : 'live'
       for (const uuid of message.user_message_uuids ?? [message.user_message_uuid]) {
         if (!uuid) continue
         const id = unconfirmed.get(uuid)
         if (!id) continue
         sent.get(id)!.consumed = true
         unconfirmed.delete(uuid)
+        options.onSteeringObserved?.(id, source)
       }
       // EOF allows the query to finish. A late send can still produce another result;
       // drain the output before deciding which messages Claude never picked up.

@@ -121,6 +121,36 @@ interface MetaJson {
   compactionProgress?: ChatMessage['compactionProgress']
 }
 
+function parseSteering(raw: unknown): ChatMessage['steering'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  if (value.status === 'queued') return { status: 'queued' }
+  if (value.status === 'failed') {
+    return {
+      status: 'failed',
+      ...(value.unconfirmed === true ? { unconfirmed: true as const } : {}),
+    }
+  }
+  if (value.status === 'consumed') {
+    const assistantMessageId =
+      typeof value.assistantMessageId === 'string' && value.assistantMessageId.length > 0
+        ? value.assistantMessageId.slice(0, 200)
+        : undefined
+    const afterPartId =
+      value.afterPartId === null
+        ? null
+        : typeof value.afterPartId === 'string' && value.afterPartId.length > 0
+          ? value.afterPartId.slice(0, 200)
+          : undefined
+    return {
+      status: 'consumed',
+      ...(assistantMessageId ? { assistantMessageId } : {}),
+      ...(afterPartId !== undefined ? { afterPartId } : {}),
+    }
+  }
+  return undefined
+}
+
 function parseMemoryContext(raw: unknown): ChatMessage['memoryContext'] | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const value = raw as Record<string, unknown>
@@ -478,6 +508,7 @@ function rowToMessage(r: any): StoredChatMessage {
   const routineRun = source === 'routine-run' ? parseRoutineRunMeta(meta.routineRun) : undefined
   const review = source === 'maestrly-review' ? parseChatReviewReport(meta.review) : undefined
   const mode = isChatBehavior(meta.mode) ? meta.mode : undefined
+  const steering = parseSteering(meta.steering)
   return {
     id: r.id,
     conversationId: r.conversation_id,
@@ -505,14 +536,7 @@ function rowToMessage(r: any): StoredChatMessage {
     ...(reviewLoop ? { reviewLoop } : {}),
     ...(review ? { review } : {}),
     ...(memoryContext ? { memoryContext } : {}),
-    ...(meta.steering?.status === 'queued' || meta.steering?.status === 'failed'
-      ? {
-          steering: {
-            status: meta.steering.status,
-            ...(meta.steering.status === 'failed' && meta.steering.unconfirmed === true ? { unconfirmed: true as const } : {}),
-          },
-        }
-      : {}),
+    ...(steering ? { steering } : {}),
     createdAt: r.created_at,
   }
 }
@@ -547,7 +571,8 @@ function metaOf(m: StoredChatMessage): string {
     }
   }
   if (m.review) meta.review = m.review
-  if (m.steering?.status === 'queued' || m.steering?.status === 'failed') meta.steering = m.steering
+  const steering = parseSteering(m.steering)
+  if (steering) meta.steering = steering
   const memoryContext = parseMemoryContext(m.memoryContext)
   if (memoryContext) {
     // Sanitize at the write boundary too. TypeScript callers are not the only possible runtime source, and

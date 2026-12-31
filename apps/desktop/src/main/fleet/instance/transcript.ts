@@ -25,6 +25,7 @@ import {
   type MessagePart,
 } from '../../../shared/chat'
 import { expandGenUiPreviews, genUiPreviewsOf } from '../../../shared/genui-widget'
+import { interleaveConsumedSteering } from '../../../shared/steering-timeline'
 import type { PermissionRequest } from '../../chat/permission'
 import {
   appendSettledLog,
@@ -311,10 +312,28 @@ export function projectMessages(
 ): ProjectedItem[] {
   const claimed = new Set<string>()
   const projected: ProjectedItem[] = []
-  for (const message of messages) {
-    if (message.internal) continue
+  const visible = messages.filter((message) => !message.internal)
+  const entries = interleaveConsumedSteering(visible)
+  const hasSplit = entries.some((entry) => entry.kind === 'assistant-slice')
+  let previousTime = -Infinity
+  let minSubsequentTime = -Infinity
+  for (const entry of entries) {
+    const message = entry.message
+    const parts = entry.kind === 'assistant-slice' ? entry.parts : message.parts
+    const partOffset = entry.kind === 'assistant-slice' ? entry.partOffset : 0
+    const isTail = entry.kind === 'assistant-slice' ? entry.isTail : true
+    const needsSplitBump =
+      hasSplit && ((entry.kind === 'assistant-slice' && entry.sliceIndex > 0) || message.steering?.status === 'consumed')
+    const entryTime = needsSplitBump
+      ? Math.max(message.createdAt, previousTime + 1, minSubsequentTime)
+      : Math.max(message.createdAt, minSubsequentTime)
+    previousTime = Math.max(previousTime, entryTime)
+    if (entry.kind === 'assistant-slice' && entry.sliceIndex > 0) {
+      minSubsequentTime = Math.max(minSubsequentTime, entryTime + 1)
+    }
+    const timedMessage = entryTime === message.createdAt ? message : { ...message, createdAt: entryTime }
     const items: FleetTranscriptItem[] = []
-    const nativeText = message.parts
+    const nativeText = parts
       .filter((part) => part.type === 'text')
       .map((part) => part.text)
       .join('')
@@ -331,9 +350,10 @@ export function projectMessages(
     if (linked) claimed.add(linked.id)
     // An answer shows an interface it previewed by naming the preview: readers get the block with its HTML.
     const previews = message.role === 'assistant' ? genUiPreviewsOf(message.parts) : null
-    for (const [index, part] of message.parts.entries()) {
+    for (const [offset, part] of parts.entries()) {
+      const index = partOffset + offset
       const id = linked && index === 0 ? linked.itemId : `${message.id}:${index}`
-      const time = at(message.createdAt)
+      const time = at(entryTime)
       if (part.type === 'reasoning') {
         // Readers that did not ask for reasoning never get these items (`transcript-reasoning`).
         if (message.role === 'assistant' && part.text.trim())
@@ -343,7 +363,7 @@ export function projectMessages(
             at: time,
             text: short(part.text, FLEET_REASONING_TEXT_MAX),
             truncated: part.text.length > FLEET_REASONING_TEXT_MAX,
-            streaming: !message.finishReason && !message.error,
+            streaming: isTail && !message.finishReason && !message.error,
           })
         continue
       }
@@ -382,7 +402,7 @@ export function projectMessages(
             id,
             at: time,
             text: previews ? expandGenUiPreviews(part.text, previews) : part.text,
-            streaming: !message.finishReason && !message.error,
+            streaming: isTail && !message.finishReason && !message.error,
           })
         }
       } else if (part.type === 'tool' && message.role === 'assistant') {
@@ -419,7 +439,7 @@ export function projectMessages(
               delivered: result.delivered === true,
               ...(result.thread ? { thread: { id: result.thread } } : {}),
             })
-        } else items.push(toolItem(message, part, index, toolImages(part)))
+        } else items.push(toolItem(timedMessage, part, index, toolImages(part)))
       } else if (
         part.type === 'generated-image' &&
         message.role === 'assistant' &&
@@ -440,14 +460,14 @@ export function projectMessages(
         }
       }
     }
-    if (message.role === 'user' && !message.parts.some((part) => part.type === 'text')) {
+    if (message.role === 'user' && !parts.some((part) => part.type === 'text')) {
       const images = ownerImageRefs(message)
       const files = ownerFileRefs(message)
       if (images.length || files.length)
         items.push({
           kind: 'user',
           id: linked?.itemId ?? `${message.id}:0`,
-          at: at(message.createdAt),
+          at: at(entryTime),
           text: linked?.input.text ?? '',
           source: linked?.input.source ?? 'owner',
           routine: linked?.input.routine,

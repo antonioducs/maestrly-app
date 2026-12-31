@@ -1731,6 +1731,20 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
         state.queryAbortController = queryAbortController
         intentionalPlanInterruptIssued = false
         intentionalPlanInterruptCaught = false
+        let activeStreamApiMessageId: string | null = null
+        const pendingSteerAnchors = new Map<
+          string,
+          { deliveredDuringApiMessageId: string | null; nextTurnAfterPartId?: string | null }
+        >()
+        const captureNextTurnAnchor = (apiMessageId: string | null): void => {
+          if (!apiMessageId || pendingSteerAnchors.size === 0) return
+          const lastPartId = messages[0].parts.at(-1)?.id ?? null
+          for (const anchor of pendingSteerAnchors.values()) {
+            if (anchor.nextTurnAfterPartId === undefined && apiMessageId !== anchor.deliveredDuringApiMessageId) {
+              anchor.nextTurnAfterPartId = lastPartId
+            }
+          }
+        }
         const canSteer = () => !hasHookEvent(args.conversationId, args.mode, 'UserPromptSubmit')
         const scope = args.messageMeta?.executionScope ?? args.executionScope
         const steering =
@@ -1743,6 +1757,22 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
                 signal: queryAbortController.signal,
                 onSteering: args.onSteering,
                 onSteeringFailed: args.onSteeringFailed,
+                onSteeringDelivered: (id) => {
+                  pendingSteerAnchors.set(id, { deliveredDuringApiMessageId: activeStreamApiMessageId })
+                },
+                onSteeringObserved: (id, source) => {
+                  const tracked = pendingSteerAnchors.get(id)
+                  pendingSteerAnchors.delete(id)
+                  const afterPartId =
+                    source === 'live'
+                      ? (messages[0].parts.at(-1)?.id ?? null)
+                      : tracked?.nextTurnAfterPartId !== undefined
+                        ? tracked.nextTurnAfterPartId
+                        : (messages[0].parts.at(-1)?.id ?? null)
+                  persist()
+                  coalescer.flush()
+                  args.onSteeringConsumed?.(id, { assistantMessageId: assistantId, afterPartId })
+                },
                 canSend: () => {
                   attemptTarget.manager.assertAccountIdentity(attemptTarget.accountIdentity)
                   return !args.signal.aborted && !state.planSubmitted && !queryClosed && canSteer()
@@ -1931,6 +1961,20 @@ async function runClaudeChatTurn(args: RunClaudeChatArgs): Promise<RunClaudeChat
         }
         try {
           for await (const sdkMessage of activeQuery) {
+            if (sdkMessage.type === 'stream_event' && !sdkMessage.parent_tool_use_id) {
+              const ev = sdkMessage.event as unknown as Record<string, unknown>
+              if (ev?.type === 'message_start') {
+                const msg = ev.message && typeof ev.message === 'object' ? (ev.message as Record<string, unknown>) : null
+                const apiId = typeof msg?.id === 'string' ? msg.id : null
+                captureNextTurnAnchor(apiId)
+                activeStreamApiMessageId = apiId
+              } else if (ev?.type === 'message_stop') {
+                activeStreamApiMessageId = null
+              }
+            } else if (sdkMessage.type === 'assistant' && !sdkMessage.parent_tool_use_id) {
+              captureNextTurnAnchor(typeof sdkMessage.message?.id === 'string' ? sdkMessage.message.id : null)
+              activeStreamApiMessageId = null
+            }
             steering?.observe(sdkMessage)
             ensureSession(sdkMessage)
             if (sdkMessage.type === 'rate_limit_event') {

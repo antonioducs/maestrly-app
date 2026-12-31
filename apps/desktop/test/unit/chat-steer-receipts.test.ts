@@ -42,8 +42,16 @@ function setup(steers: SteerReceipt[] = [{ id: 'steer-1', text: 'Cover the coupo
   return {
     state,
     enqueueMessage,
-    event(status: 'queued' | 'failed', hidden = false) {
-      const message = { id: 'steer-1', role: 'user', parts: [], steering: { status } }
+    event(status: 'queued' | 'consumed' | 'failed', hidden = false) {
+      const message = {
+        id: 'steer-1',
+        role: 'user',
+        parts: [],
+        steering:
+          status === 'consumed'
+            ? { status: 'consumed', assistantMessageId: 'assistant-1', afterPartId: 'part-1' }
+            : { status },
+      }
       onEvent(
         { kind: 'steering-accepted', message },
         hidden,
@@ -100,5 +108,19 @@ describe('the receipt of an instruction sent to the running turn', () => {
     event('failed')
     expect(state.messages).toMatchObject([{ id: 'steer-1', steering: { status: 'failed' } }])
     expect(state.steers).toEqual([])
+  })
+
+  it('settles an instruction immediately when consumed before its queued receipt', () => {
+    const { state, event, answer, enqueueMessage } = setup()
+    event('consumed')
+    expect(state.steers).toEqual([])
+    answer({ ok: true, accepted: true })
+    expect(state.messages).toMatchObject([
+      {
+        id: 'steer-1',
+        steering: { status: 'consumed', assistantMessageId: 'assistant-1', afterPartId: 'part-1' },
+      },
+    ])
+    expect(enqueueMessage).not.toHaveBeenCalled()
   })
 })

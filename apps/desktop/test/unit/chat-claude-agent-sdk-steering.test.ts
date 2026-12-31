@@ -8,11 +8,15 @@ function setup() {
   const canSend = vi.fn(() => true)
   const onSteering = vi.fn<(port: ActiveSteering | null) => void>()
   const onSteeringFailed = vi.fn()
+  const onSteeringDelivered = vi.fn<(messageId: string) => void>()
+  const onSteeringObserved = vi.fn<(messageId: string, source: 'live' | 'result') => void>()
   const input = createClaudeSteeringInput(gate.prompt, new Map(), {
     signal: controller.signal,
     canSend,
     onSteering,
     onSteeringFailed,
+    onSteeringDelivered,
+    onSteeringObserved,
   })
   const start = async () => {
     gate.release()
@@ -20,7 +24,7 @@ function setup() {
     await input.prompt.next()
     return onSteering.mock.calls[0][0]!
   }
-  return { gate, start, input, canSend, controller, onSteering, onSteeringFailed }
+  return { gate, start, input, canSend, controller, onSteering, onSteeringFailed, onSteeringDelivered, onSteeringObserved }
 }
 
 describe('Claude streamed instructions', () => {
@@ -102,6 +106,35 @@ describe('Claude streamed instructions', () => {
     const read = input.prompt.next()
     controller.abort()
     expect((await read).done).toBe(true)
+    input.finish()
+    expect(onSteeringFailed).not.toHaveBeenCalled()
+  })
+
+  it('observes live user echoes and distinguishes live vs result confirmations', async () => {
+    const { input, start, onSteeringDelivered, onSteeringObserved, onSteeringFailed } = setup()
+    const port = await start()
+    const firstSend = port.steer('First steer', 'instruction-live')
+    const secondSend = port.steer('Second steer', 'instruction-result')
+    const firstFrame = (await input.prompt.next()).value
+    const secondFrame = (await input.prompt.next()).value
+    await expect(Promise.all([firstSend, secondSend])).resolves.toEqual(['accepted', 'accepted'])
+    expect(onSteeringDelivered.mock.calls).toEqual([['instruction-live'], ['instruction-result']])
+    input.observe({
+      type: 'user',
+      uuid: firstFrame.uuid,
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'text', text: 'First steer' }] },
+    } as never)
+    expect(onSteeringObserved.mock.calls).toEqual([['instruction-live', 'live']])
+    input.observe({
+      type: 'result',
+      subtype: 'success',
+      user_message_uuids: [firstFrame.uuid, secondFrame.uuid],
+    } as never)
+    expect(onSteeringObserved.mock.calls).toEqual([
+      ['instruction-live', 'live'],
+      ['instruction-result', 'result'],
+    ])
     input.finish()
     expect(onSteeringFailed).not.toHaveBeenCalled()
   })

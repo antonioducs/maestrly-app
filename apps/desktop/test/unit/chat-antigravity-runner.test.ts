@@ -504,10 +504,16 @@ describe('Antigravity chat runner', () => {
           content: [{ type: 'image', data: LARGE_PNG_A, mimeType: 'image/png' }],
         })
       })
-      const { events, result } = await turn('TOOLUSAGE inspect {}', { onSteering })
+      const onSteeringConsumed = vi.fn()
+      const { events, result } = await turn('TOOLUSAGE inspect {}', { onSteering, onSteeringConsumed })
       expect(textOf(events)).toContain(`|steered:image/png:${Buffer.byteLength(LARGE_PNG_A, 'base64')}`)
       expect(events.at(-1)).toMatchObject({ kind: 'finish', usage: { input: 3000, output: 250, cachedInput: 600 } })
       expect(kinds(events).filter((kind) => kind === 'message-start')).toHaveLength(1)
+      const assistant = listChatMessages(conversationId).find((m) => m.role === 'assistant')!
+      expect(onSteeringConsumed.mock.calls).toEqual([
+        ['instruction-0', { assistantMessageId: assistant.id, afterPartId: expect.any(String) }],
+        ['instruction-1', { assistantMessageId: assistant.id, afterPartId: expect.any(String) }],
+      ])
       expect(listChatMessages(conversationId).map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'user'])
       expect(getAntigravitySessionBinding(conversationId)?.lastMessageId).toBe('instruction-1')
       expect(onSteering.mock.calls).toEqual([[expect.any(Object)], [null]])

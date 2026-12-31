@@ -1116,7 +1116,14 @@ export interface ChatMessage {
   memoryContext?: import('./memory').MemoryContextMeta
 
   /** Input offered to a live execution. A lost receipt is unsafe to retry automatically. */
-  steering?: { status: 'queued' | 'failed'; unconfirmed?: true }
+  steering?: {
+    status: 'queued' | 'consumed' | 'failed'
+    unconfirmed?: true
+    /** Assistant message whose turn read this instruction (present when `status === 'consumed'`). */
+    assistantMessageId?: string
+    /** Last part ID in that assistant message before the agent read this instruction; null = before part 0. */
+    afterPartId?: string | null
+  }
 }
 
 /** Whether a tool part still waits for its outcome. */
