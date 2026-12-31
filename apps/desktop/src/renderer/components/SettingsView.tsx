@@ -110,6 +110,7 @@ export function SettingsView({
   const [shellTest, setShellTest] = useState<{ ok: boolean; error?: string } | null>(null)
 
   const [sound, setSound] = useState<SoundSettings>(DEFAULT_SOUND_SETTINGS)
+  const [maestroWorkerAlerts, setMaestroWorkerAlerts] = useState(false)
 
   const [shortcuts, setShortcutsState] = useState<EffectiveShortcuts | null>(null)
   const [shortcutsOs, setShortcutsOs] = useState<ShortcutOs>('mac')
@@ -139,10 +140,24 @@ export function SettingsView({
     : chat
 
   useEffect(() => {
+    let alive = true
     profileApi
       .getDefaultPermissionMode()
-      .then(setDefaultPermissionMode)
+      .then((value) => {
+        if (alive) setDefaultPermissionMode(value)
+      })
       .catch(() => {})
+    profileApi
+      .getMaestroWorkerAlerts()
+      .then((value) => {
+        if (alive) setMaestroWorkerAlerts(value)
+      })
+      .catch(() => {
+        if (alive) setMaestroWorkerAlerts(false)
+      })
+    return () => {
+      alive = false
+    }
   }, [profileApi])
 
   useEffect(() => {
@@ -283,6 +298,12 @@ export function SettingsView({
   const toggleBotSounds = () => updateSound((cur) => ({ ...cur, bots: !cur.bots }))
 
   const toggleNotifications = () => updateSound((cur) => ({ ...cur, notifications: !cur.notifications }))
+
+  const toggleMaestroWorkerAlerts = () => {
+    const next = !maestroWorkerAlerts
+    setMaestroWorkerAlerts(next)
+    profileApi.setMaestroWorkerAlerts(next)
+  }
 
   const setMasterVolume = (v: number) => updateSound((cur) => ({ ...cur, volume: v }))
 
@@ -446,6 +467,20 @@ export function SettingsView({
                 toggleSoundMute={toggleSoundMute}
                 toggleBotSounds={toggleBotSounds}
                 toggleNotifications={toggleNotifications}
+                maestroWorkerAlerts={maestroWorkerAlerts}
+                toggleMaestroWorkerAlerts={toggleMaestroWorkerAlerts}
+                maestroAlertsHost={
+                  profileHosts.length > 1
+                    ? {
+                        hosts: profileHosts.map((host) => ({
+                          id: host.id,
+                          label: host.remote ? host.label || t('sidebar.hostUnnamed') : t('sidebar.hostThisComputer'),
+                        })),
+                        selectedId: profileHost.id,
+                        onSelect: setProfileHostId,
+                      }
+                    : undefined
+                }
                 setMasterVolume={setMasterVolume}
                 setEventVoice={setEventVoice}
                 toggleEventMute={toggleEventMute}

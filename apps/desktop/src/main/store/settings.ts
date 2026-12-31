@@ -253,3 +253,19 @@ export function getConfirmConversationDispatch(): boolean {
 export function setConfirmConversationDispatch(enabled: boolean): void {
   setAppFlag(CONFIRM_CONVERSATION_DISPATCH_KEY, enabled)
 }
+
+// ---- alerts for Maestro worker turns ----
+
+/**
+ * Whether turns orchestrated by Maestro in worker conversations play alert sounds, show desktop/mobile
+ * notifications, or set attention badges. Off by default; permission requests and manual user turns still alert.
+ */
+export const MAESTRO_WORKER_ALERTS_KEY = 'chat.maestroWorkerAlerts'
+
+export function getMaestroWorkerAlerts(): boolean {
+  return getAppFlag(MAESTRO_WORKER_ALERTS_KEY, false)
+}
+
+export function setMaestroWorkerAlerts(enabled: boolean): void {
+  setAppFlag(MAESTRO_WORKER_ALERTS_KEY, enabled)
+}

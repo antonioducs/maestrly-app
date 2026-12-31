@@ -16,6 +16,7 @@ import {
   clearChatAttentionIds,
   createChatAttentionSync,
   type ChatAttentionState,
+  type ChatAttentionStatusMeta,
   type ChatAttentionSync,
 } from '../remote-host/server/chat-attention'
 import type { RoutineNotify } from '../../shared/routines'
@@ -39,7 +40,7 @@ type Emitter = {
 export interface PeerAttentionSource {
   permissions: Emitter
   questions: Emitter
-  watchStatuses(listener: (conversationId: string, status: string) => void): () => void
+  watchStatuses(listener: (conversationId: string, status: string, meta?: ChatAttentionStatusMeta) => void): () => void
   conversation(id: string): { name: string } | undefined
   listConversationsForAttention(): ReadonlyArray<{
     id: string

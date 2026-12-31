@@ -1,4 +1,5 @@
-import { Bell, BellOff, BellRing, Bot, CheckCircle2, Languages, ListCollapse, Volume2, VolumeX } from 'lucide-react'
+import { Bell, BellOff, BellRing, Bot, CheckCircle2, Languages, ListCollapse, Sparkles, Volume2, VolumeX } from 'lucide-react'
+import type { HostId } from '../../../shared/host-key'
 import { LOCALES, LOCALE_LABELS, type SupportedLocale } from '../../../shared/locale'
 import { AGENT_ACTIVITY_MODES, setAgentActivityMode, useAgentActivityMode } from '../../lib/agent-activity-preference'
 import {
@@ -9,6 +10,7 @@ import {
   type SoundSettings,
   type SoundVoice,
 } from '../../../shared/sound'
+import { OptionSelect, SelectOption } from '@/components/ui/option-select'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import type { TFn } from './shared'
@@ -102,12 +104,22 @@ export function SoundSection({
   previewEventVolume,
   toggleBotSounds,
   toggleNotifications,
+  maestroWorkerAlerts,
+  toggleMaestroWorkerAlerts,
+  maestroAlertsHost,
 }: {
   t: TFn
   sound: SoundSettings
   toggleSoundMute: () => void
   toggleBotSounds: () => void
   toggleNotifications: () => void
+  maestroWorkerAlerts: boolean
+  toggleMaestroWorkerAlerts: () => void
+  maestroAlertsHost?: {
+    hosts: readonly { id: HostId; label: string }[]
+    selectedId: HostId
+    onSelect: (id: HostId) => void
+  }
   setMasterVolume: (v: number) => void
   setEventVoice: (event: SoundEvent, voice: SoundVoice) => void
   toggleEventMute: (event: SoundEvent) => void
@@ -293,6 +305,58 @@ export function SoundSection({
           />
         </span>
       </button>
+
+      {/* Off by default: quiet Maestro workers suppress sounds, desktop/mobile notifications, and badges. */}
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={maestroWorkerAlerts}
+          data-testid="settings-maestro-worker-alerts"
+          onClick={toggleMaestroWorkerAlerts}
+          className="flex items-start gap-2.5 rounded-lg border border-border bg-white/[0.02] px-3 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
+        >
+          <Sparkles className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-foreground">{t('settings.sound.maestroWorkersTitle')}</div>
+            <div className="text-[11px] leading-snug text-muted-foreground">
+              {t('settings.sound.maestroWorkersDesc')}
+            </div>
+          </div>
+          <span
+            className={cn(
+              'mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors',
+              maestroWorkerAlerts ? 'bg-primary' : 'bg-white/15'
+            )}
+          >
+            <span
+              className={cn(
+                'size-4 rounded-full bg-white transition-transform',
+                maestroWorkerAlerts && 'translate-x-4'
+              )}
+            />
+          </span>
+        </button>
+        {maestroAlertsHost && maestroAlertsHost.hosts.length > 1 && (
+          <div className="flex items-center justify-end gap-2 px-1">
+            <span id="settings-maestro-alerts-host" className="text-[11px] text-muted-foreground">
+              {t('settings.sound.maestroWorkersHost')}
+            </span>
+            <OptionSelect
+              value={maestroAlertsHost.selectedId}
+              onValueChange={maestroAlertsHost.onSelect}
+              aria-labelledby="settings-maestro-alerts-host"
+              className="h-7 w-52 text-xs"
+            >
+              {maestroAlertsHost.hosts.map((host) => (
+                <SelectOption key={host.id} value={host.id}>
+                  {host.label}
+                </SelectOption>
+              ))}
+            </OptionSelect>
+          </div>
+        )}
+      </div>
     </section>
   )
 }

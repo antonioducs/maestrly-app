@@ -12,6 +12,13 @@ import { DEFAULT_SOUND_SETTINGS, effectiveVolume, type SoundEvent, type SoundSet
 
 export type AgentStatus = 'idle' | 'working' | 'ready' | 'waiting' | 'asking' | 'error'
 
+export interface AgentStatusTransitionOptions {
+  /** True when the turn belongs to a Maestro-orchestrated worker. */
+  maestroWorker?: boolean
+  /** True when this status should not produce sound, system/mobile notifications, or attention marks. */
+  suppressAttention?: boolean
+}
+
 interface AgentState {
   id: string
   status: AgentStatus
@@ -60,32 +67,37 @@ export class AgentRegistry extends EventEmitter {
   }
 
   /** Chat started a turn. */
-  markWorking(id: string): void {
-    this.transition(this.ensure(id), 'working')
+  markWorking(id: string, opts?: AgentStatusTransitionOptions): void {
+    this.transition(this.ensure(id), 'working', false, opts)
   }
 
   /** Chat completed a turn; one that ends while it waits for an approval ends too. */
-  markReady(id: string, silent = false): void {
+  markReady(id: string, silent = false, opts?: AgentStatusTransitionOptions): void {
     const a = this.ensure(id)
     if (a.status !== 'working' && a.status !== 'waiting') return
-    this.transition(a, 'ready', !silent)
+    this.transition(a, 'ready', !silent, opts)
   }
 
   /** Chat failed during a turn. */
-  markError(id: string): void {
+  markError(id: string, silent = false, opts?: AgentStatusTransitionOptions): void {
     const a = this.ensure(id)
     if (a.status !== 'working' && a.status !== 'waiting') return
-    this.transition(a, 'error', true)
+    this.transition(a, 'error', !silent, opts)
+  }
+
+  /** Chat turn ended without producing a final result (for example, stopped/aborted). */
+  markIdle(id: string, opts?: AgentStatusTransitionOptions): void {
+    this.transition(this.ensure(id), 'idle', false, opts)
   }
 
   /**
    * A Chat turn waits for the person to approve a tool. Enter waiting with the permission alert; further requests of
    * the same turn are silent until it works again.
    */
-  markWaiting(id: string): void {
+  markWaiting(id: string, opts?: AgentStatusTransitionOptions): void {
     const a = this.ensure(id)
     if (a.status === 'waiting') return
-    this.transition(a, 'waiting', true)
+    this.transition(a, 'waiting', true, opts)
   }
 
   /**
@@ -93,10 +105,10 @@ export class AgentRegistry extends EventEmitter {
    * alert, and show the sidebar question mark. Repeated asking updates are silent; answering returns to
    * working.
    */
-  markAsking(id: string): void {
+  markAsking(id: string, opts?: AgentStatusTransitionOptions): void {
     const a = this.ensure(id)
     if (a.status === 'asking') return
-    this.transition(a, 'asking', true)
+    this.transition(a, 'asking', true, opts)
   }
 
   /**
@@ -124,7 +136,12 @@ export class AgentRegistry extends EventEmitter {
     this.maybePlay(this.ensure(conversationKey), event, event === 'plan' ? 'lastPlanSoundAt' : 'lastSoundAt')
   }
 
-  private transition(a: AgentState, status: AgentStatus, sound = false): void {
+  private transition(
+    a: AgentState,
+    status: AgentStatus,
+    sound = false,
+    opts?: AgentStatusTransitionOptions
+  ): void {
     a.status = status
     if (sound) {
       // Derive the sound event from the target status (ready/error/permission). These mutually exclusive
@@ -134,7 +151,13 @@ export class AgentRegistry extends EventEmitter {
       this.maybePlay(a, event, 'lastSoundAt')
     }
     // `alert` tells a status that needs the owner (a turn ended, a question) from one that does not, such as the end
-    // of a compaction or of a turn whose plan already alerted.
-    this.emit('status', { agentId: a.id, status, alert: sound })
+    // of a compaction, a turn whose plan already alerted, or a quiet Maestro worker turn.
+    this.emit('status', {
+      agentId: a.id,
+      status,
+      alert: sound,
+      ...(opts?.maestroWorker ? { maestroWorker: true } : {}),
+      ...(opts?.suppressAttention ? { suppressAttention: true } : {}),
+    })
   }
 }

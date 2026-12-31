@@ -34,7 +34,12 @@ import {
   recordHumanTurnOrigin,
 } from './conversation-dispatch-authorization'
 import { clearLinkedTurnOrigin, recordLinkedTurnOrigin } from './conversation-link-authorization'
-import { clearMaestroWorkerTurn, currentMaestroWorkerTurn, recordMaestroWorkerTurn } from './maestro-worker-turn'
+import {
+  clearMaestroWorkerTurn,
+  currentMaestroWorkerTurn,
+  hasActiveMaestroWorkerTurn,
+  recordMaestroWorkerTurn,
+} from './maestro-worker-turn'
 import { assistantActionBudget } from '../assistant/action-budget'
 import type { ConversationDispatchSettings } from '../../shared/conversation-dispatch'
 import { admitMaestroReturns } from '../store/maestro-queue'
@@ -888,7 +893,11 @@ export interface ChatIpcDeps {
   handle?: ChatIpcDeps['mhandle']
   mhandle: (channel: string, fn: (event: IpcMainInvokeEvent, ...args: any[]) => unknown) => void
   mon: (channel: string, fn: (event: IpcMainEvent, ...args: any[]) => void) => void
-  emitStatus: (conversationId: string, status: ConversationStatus, opts?: { silent?: boolean }) => void
+  emitStatus: (
+    conversationId: string,
+    status: ConversationStatus,
+    opts?: { silent?: boolean; maestroWorker?: boolean }
+  ) => void
 }
 
 const active = new Map<string, ActiveRun>()
@@ -2756,7 +2765,11 @@ function wireBroker(b: PermissionBroker): void {
     if (!run) return
     run.send(`chat:permission:${req.conversationId}`, toRequestPayload(req))
     // The turn waits for the person: the conversation says so wherever it is listed, as a pending question does.
-    savedDeps?.emitStatus(req.conversationId, 'waiting')
+    savedDeps?.emitStatus(
+      req.conversationId,
+      'waiting',
+      hasActiveMaestroWorkerTurn(req.conversationId) ? { maestroWorker: true } : undefined
+    )
     if (req.toolCallId) {
       const ev: ChatStreamEvent = {
         kind: 'tool-state',
@@ -2782,11 +2795,20 @@ function wireBroker(b: PermissionBroker): void {
       // The request may still be listed while it resolves; the turn waits as long as another one is. A stopped turn
       // rejects its requests before it ends, so the status it ends with comes after this one.
       const othersPending = b.pendingFor(ev.conversationId).some((request) => request.id !== ev.requestId)
-      if (!othersPending)
+      if (!othersPending) {
+        const nextStatus: ConversationStatus =
+          getQuestionBroker().pendingFor(ev.conversationId).length > 0 ? 'asking' : 'working'
+        try {
+          updateConversationStatus(ev.conversationId, nextStatus)
+        } catch {
+          /* The conversation may no longer exist in the store. */
+        }
         savedDeps?.emitStatus(
           ev.conversationId,
-          getQuestionBroker().pendingFor(ev.conversationId).length > 0 ? 'asking' : 'working'
+          nextStatus,
+          hasActiveMaestroWorkerTurn(ev.conversationId) ? { maestroWorker: true } : undefined
         )
+      }
       if (ev.toolCallId && ev.decision === 'allow') {
         const stateEv: ChatStreamEvent = {
           kind: 'tool-state',
@@ -3036,13 +3058,28 @@ export function getChatQuestionBroker(): QuestionBroker {
         questions: questionBroker!.pendingQuestionsFor(conversationId),
       } satisfies ChatStreamEvent)
     questionBroker.on('asked', ({ conversationId }: { conversationId: string }) => {
-      if (active.has(conversationId)) savedDeps?.emitStatus(conversationId, 'asking')
+      if (active.has(conversationId)) {
+        savedDeps?.emitStatus(
+          conversationId,
+          'asking',
+          hasActiveMaestroWorkerTurn(conversationId) ? { maestroWorker: true } : undefined
+        )
+      }
       publishPending(conversationId)
     })
     questionBroker.on('answered', ({ conversationId }: { conversationId: string }) => {
       // Return to 'working' only when NO other question is pending in this conversation.
       if (active.has(conversationId) && questionBroker!.pendingFor(conversationId).length === 0) {
-        savedDeps?.emitStatus(conversationId, 'working')
+        try {
+          updateConversationStatus(conversationId, 'working')
+        } catch {
+          /* The conversation may no longer exist in the store. */
+        }
+        savedDeps?.emitStatus(
+          conversationId,
+          'working',
+          hasActiveMaestroWorkerTurn(conversationId) ? { maestroWorker: true } : undefined
+        )
       }
       publishPending(conversationId)
     })
@@ -5381,7 +5418,7 @@ async function startSendAttempt(
     })
 
     updateConversationStatus(conversationId, 'working')
-    deps.emitStatus(conversationId, 'working')
+    deps.emitStatus(conversationId, 'working', maestroWorkerOrchestratorId ? { maestroWorker: true } : undefined)
 
     // Inherit default effort on the conversation's first run: the runner reads reasoning directly from ui_prefs, so
     // pin it here (undefined → default) to honor Settings. Do not pin default 'off'
@@ -6233,7 +6270,10 @@ async function startSendAttempt(
           // The lifecycle callback must not alter the turn outcome.
         }
         updateConversationStatus(conversationId, status)
-        deps.emitStatus(conversationId, status, silentReady ? { silent: true } : undefined)
+        const statusOpts: { silent?: boolean; maestroWorker?: boolean } = {}
+        if (silentReady) statusOpts.silent = true
+        if (maestroWorkerOrchestratorId) statusOpts.maestroWorker = true
+        deps.emitStatus(conversationId, status, Object.keys(statusOpts).length > 0 ? statusOpts : undefined)
         if (controller.signal.aborted) {
           run.settleOutcome({ status: 'cancelled', assistantMessageId: run.messageId || null })
         } else if (hadError || wasInterrupted) {
@@ -6317,7 +6357,7 @@ async function startSendAttempt(
         if (continuing) return
         hadError = true
         updateConversationStatus(conversationId, 'error')
-        deps.emitStatus(conversationId, 'error')
+        deps.emitStatus(conversationId, 'error', maestroWorkerOrchestratorId ? { maestroWorker: true } : undefined)
         run.settleOutcome({ status: 'error', error: message, assistantMessageId: run.messageId || null })
       })
       .finally(async () => {
@@ -6433,7 +6473,7 @@ async function startSendAttempt(
               // The guard admission failure is already reflected below.
             }
             updateConversationStatus(conversationId, 'error')
-            deps.emitStatus(conversationId, 'error')
+            deps.emitStatus(conversationId, 'error', maestroWorkerOrchestratorId ? { maestroWorker: true } : undefined)
             run.settleOutcome({
               status: 'error',
               error: continuation.error ?? `${guard.failure}-admission-failed`,
@@ -6455,6 +6495,7 @@ async function startSendAttempt(
     if (admittedRun && active.get(conversationId) === admittedRun) active.delete(conversationId)
     if (admittedRun) clearHumanTurnOrigin(conversationId, admittedRun)
     if (admittedRun) clearLinkedTurnOrigin(conversationId, admittedRun)
+    if (admittedRun) clearMaestroWorkerTurn(conversationId, admittedRun)
     turnSnapshot?.end(admittedRun?.messageId || null)
     releaseCwdActivityOnce()
     if (admittedRun) {
@@ -6705,13 +6746,17 @@ function reportDecisionTurnFailure(conversationId: string, r: { ok: boolean; err
 }
 
 /** Visible error on a conversation whose dispatched first turn could not start; the journal keeps it retryable. */
-export function reportConversationDispatchStartFailure(conversationId: string, reason: string): void {
+export function reportConversationDispatchStartFailure(
+  conversationId: string,
+  reason: string,
+  options?: { maestroWorker?: boolean }
+): void {
   if (reason === 'busy') return
   const wc = getMainWebContents()
   const message = tFor(getLocale(), 'prompts')('conversationDispatch.startFailed', { reason })
   if (wc) sendChatEvent(wc, `chat:delta:${conversationId}`, { kind: 'error', message })
   updateConversationStatus(conversationId, 'error')
-  savedDeps?.emitStatus(conversationId, 'error')
+  savedDeps?.emitStatus(conversationId, 'error', options?.maestroWorker ? { maestroWorker: true } : undefined)
 }
 
 function stop(conversationId: string): void {

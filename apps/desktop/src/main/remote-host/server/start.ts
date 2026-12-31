@@ -27,7 +27,12 @@ import { HostEditor } from './host-editor'
 import { HostEnvironment } from './host-environment'
 import { HostFiles } from './host-files'
 import { setHostModelOptions } from './mobile-api'
-import { buildChatAttentionSnapshot, clearChatAttentionIds, createChatAttentionSync } from './chat-attention'
+import {
+  buildChatAttentionSnapshot,
+  clearChatAttentionIds,
+  createChatAttentionSync,
+  type ChatAttentionStatusMeta,
+} from './chat-attention'
 import type { HostBotAccess } from './bot-access'
 import { getChatPermissionBroker, getChatQuestionBroker } from '../../chat/service'
 import { getPending as getPendingPlan, observePlanEvents } from '../../plan-broker'
@@ -45,7 +50,7 @@ export interface ServerHostDeps {
   /** Deletes a conversation with its messages and files. */
   purgeConversation(conversationId: string): Promise<void>
   /** Follows the status of the host's conversations; returns how to stop. */
-  watchStatuses(listener: (conversationId: string, status: string) => void): () => void
+  watchStatuses(listener: (conversationId: string, status: string, meta?: ChatAttentionStatusMeta) => void): () => void
   /** Notifies connected desktops when an attention mark is cleared. */
   emitAttention(conversationId: string, attention: boolean): void
   /** Follows attention mark clears, archives, and deletions; returns how to stop. */
@@ -151,15 +156,18 @@ export async function startServerHostMode(window: BrowserWindow, deps: ServerHos
     await runtime.start()
     // Phones choose a chat's model from what the host's accounts offer, listed as for bots.
     setHostModelOptions(async () => (await runtime.selections()).options)
-    const baseSnapshot = () =>
-      buildChatAttentionSnapshot(listConversationsForAttention(), (id) => getPendingPlan(id) !== null)
+    const hasUserPendingPlan = (id: string): boolean => {
+      const plan = getPendingPlan(id)
+      return plan !== null && !plan.managedByMaestro
+    }
+    const baseSnapshot = () => buildChatAttentionSnapshot(listConversationsForAttention(), hasUserPendingPlan)
     // What the chats need from the owner goes to the gateway, which notifies the owner's phones.
     const attention = createChatAttentionSync({
       permissions: getChatPermissionBroker(),
       questions: getChatQuestionBroker(),
       watchStatuses: deps.watchStatuses,
       conversation: (id) => getConversation(id),
-      hasPendingPlan: (id) => getPendingPlan(id) !== null,
+      hasPendingPlan: hasUserPendingPlan,
       routineRun: (id) => {
         const conv = getConversation(id)
         if (conv?.scope !== 'standalone' || !conv.routineRunId) return null
@@ -181,7 +189,7 @@ export async function startServerHostMode(window: BrowserWindow, deps: ServerHos
         return {
           status: state.status,
           marked: state.marked,
-          hasPendingPlan: getPendingPlan(id) !== null,
+          hasPendingPlan: hasUserPendingPlan(id),
           eligible: !state.archived && !state.routine,
           routine: !state.archived && state.routine,
         }
@@ -199,11 +207,7 @@ export async function startServerHostMode(window: BrowserWindow, deps: ServerHos
       watchSeen: deps.watchAttentionSeen,
     })
     const snapshot = () =>
-      buildChatAttentionSnapshot(
-        listConversationsForAttention(),
-        (id) => getPendingPlan(id) !== null,
-        attention.routineSnapshot()
-      )
+      buildChatAttentionSnapshot(listConversationsForAttention(), hasUserPendingPlan, attention.routineSnapshot())
     // Computers move files of the host's folders, and read the copies it makes of PDF attachments for them.
     const hostFiles = new HostFiles({
       roots: () => hostFsRoots().map((root) => root.path),

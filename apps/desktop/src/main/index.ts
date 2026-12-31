@@ -204,6 +204,7 @@ import {
   withDispatchOrigin,
   getWorkspace,
   getSoundSettings,
+  getMaestroWorkerAlerts,
   getShortcutOpenMode,
   getLocale,
   setLocaleSetting,
@@ -322,6 +323,10 @@ import { noticeFleetDownload } from './fleet/client/download-notices'
 import { AppNotifications } from './notifications/app-notifications'
 import { notifyBotSeenOnGateway } from './notifications/bot-notices'
 import { registerNotificationsIpc } from './notifications/ipc'
+import {
+  MaestroWaitingAttentionTracker,
+  shouldSuppressMaestroWorkerStatus,
+} from './notifications/maestro-worker-alerts'
 import { remoteConversationLabel } from './remote-conversation-labels'
 import type { SoundSettings } from '../shared/sound'
 import { artifactsDataDir, getArtifactsService, setArtifactsService } from './artifacts'
@@ -491,8 +496,11 @@ const emitConversationAttention = (conversationId: string, attention: boolean): 
   }
 }
 
+const maestroWaitingAttention = new MaestroWaitingAttentionTracker()
+
 /** Stop live resources before a local reset without deleting repositories or conversation data. */
 async function stopConversationLive(convId: string): Promise<void> {
+  maestroWaitingAttention.forget(convId)
   clearPlan(convId)
   const stoppingChat = stopChat(convId)
   // After the chat: a command it started late would otherwise be missed.
@@ -755,14 +763,24 @@ async function applyVSCodeUpdateOnIdle(): Promise<void> {
   }
 }
 
-function broadcastStatus(payload: { agentId: string; status: string; alert?: boolean }): void {
+function broadcastStatus(payload: {
+  agentId: string
+  status: string
+  alert?: boolean
+  maestroWorker?: boolean
+  suppressAttention?: boolean
+}): void {
   const isRoutineRun = routineRunner?.handlesConversation(payload.agentId) === true
+  const suppressAttention = payload.suppressAttention === true
   // The registry emits ready/error only when a turn ends, asking once per question, and waiting once per approval the
   // turn needs: each needs the person. The host keeps the mark so that seeing it on one computer clears it on every
-  // other. Routine runs are notified through `routines:toast`, not generic conversation alerts.
+  // other. Routine runs are notified through `routines:toast`, not generic conversation alerts. Quiet Maestro worker
+  // turns stay silent on completion/failure while still alerting on permission prompts and clearing once resolved.
   let attention = false
+  let clearMaestroWaiting = false
   if (
     !isRoutineRun &&
+    !suppressAttention &&
     (payload.status === 'ready' ||
       payload.status === 'error' ||
       payload.status === 'asking' ||
@@ -770,11 +788,27 @@ function broadcastStatus(payload: { agentId: string; status: string; alert?: boo
   ) {
     try {
       attention = markConversationAttention(payload.agentId)
+      if (attention) {
+        maestroWaitingAttention.recordPromptMark(
+          payload.agentId,
+          payload.status,
+          payload.maestroWorker === true,
+          getMaestroWorkerAlerts()
+        )
+      }
     } catch {
       /* The conversation may no longer exist in the store. */
     }
+  } else {
+    clearMaestroWaiting = maestroWaitingAttention.consumeClear(payload.agentId, payload.status, suppressAttention)
   }
-  const outgoing = isRoutineRun ? { ...payload, alert: false } : payload
+  const outgoing = {
+    agentId: payload.agentId,
+    status: payload.status,
+    ...(payload.alert !== undefined || isRoutineRun || suppressAttention
+      ? { alert: isRoutineRun || suppressAttention ? false : payload.alert }
+      : {}),
+  }
   sendToWindow('agent:status', outgoing)
   if (assistantWindow?.conversationId() === payload.agentId) assistantWindow.send('agent:status', outgoing)
   if (attention) sendToWindow('conversation:attention', { conversationId: payload.agentId, attention: true })
@@ -785,6 +819,15 @@ function broadcastStatus(payload: { agentId: string; status: string; alert?: boo
     updateConversationStatus(payload.agentId, payload.status as ConversationStatus)
   } catch {
     /* The conversation may no longer exist in the store. */
+  }
+
+  if (clearMaestroWaiting) {
+    try {
+      if (clearConversationAttention(payload.agentId)) emitConversationAttention(payload.agentId, false)
+    } catch {
+      /* The conversation may no longer exist in the store. */
+    }
+    notifyAttentionSeen(payload.agentId)
   }
 }
 
@@ -1185,13 +1228,21 @@ function registerIpc(): void {
     mon,
 
     emitStatus: (conversationId, status, opts) => {
-      if (status === 'working') registry.markWorking(conversationId)
-      else if (status === 'ready') registry.markReady(conversationId, opts?.silent)
-      else if (status === 'error') registry.markError(conversationId)
+      const maestroWorker = opts?.maestroWorker === true
+      const suppressAttention = shouldSuppressMaestroWorkerStatus(status, maestroWorker, getMaestroWorkerAlerts())
+      const silent = opts?.silent === true || suppressAttention
+      const transitionOpts =
+        maestroWorker || suppressAttention
+          ? { ...(maestroWorker ? { maestroWorker: true } : {}), ...(suppressAttention ? { suppressAttention: true } : {}) }
+          : undefined
+      if (status === 'working') registry.markWorking(conversationId, transitionOpts)
+      else if (status === 'ready') registry.markReady(conversationId, silent, transitionOpts)
+      else if (status === 'error') registry.markError(conversationId, silent, transitionOpts)
       else if (status === 'asking')
-        registry.markAsking(conversationId) // A pending question uses the permission alert.
-      else if (status === 'waiting') registry.markWaiting(conversationId)
-      else broadcastStatus({ agentId: conversationId, status })
+        registry.markAsking(conversationId, transitionOpts) // A pending question uses the permission alert.
+      else if (status === 'waiting') registry.markWaiting(conversationId, transitionOpts)
+      else if (status === 'idle') registry.markIdle(conversationId, transitionOpts)
+      else broadcastStatus({ agentId: conversationId, status, ...transitionOpts })
     },
   })
   registerMaestroSwarmIpc(reg, { stopChat })
@@ -1543,10 +1594,10 @@ app.whenReady().then(async () => {
       onBotSeen: (serverId, botId) => notifyBotSeenOnGateway(fleetServers.get(serverId), botId),
     })
   registry.on('status', broadcastStatus)
-  registry.on('status', ({ agentId, status, alert }) => {
+  registry.on('status', ({ agentId, status, alert, suppressAttention }) => {
     routineRunner?.onConversationStatus(agentId, status)
     if (!routineRunner?.handlesConversation(agentId)) {
-      appNotifications?.conversations.status(agentId, status, alert)
+      appNotifications?.conversations.status(agentId, status, alert && !suppressAttention)
     }
   })
   onHostEvent((hostId, channel, args) => appNotifications?.hosts.event(hostId, channel, args))
@@ -1695,7 +1746,15 @@ app.whenReady().then(async () => {
         closeConversation: (id) => stopConversationLive(id),
         purgeConversation: (id) => deleteConversation(id),
         watchStatuses: (listener) => {
-          const onStatus = ({ agentId, status }: { agentId: string; status: string }) => listener(agentId, status)
+          const onStatus = ({
+            agentId,
+            status,
+            suppressAttention,
+          }: {
+            agentId: string
+            status: string
+            suppressAttention?: boolean
+          }) => listener(agentId, status, suppressAttention ? { suppressAttention: true } : undefined)
           registry.on('status', onStatus)
           return () => registry.off('status', onStatus)
         },
@@ -1754,7 +1813,15 @@ app.whenReady().then(async () => {
         permissions: getChatPermissionBroker(),
         questions: getChatQuestionBroker(),
         watchStatuses: (listener) => {
-          const onStatus = ({ agentId, status }: { agentId: string; status: string }) => listener(agentId, status)
+          const onStatus = ({
+            agentId,
+            status,
+            suppressAttention,
+          }: {
+            agentId: string
+            status: string
+            suppressAttention?: boolean
+          }) => listener(agentId, status, suppressAttention ? { suppressAttention: true } : undefined)
           registry.on('status', onStatus)
           return () => registry.off('status', onStatus)
         },
@@ -1763,15 +1830,19 @@ app.whenReady().then(async () => {
         conversationState: (id) => {
           const state = getConversationAttentionState(id)
           if (!state) return null
+          const plan = getPendingPlan(id)
           return {
             status: state.status,
             marked: state.marked,
-            hasPendingPlan: getPendingPlan(id) !== null,
+            hasPendingPlan: plan !== null && !plan.managedByMaestro,
             eligible: !state.archived && !state.routine,
             routine: !state.archived && state.routine,
           }
         },
-        hasPendingPlan: (id) => getPendingPlan(id) !== null,
+        hasPendingPlan: (id) => {
+          const plan = getPendingPlan(id)
+          return plan !== null && !plan.managedByMaestro
+        },
         routineRun: (id) => {
           const conv = getConversation(id)
           if (conv?.scope !== 'standalone' || !conv.routineRunId) return null

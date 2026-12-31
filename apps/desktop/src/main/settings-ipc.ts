@@ -23,6 +23,8 @@ import {
   setLocaleSetting,
   getConfirmConversationDispatch,
   setConfirmConversationDispatch,
+  getMaestroWorkerAlerts,
+  setMaestroWorkerAlerts,
 } from './store'
 import { setActiveShortcuts, setActiveCloseShortcut, setActiveDrawerShortcut } from './hotkeys'
 import { probeFreeTerminalShell, playSound } from './platform'
@@ -82,6 +84,11 @@ export function registerSettingsIpc(reg: IpcRegistrar, deps: SettingsIpcDeps): v
   reg.handle('chat:confirm-conversation-dispatch-get', () => getConfirmConversationDispatch())
   reg.on('chat:confirm-conversation-dispatch-set', (_e, enabled: boolean) => {
     if (typeof enabled === 'boolean') setConfirmConversationDispatch(enabled)
+  })
+
+  reg.handle('chat:maestro-worker-alerts-get', () => getMaestroWorkerAlerts())
+  reg.on('chat:maestro-worker-alerts-set', (_e, enabled: boolean) => {
+    if (typeof enabled === 'boolean') setMaestroWorkerAlerts(enabled)
   })
 
   reg.handle('power:prevent-sleep-get', () => deps.isPreventSleepEnabled())
