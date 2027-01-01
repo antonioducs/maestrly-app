@@ -103,7 +103,7 @@ import { disposeOwnedProcesses } from './performance/owned-processes'
 import { getMainLocale, setMainLocale, tMain } from './i18n'
 import * as floatingManager from './floating-manager'
 import * as popupManager from './popup-manager'
-import { setHotkeyHandler, attachHotkeyCapture } from './hotkeys'
+import { setHotkeyHandler, attachHotkeyCapture, attachConversationOpenFolderCapture } from './hotkeys'
 import { attachMainWindowBrowserHotkeys, setBrowserShortcutHandlers } from './browser-hotkeys'
 import { AgentRegistry } from './agent-registry'
 
@@ -281,7 +281,7 @@ import { turnSnapshotsChangedChannel } from '../shared/turn-snapshots'
 import { registerConversationMigrationIpc } from './conversation-migration/ipc'
 import { registerMemoryIpc } from './memory-ipc'
 import { registerReviewIpc } from './review-ipc'
-import { registerAppIpc } from './app-ipc'
+import { openExternalTarget, registerAppIpc } from './app-ipc'
 import { registerUpdateIpc } from './update-ipc'
 import { configureUpdateService, disposeUpdateService, finishInstall, isInstalling } from './update-service'
 import { registerLocalDataIpc } from './local-data/local-data-ipc'
@@ -671,6 +671,14 @@ function detachByShortcut(convId: string, tab: FloatTab): boolean {
   return openFloatingGuarded(convId, tab)
 }
 
+function openConversationFolderByShortcut(convId: string): boolean {
+  if (isRemoteConversation(convId) || !getConversation(convId)) return false
+  void openExternalTarget('conv', convId, 'finder').catch((error) => {
+    console.error('[open-external]', 'finder', error)
+  })
+  return true
+}
+
 // Resolve the conversation directory when opening a cold editor popup.
 // The editors of remote hosts' conversations, shown in this window's drawer (drawer/remote-vscode).
 let remoteEditors: RemoteEditors | null = null
@@ -965,6 +973,9 @@ async function createWindow(): Promise<void> {
         : !!getConversation(target.id),
     focusSource: focusMainWindow,
     onFocus: (key) => appNotifications?.chatWindowFocused(key),
+    onCreated: (window, target) => {
+      if (target.kind === 'conversation') attachConversationOpenFolderCapture(window.webContents, target.id)
+    },
     workArea: (bounds) =>
       (bounds ? screen.getDisplayMatching(bounds) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()))
         .workArea,
@@ -1025,6 +1036,7 @@ async function createWindow(): Promise<void> {
       safeWindowSend(mainWindow, 'drawer:toggle-shortcut', convId)
       return true
     },
+    openFolder: openConversationFolderByShortcut,
     closeTop: (convId) => {
       const focused = BrowserWindow.getFocusedWindow()
       if (focused) {

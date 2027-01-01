@@ -17,6 +17,8 @@ vi.mock('../../src/main/store', () => ({
   setClosePopupShortcut: vi.fn(),
   getDrawerShortcut: vi.fn(() => ({ key: 'd', mods: ['meta', 'control'] })),
   setDrawerShortcut: vi.fn(),
+  getOpenFolderShortcut: vi.fn(() => ({ key: 'o', mods: ['meta', 'control'] })),
+  setOpenFolderShortcut: vi.fn(),
   getShortcutOpenMode: vi.fn(),
   setShortcutOpenMode: vi.fn(),
   getHandoffSettings: vi.fn(),
@@ -33,6 +35,7 @@ vi.mock('../../src/main/hotkeys', () => ({
   setActiveShortcuts: vi.fn(),
   setActiveCloseShortcut: vi.fn(),
   setActiveDrawerShortcut: vi.fn(),
+  setActiveOpenFolderShortcut: vi.fn(),
 }))
 
 vi.mock('../../src/main/platform', () => ({
@@ -53,9 +56,12 @@ vi.mock('../../src/main/window-ipc', () => ({
   broadcast: vi.fn(),
 }))
 
+import { setActiveOpenFolderShortcut } from '../../src/main/hotkeys'
 import { playSound } from '../../src/main/platform'
-import { setSoundSettings } from '../../src/main/store'
+import { getOpenFolderShortcut, setOpenFolderShortcut, setSoundSettings } from '../../src/main/store'
 import { registerSettingsIpc } from '../../src/main/settings-ipc'
+import { broadcast } from '../../src/main/window-ipc'
+import { defaultOpenFolderShortcut, osFromPlatform } from '../../src/shared/shortcuts'
 import { DEFAULT_SOUND_SETTINGS } from '../../src/shared/sound'
 
 function setup() {
@@ -102,5 +108,33 @@ describe('registerSettingsIpc', () => {
       ...DEFAULT_SOUND_SETTINGS,
       events: { ...DEFAULT_SOUND_SETTINGS.events, plan: 'tink' },
     })
+  })
+
+  it('persists, reloads, and broadcasts open-folder shortcut changes and disables on null', () => {
+    const { handles, ons } = setup()
+    const os = osFromPlatform(process.platform)
+    expect(handles.get('settings:shortcuts-get')!({} as never)).toMatchObject({
+      openFolder: { key: 'o', mods: ['meta', 'control'] },
+    })
+
+    ons.get('settings:open-folder-shortcut-set')!({} as never, { key: 'F', mods: ['shift', 'meta'] })
+    expect(setOpenFolderShortcut).toHaveBeenCalledWith({ key: 'f', mods: ['meta', 'shift'] })
+    expect(setActiveOpenFolderShortcut).toHaveBeenCalled()
+    expect(broadcast).toHaveBeenCalledWith(
+      'settings:shortcuts-changed',
+      expect.objectContaining({ openFolder: { key: 'o', mods: ['meta', 'control'] } })
+    )
+
+    vi.mocked(getOpenFolderShortcut).mockReturnValueOnce(null).mockReturnValueOnce(null)
+    ons.get('settings:open-folder-shortcut-set')!({} as never, null)
+    expect(setOpenFolderShortcut).toHaveBeenLastCalledWith(null)
+    expect(setActiveOpenFolderShortcut).toHaveBeenLastCalledWith(null)
+    expect(broadcast).toHaveBeenLastCalledWith(
+      'settings:shortcuts-changed',
+      expect.objectContaining({ openFolder: null })
+    )
+
+    ons.get('settings:open-folder-shortcut-set')!({} as never, { key: 'x', mods: ['meta'] })
+    expect(setOpenFolderShortcut).toHaveBeenLastCalledWith(defaultOpenFolderShortcut(os))
   })
 })

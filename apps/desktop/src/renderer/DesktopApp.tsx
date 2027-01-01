@@ -186,6 +186,7 @@ function DesktopShell({
     fullActive,
     dragging,
     drawerShortcutLabel,
+    openFolderShortcutLabel,
   } = drawer
   // A conversation of the window carries its host in its id (see lib/hosts/shell-keys). What this computer's own
   // hooks and dialogs take is its conversation only: a remote host's is handled by that host's runtime below.
@@ -1551,6 +1552,7 @@ function DesktopShell({
               collapsed={!sidebarPanelOpen}
               onCollapsedChange={handleSidebarCollapsedChange}
               openTargets={openTargets}
+              openFolderShortcutLabel={openFolderShortcutLabel}
               onOpenExternal={(scope, id, target) =>
                 void api.openExternal(scope, id, target).then((r) => {
                   if (!r.ok) console.error('[open-external]', target, r.error)

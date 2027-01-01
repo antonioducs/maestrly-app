@@ -14,6 +14,8 @@ export interface ShortcutsState {
   close: ShortcutBinding
   /** Shortcut to toggle the docked drawer. */
   drawer: ShortcutBinding
+  /** Shortcut to open the visible conversation's folder in the OS file manager, or null when disabled. */
+  openFolder: ShortcutBinding | null
 
   openMode: ShortcutOpenMode
 }
@@ -37,6 +39,9 @@ export const settingsApi = {
   setCloseShortcut: (binding: ShortcutBinding): void => ipcRenderer.send('settings:close-shortcut-set', binding),
 
   setDrawerShortcut: (binding: ShortcutBinding): void => ipcRenderer.send('settings:drawer-shortcut-set', binding),
+
+  setOpenFolderShortcut: (binding: ShortcutBinding | null): void =>
+    ipcRenderer.send('settings:open-folder-shortcut-set', binding),
 
   setShortcutOpenMode: (mode: ShortcutOpenMode): void => ipcRenderer.send('settings:shortcut-open-mode-set', mode),
 

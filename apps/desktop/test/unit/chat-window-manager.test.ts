@@ -25,6 +25,7 @@ function setup() {
   let now = 0
   const focusSource = vi.fn()
   const onFocus = vi.fn()
+  const onCreated = vi.fn()
   const asked: ChatWindowTarget[] = []
   const manager = new ChatWindowManager(owner as never, {
     targetExists: (target) => {
@@ -35,6 +36,7 @@ function setup() {
     now: () => now,
     focusSource,
     onFocus,
+    onCreated,
   })
   const event = { sender: owner, senderFrame: owner.mainFrame } as never
   const request = { kind: 'conversation', id: 'test-chat', title: 'Test chat' } as const
@@ -69,6 +71,7 @@ function setup() {
     create,
     focusSource,
     onFocus,
+    onCreated,
     asked,
     advance: () => {
       now += 15_001
@@ -205,5 +208,13 @@ describe('ChatWindowManager', () => {
     expect(child.destroy).toHaveBeenCalledOnce()
     expect(s.owner.open(pending.frameName).action).toBe('deny')
     expect(s.owner.send).not.toHaveBeenCalledWith('chat-window:close-requested', expect.anything())
+  })
+
+  it('invokes onCreated with the adopted window and target', () => {
+    const s = setup()
+    const { frameName } = s.prepare()
+    s.owner.open(frameName)
+    const child = s.create(frameName)
+    expect(s.onCreated).toHaveBeenCalledWith(child, s.request)
   })
 })

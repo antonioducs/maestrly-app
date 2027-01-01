@@ -15,6 +15,7 @@ import {
   defaultShortcuts,
   defaultClosePopup,
   defaultDrawerShortcut,
+  defaultOpenFolderShortcut,
   isValidBinding,
   eventKey,
   type ShortcutMod,
@@ -34,7 +35,7 @@ import type { ChatSettingsOptions } from '@/components/chat/chat-settings-tabs'
 import type { SettingsRequest } from '@/lib/use-settings'
 import { AgentActivitySection, LanguageSection, SoundSection } from '@/components/settings/AppearanceSections'
 import { TabOrderSection } from '@/components/settings/TabOrderSection'
-import { ShortcutsSection } from '@/components/settings/ShortcutsSection'
+import { ShortcutsSection, type ShortcutRecordingTarget } from '@/components/settings/ShortcutsSection'
 import { TerminalShellSection, WIN_SHELL_IDS } from '@/components/settings/TerminalShellSection'
 import {
   ConfirmConversationsSection,
@@ -116,9 +117,10 @@ export function SettingsView({
   const [shortcutsOs, setShortcutsOs] = useState<ShortcutOs>('mac')
   const [closeShortcut, setCloseShortcutState] = useState<ShortcutBinding | null>(null)
   const [drawerShortcut, setDrawerShortcutState] = useState<ShortcutBinding | null>(null)
+  const [openFolderShortcut, setOpenFolderShortcutState] = useState<ShortcutBinding | null>(null)
   const [openMode, setOpenModeState] = useState<ShortcutOpenMode>('popup')
 
-  const [recording, setRecording] = useState<FloatTab | 'drawer' | null>(null)
+  const [recording, setRecording] = useState<ShortcutRecordingTarget | null>(null)
 
   const [tabOrder, setTabOrder] = useState<DrawerTab[]>(DEFAULT_MAIN_ORDER)
 
@@ -194,6 +196,7 @@ export function SettingsView({
         setShortcutsOs(s.os)
         setCloseShortcutState(s.close)
         setDrawerShortcutState(s.drawer)
+        setOpenFolderShortcutState(s.openFolder)
         setOpenModeState(s.openMode)
       })
       .catch(() => {})
@@ -202,6 +205,7 @@ export function SettingsView({
       setShortcutsOs(s.os)
       setCloseShortcutState(s.close)
       setDrawerShortcutState(s.drawer)
+      setOpenFolderShortcutState(s.openFolder)
       setOpenModeState(s.openMode)
     })
   }, [])
@@ -213,6 +217,10 @@ export function SettingsView({
   const disableShortcut = (tab: FloatTab) => {
     if (shortcuts) persistShortcuts({ ...shortcuts, [tab]: null })
   }
+  const disableOpenFolderShortcut = () => {
+    setOpenFolderShortcutState(null)
+    window.api.setOpenFolderShortcut(null)
+  }
   const resetShortcuts = () => {
     setShortcutsState(defaultShortcuts(shortcutsOs))
     window.api.setShortcuts({})
@@ -222,6 +230,9 @@ export function SettingsView({
     const drawerDefault = defaultDrawerShortcut(shortcutsOs)
     setDrawerShortcutState(drawerDefault)
     window.api.setDrawerShortcut(drawerDefault)
+    const openFolderDefault = defaultOpenFolderShortcut(shortcutsOs)
+    setOpenFolderShortcutState(openFolderDefault)
+    window.api.setOpenFolderShortcut(openFolderDefault)
   }
 
   useEffect(() => {
@@ -245,6 +256,9 @@ export function SettingsView({
       if (recording === 'drawer') {
         setDrawerShortcutState(binding)
         window.api.setDrawerShortcut(binding)
+      } else if (recording === 'openFolder') {
+        setOpenFolderShortcutState(binding)
+        window.api.setOpenFolderShortcut(binding)
       } else {
         persistShortcuts({ ...shortcuts, [recording]: binding })
       }
@@ -496,12 +510,14 @@ export function SettingsView({
                 shortcutsOs={shortcutsOs}
                 closeShortcut={closeShortcut}
                 drawerShortcut={drawerShortcut}
+                openFolderShortcut={openFolderShortcut}
                 openMode={openMode}
                 recording={recording}
                 setRecording={setRecording}
                 setOpenModeState={setOpenModeState}
                 setCloseShortcutState={setCloseShortcutState}
                 disableShortcut={disableShortcut}
+                disableOpenFolderShortcut={disableOpenFolderShortcut}
                 resetShortcuts={resetShortcuts}
               />
             )}

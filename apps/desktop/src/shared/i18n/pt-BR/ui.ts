@@ -1655,7 +1655,7 @@ export default {
     },
     shortcuts: {
       heading: 'Atalhos das tools',
-      desc: 'Abra ou feche a gaveta e acesse qualquer tool pelo teclado. O atalho de fechar (abaixo) dispensa a janela suspensa do topo.',
+      desc: 'Abra ou feche a gaveta, abra a pasta da conversa e acesse qualquer tool pelo teclado. O atalho de fechar (abaixo) dispensa a janela suspensa do topo.',
       recording: 'Pressione um combo…',
       recordHint: 'Pressione a nova combinação (Esc para cancelar).',
       modsHint: 'Use ao menos dois modificadores para não colidir com o SO.',
@@ -1664,6 +1664,7 @@ export default {
       conflict: 'Conflito',
       closePopup: 'Fechar janela suspensa',
       drawer: 'Gaveta',
+      openFolder: 'Abrir pasta ({{app}})',
       openMode: 'Atalhos abrem como',
       openModePopup: 'Popup centralizado',
       openModeFloating: 'Janela flutuante',

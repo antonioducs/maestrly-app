@@ -7,6 +7,7 @@ import {
   closePopupMatches,
   bindingMatchesEvent,
   defaultDrawerShortcut,
+  defaultOpenFolderShortcut,
   osFromPlatform,
   type EffectiveShortcuts,
   type ShortcutBinding,
@@ -42,12 +43,15 @@ export interface HotkeyHandler {
   closeTop(convId: string | null): boolean
   /** Toggle the docked drawer for the visible conversation. */
   toggleDrawer(convId: string): boolean
+  /** Open the visible conversation's folder in the OS file manager (Finder/Explorer/Files). */
+  openFolder(convId: string): boolean
 }
 
 let handler: HotkeyHandler | null = null
 let shortcuts: EffectiveShortcuts = defaultShortcuts(osFromPlatform(process.platform))
 let closeShortcut: ShortcutBinding = defaultClosePopup(osFromPlatform(process.platform))
 let drawerShortcut: ShortcutBinding = defaultDrawerShortcut(osFromPlatform(process.platform))
+let openFolderShortcut: ShortcutBinding | null = defaultOpenFolderShortcut(osFromPlatform(process.platform))
 
 /** Inject handlers from index.ts, following setFloatFocuser. */
 export function setHotkeyHandler(h: HotkeyHandler): void {
@@ -66,6 +70,10 @@ export function setActiveCloseShortcut(b: ShortcutBinding): void {
 
 export function setActiveDrawerShortcut(b: ShortcutBinding): void {
   drawerShortcut = b
+}
+
+export function setActiveOpenFolderShortcut(b: ShortcutBinding | null): void {
+  openFolderShortcut = b
 }
 
 /** Register shortcut/Escape capture on mainWindow or a drawer WebContentsView. */
@@ -97,6 +105,12 @@ export function attachHotkeyCapture(wc: WebContents): void {
       if (handler.toggleDrawer(convId)) event.preventDefault()
       return
     }
+    if (convId && !handler.isSuppressed() && bindingMatchesEvent(openFolderShortcut, ev)) {
+      if (handler.openFolder(convId)) {
+        event.preventDefault()
+        return
+      }
+    }
     const tab = matchShortcut(ev, shortcuts)
     if (tab && convId && !handler.isSuppressed()) {
       if (handler.openPopup(convId, tab)) event.preventDefault()
@@ -106,6 +120,24 @@ export function attachHotkeyCapture(wc: WebContents): void {
     const detachTab = matchDetachShortcut(ev, shortcuts)
     if (detachTab && convId && !handler.isSuppressed()) {
       if (handler.openFloating(convId, detachTab)) event.preventDefault()
+    }
+  })
+}
+
+/** Register the open-folder shortcut on a detached conversation window. */
+export function attachConversationOpenFolderCapture(wc: WebContents, convId: string): void {
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.isAutoRepeat || !handler) return
+    const ev = {
+      key: input.key,
+      code: input.code,
+      meta: input.meta,
+      control: input.control,
+      alt: input.alt,
+      shift: input.shift,
+    }
+    if (bindingMatchesEvent(openFolderShortcut, ev) && handler.openFolder(convId)) {
+      event.preventDefault()
     }
   })
 }

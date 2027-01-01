@@ -487,7 +487,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(768)
+    expect(keys).toHaveLength(769)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -1410,6 +1410,15 @@ describe('preload API — Chat settings wrappers', () => {
     const binding = { key: 'd', mods: ['meta', 'control'] as Array<'meta' | 'control'> }
     api.setDrawerShortcut(binding)
     expect(sendSpy).toHaveBeenCalledWith('settings:drawer-shortcut-set', binding)
+    expect(invokeSpy).not.toHaveBeenCalled()
+  })
+
+  it('setOpenFolderShortcut(binding) -> settings:open-folder-shortcut-set (send)', () => {
+    const binding = { key: 'o', mods: ['meta', 'control'] as Array<'meta' | 'control'> }
+    api.setOpenFolderShortcut(binding)
+    expect(sendSpy).toHaveBeenCalledWith('settings:open-folder-shortcut-set', binding)
+    api.setOpenFolderShortcut(null)
+    expect(sendSpy).toHaveBeenCalledWith('settings:open-folder-shortcut-set', null)
     expect(invokeSpy).not.toHaveBeenCalled()
   })
 

@@ -4,7 +4,6 @@ import { FLOAT_TABS, type FloatTab } from '../../../shared/tool-tabs'
 import {
   formatAccelerator,
   bindingKey,
-  conflictingTabs,
   type ShortcutMod,
   type ShortcutOs,
   type ShortcutBinding,
@@ -13,6 +12,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { TFn } from './shared'
+
+export type ShortcutRecordingTarget = FloatTab | 'drawer' | 'openFolder'
 
 const MOD_SYM: Record<ShortcutMod, { mac: string; pc: string }> = {
   meta: { mac: '⌘', pc: 'Win' },
@@ -43,12 +44,14 @@ export function ShortcutsSection({
   shortcutsOs,
   closeShortcut,
   drawerShortcut,
+  openFolderShortcut,
   openMode,
   recording,
   setRecording,
   setOpenModeState,
   setCloseShortcutState,
   disableShortcut,
+  disableOpenFolderShortcut,
   resetShortcuts,
 }: {
   t: TFn
@@ -56,20 +59,36 @@ export function ShortcutsSection({
   shortcutsOs: ShortcutOs
   closeShortcut: ShortcutBinding | null
   drawerShortcut: ShortcutBinding | null
+  openFolderShortcut: ShortcutBinding | null
   openMode: ShortcutOpenMode
-  recording: FloatTab | 'drawer' | null
-  setRecording: (tab: FloatTab | 'drawer' | null) => void
+  recording: ShortcutRecordingTarget | null
+  setRecording: (tab: ShortcutRecordingTarget | null) => void
   setOpenModeState: (m: ShortcutOpenMode) => void
   setCloseShortcutState: (b: ShortcutBinding) => void
   disableShortcut: (tab: FloatTab) => void
+  disableOpenFolderShortcut: () => void
   resetShortcuts: () => void
 }) {
-  const conflicts = conflictingTabs(shortcuts)
-  const drawerConflictTabs = drawerShortcut
-    ? FLOAT_TABS.filter((tab) => shortcuts[tab] && bindingKey(shortcuts[tab]!) === bindingKey(drawerShortcut))
-    : []
-  for (const tab of drawerConflictTabs) conflicts.add(tab)
-  const drawerInConflict = drawerConflictTabs.length > 0
+  const conflicts = new Set<ShortcutRecordingTarget>()
+  const byCombo = new Map<string, ShortcutRecordingTarget[]>()
+  const register = (target: ShortcutRecordingTarget, binding: ShortcutBinding | null) => {
+    if (!binding) return
+    const k = bindingKey(binding)
+    const group = byCombo.get(k)
+    if (group) group.push(target)
+    else byCombo.set(k, [target])
+  }
+  register('drawer', drawerShortcut)
+  for (const tab of FLOAT_TABS) register(tab, shortcuts[tab])
+  register('openFolder', openFolderShortcut)
+  for (const group of byCombo.values()) {
+    if (group.length > 1) for (const target of group) conflicts.add(target)
+  }
+  const drawerInConflict = conflicts.has('drawer')
+  const openFolderInConflict = conflicts.has('openFolder')
+  const fileManagerLabel =
+    (typeof window !== 'undefined' ? window.api?.platformInfo?.openLabels?.files : undefined) ??
+    (shortcutsOs === 'win' ? 'Explorer' : shortcutsOs === 'mac' ? 'Finder' : 'Files')
   return (
     <section className="flex flex-col gap-3 border-t border-border pt-6">
       <div>
@@ -178,6 +197,48 @@ export function ShortcutsSection({
             </div>
           )
         })}
+
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-white/[0.02] px-3 py-2">
+          <span className="shrink-0 text-[13px] text-foreground">
+            {t('settings.shortcuts.openFolder', { app: fileManagerLabel })}
+          </span>
+          {openFolderInConflict && (
+            <span
+              className="flex items-center gap-1 text-[11px] text-amber-400"
+              title={t('settings.shortcuts.conflict')}
+            >
+              <AlertTriangle className="size-3" /> {t('settings.shortcuts.conflict')}
+            </span>
+          )}
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setRecording(recording === 'openFolder' ? null : 'openFolder')}
+              className={cn(
+                'min-w-24 rounded-md border px-2.5 py-1 text-center font-mono text-[12px] transition-colors',
+                recording === 'openFolder'
+                  ? 'border-primary/60 bg-primary/15 text-foreground'
+                  : 'border-border bg-white/[0.02] text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {recording === 'openFolder'
+                ? t('settings.shortcuts.recording')
+                : openFolderShortcut
+                  ? formatAccelerator(openFolderShortcut, shortcutsOs)
+                  : t('settings.shortcuts.disabled')}
+            </button>
+            {openFolderShortcut && recording !== 'openFolder' && (
+              <button
+                type="button"
+                onClick={disableOpenFolderShortcut}
+                title={t('settings.shortcuts.disable')}
+                className="rounded-md p-1 text-muted-foreground transition-colors hover:text-destructive"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
 
         {closeShortcut && (
           <div className="flex items-center gap-2 rounded-lg border border-border bg-white/[0.02] px-3 py-2">

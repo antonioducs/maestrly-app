@@ -63,6 +63,10 @@ export function defaultDrawerShortcut(os: ShortcutOs): ShortcutBinding {
   return { key: 'd', mods: [...defaultMods(os)] }
 }
 
+export function defaultOpenFolderShortcut(os: ShortcutOs): ShortcutBinding {
+  return { key: 'o', mods: [...defaultMods(os)] }
+}
+
 function normMods(mods: unknown): ShortcutMod[] {
   if (!Array.isArray(mods)) return []
   const present = new Set<ShortcutMod>()
@@ -80,6 +84,12 @@ function normBinding(raw: unknown): ShortcutBinding | null {
 export function parseDrawerShortcut(raw: unknown, os: ShortcutOs): ShortcutBinding {
   const binding = normBinding(raw)
   return binding && isValidBinding(binding) ? binding : defaultDrawerShortcut(os)
+}
+
+export function parseOpenFolderShortcut(raw: unknown, os: ShortcutOs): ShortcutBinding | null {
+  if (raw === null) return null
+  const binding = normBinding(raw)
+  return binding && isValidBinding(binding) ? binding : defaultOpenFolderShortcut(os)
 }
 
 export function parseShortcuts(raw: unknown): ShortcutsConfig {

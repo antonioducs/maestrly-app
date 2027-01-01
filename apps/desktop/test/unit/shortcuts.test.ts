@@ -17,7 +17,9 @@ import {
   pasteShortcutLabel,
   defaultClosePopup,
   defaultDrawerShortcut,
+  defaultOpenFolderShortcut,
   parseDrawerShortcut,
+  parseOpenFolderShortcut,
   parseClosePopup,
   closePopupMatches,
   type ShortcutBinding,
@@ -59,6 +61,8 @@ describe('defaultShortcuts', () => {
     const keys = FLOAT_TABS.map((t) => mac[t]!.key)
     expect(new Set(keys).size).toBe(FLOAT_TABS.length) // No letter collisions.
     expect(keys).not.toContain(defaultDrawerShortcut('mac').key)
+    expect(keys).not.toContain(defaultOpenFolderShortcut('mac').key)
+    expect(defaultOpenFolderShortcut('mac').key).not.toBe(defaultDrawerShortcut('mac').key)
     for (const t of FLOAT_TABS) expect(isValidBinding(mac[t]!)).toBe(true)
     expect(findConflicts(mac)).toHaveLength(0) // Defaults never conflict.
   })
@@ -74,6 +78,22 @@ describe('drawer shortcut', () => {
     })
     expect(parseDrawerShortcut(null, 'linux')).toEqual(defaultDrawerShortcut('linux'))
     expect(parseDrawerShortcut({ key: 'x', mods: ['meta'] }, 'mac')).toEqual(defaultDrawerShortcut('mac'))
+  })
+})
+
+describe('open folder shortcut', () => {
+  it('uses O with OS-safe modifiers, allows null to disable, and parses defensively', () => {
+    expect(defaultOpenFolderShortcut('mac')).toEqual({ key: 'o', mods: ['meta', 'control'] })
+    expect(defaultOpenFolderShortcut('win')).toEqual({ key: 'o', mods: ['control', 'alt'] })
+    expect(defaultOpenFolderShortcut('linux')).toEqual({ key: 'o', mods: ['control', 'alt'] })
+    expect(isValidBinding(defaultOpenFolderShortcut('mac'))).toBe(true)
+    expect(parseOpenFolderShortcut({ key: 'F', mods: ['shift', 'meta'] }, 'mac')).toEqual({
+      key: 'f',
+      mods: ['meta', 'shift'],
+    })
+    expect(parseOpenFolderShortcut(null, 'mac')).toBeNull()
+    expect(parseOpenFolderShortcut(undefined, 'linux')).toEqual(defaultOpenFolderShortcut('linux'))
+    expect(parseOpenFolderShortcut({ key: 'x', mods: ['meta'] }, 'mac')).toEqual(defaultOpenFolderShortcut('mac'))
   })
 })
 

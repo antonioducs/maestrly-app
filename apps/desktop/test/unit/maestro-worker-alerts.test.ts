@@ -7,6 +7,7 @@ vi.mock('../../src/main/hotkeys', () => ({
   setActiveShortcuts: vi.fn(),
   setActiveCloseShortcut: vi.fn(),
   setActiveDrawerShortcut: vi.fn(),
+  setActiveOpenFolderShortcut: vi.fn(),
 }))
 vi.mock('../../src/main/i18n', () => ({
   setMainLocale: vi.fn(),

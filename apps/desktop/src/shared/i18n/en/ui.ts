@@ -1649,7 +1649,7 @@ export default {
     },
     shortcuts: {
       heading: 'Tool shortcuts',
-      desc: 'Open or close the drawer and access any tool from the keyboard. The close shortcut below dismisses the top suspended window.',
+      desc: 'Open or close the drawer, open the conversation folder, and access any tool from the keyboard. The close shortcut below dismisses the top suspended window.',
       recording: 'Press a combo…',
       recordHint: 'Press the new combination (Esc to cancel).',
       modsHint: 'Use at least two modifiers to avoid clashing with the OS.',
@@ -1658,6 +1658,7 @@ export default {
       conflict: 'Conflict',
       closePopup: 'Close suspended window',
       drawer: 'Drawer',
+      openFolder: 'Open folder ({{app}})',
       openMode: 'Shortcuts open as',
       openModePopup: 'Centered popup',
       openModeFloating: 'Floating window',
