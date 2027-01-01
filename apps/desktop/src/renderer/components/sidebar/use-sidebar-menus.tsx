@@ -43,6 +43,8 @@ export const activeSiblingSource = (members: Conversation[]): Conversation | nul
 
 export function useSidebarMenus({
   openTargets,
+  activeConvId,
+  openFolderShortcutLabel,
   onOpenExternal,
   groups,
   groupsEditable,
@@ -71,6 +73,8 @@ export function useSidebarMenus({
   onToggleSelectConversation,
 }: {
   openTargets: OpenTargets
+  activeConvId?: string | null
+  openFolderShortcutLabel?: string | null
   onOpenExternal: (scope: 'conv' | 'workspace', id: string, target: OpenExternalTarget) => void
   /** The groups of the machine whose workspaces are listed: a workspace moves only among its own machine's groups. */
   groups: WorkspaceGroup[]
@@ -124,6 +128,11 @@ export function useSidebarMenus({
           </m.Item>
           <m.Item onClick={open('finder')}>
             <FolderOpen /> {window.api.platformInfo.openLabels.files}
+            {scope === 'conv' && openFolderShortcutLabel && id === activeConvId && (
+              <span className="ml-auto pl-4 font-mono text-[11px] text-muted-foreground">
+                {openFolderShortcutLabel}
+              </span>
+            )}
           </m.Item>
           {openTargets.vscode && (
             <m.Item onClick={open('vscode')}>

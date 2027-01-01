@@ -34,6 +34,8 @@ export class ChatWindowManager {
       focusSource?: () => void
       /** A chat window got the focus, by its key. */
       onFocus?: (key: string) => void
+      /** A detached chat window was created and adopted by this manager. */
+      onCreated?: (window: BrowserWindow, target: ChatWindowTarget) => void
       now?: () => number
     }
   ) {
@@ -211,6 +213,7 @@ export class ChatWindowManager {
     const { key } = ticket
     const entry: Entry = { window, frameName, closeRequested: false }
     this.windows.set(key, entry)
+    this.dependencies.onCreated?.(window, ticket.request)
     window.on('focus', () => this.dependencies.onFocus?.(key))
     if (this.previousThrottling === undefined) {
       this.previousThrottling = this.owner.getBackgroundThrottling()

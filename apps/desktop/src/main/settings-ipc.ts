@@ -14,6 +14,8 @@ import {
   setClosePopupShortcut,
   getDrawerShortcut,
   setDrawerShortcut,
+  getOpenFolderShortcut,
+  setOpenFolderShortcut,
   getShortcutOpenMode,
   setShortcutOpenMode,
   type ShortcutOpenMode,
@@ -26,7 +28,12 @@ import {
   getMaestroWorkerAlerts,
   setMaestroWorkerAlerts,
 } from './store'
-import { setActiveShortcuts, setActiveCloseShortcut, setActiveDrawerShortcut } from './hotkeys'
+import {
+  setActiveShortcuts,
+  setActiveCloseShortcut,
+  setActiveDrawerShortcut,
+  setActiveOpenFolderShortcut,
+} from './hotkeys'
 import { probeFreeTerminalShell, playSound } from './platform'
 import { setMainLocale } from './i18n'
 
@@ -39,6 +46,7 @@ import {
   type EffectiveShortcuts,
   type ShortcutBinding,
   parseDrawerShortcut,
+  parseOpenFolderShortcut,
 } from '../shared/shortcuts'
 import { coerceSoundSettings, coerceVolume, SOUND_VOICES, type SoundSettings, type SoundVoice } from '../shared/sound'
 import type { IpcRegistrar } from './ipc-registrar'
@@ -60,11 +68,15 @@ function effectiveCloseShortcut(): ShortcutBinding {
 function effectiveDrawerShortcut(): ShortcutBinding {
   return getDrawerShortcut(osFromPlatform(process.platform))
 }
+function effectiveOpenFolderShortcut(): ShortcutBinding | null {
+  return getOpenFolderShortcut(osFromPlatform(process.platform))
+}
 
 export function reloadShortcuts(): void {
   setActiveShortcuts(effectiveShortcuts())
   setActiveCloseShortcut(effectiveCloseShortcut())
   setActiveDrawerShortcut(effectiveDrawerShortcut())
+  setActiveOpenFolderShortcut(effectiveOpenFolderShortcut())
 }
 
 export function registerSettingsIpc(reg: IpcRegistrar, deps: SettingsIpcDeps): void {
@@ -116,6 +128,7 @@ export function registerSettingsIpc(reg: IpcRegistrar, deps: SettingsIpcDeps): v
     shortcuts: effectiveShortcuts(),
     close: effectiveCloseShortcut(),
     drawer: effectiveDrawerShortcut(),
+    openFolder: effectiveOpenFolderShortcut(),
     openMode: getShortcutOpenMode(),
   })
   reg.handle('settings:shortcuts-get', () => shortcutsState())
@@ -132,6 +145,11 @@ export function registerSettingsIpc(reg: IpcRegistrar, deps: SettingsIpcDeps): v
   })
   reg.on('settings:drawer-shortcut-set', (_e, binding: ShortcutBinding) => {
     setDrawerShortcut(parseDrawerShortcut(binding, osFromPlatform(process.platform)))
+    reloadShortcuts()
+    broadcast('settings:shortcuts-changed', shortcutsState())
+  })
+  reg.on('settings:open-folder-shortcut-set', (_e, binding: ShortcutBinding | null) => {
+    setOpenFolderShortcut(parseOpenFolderShortcut(binding, osFromPlatform(process.platform)))
     reloadShortcuts()
     broadcast('settings:shortcuts-changed', shortcutsState())
   })

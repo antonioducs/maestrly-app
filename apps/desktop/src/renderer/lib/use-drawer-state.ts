@@ -10,7 +10,7 @@ import {
 } from 'react'
 import type { Conversation } from '../../preload'
 import type { Tab as DrawerTab } from '@/components/Drawer'
-import { defaultDrawerShortcut, formatAccelerator } from '../../shared/shortcuts'
+import { defaultDrawerShortcut, defaultOpenFolderShortcut, formatAccelerator } from '../../shared/shortcuts'
 import {
   DEFAULT_MAIN_ORDER,
   closeTabInList,
@@ -44,11 +44,24 @@ export function useDrawerState({ active, mainRef, setMountedConvs }: UseDrawerSt
   const [drawerShortcutLabel, setDrawerShortcutLabel] = useState(() =>
     formatAccelerator(defaultDrawerShortcut(shortcutOs), shortcutOs)
   )
+  const [openFolderShortcutLabel, setOpenFolderShortcutLabel] = useState<string | null>(() =>
+    formatAccelerator(defaultOpenFolderShortcut(shortcutOs), shortcutOs)
+  )
   useEffect(() => {
     const apply = (state: {
       os: typeof shortcutOs
       drawer: { key: string; mods: Array<'meta' | 'control' | 'alt' | 'shift'> }
-    }) => setDrawerShortcutLabel(formatAccelerator(state.drawer, state.os))
+      openFolder?: { key: string; mods: Array<'meta' | 'control' | 'alt' | 'shift'> } | null
+    }) => {
+      setDrawerShortcutLabel(formatAccelerator(state.drawer, state.os))
+      setOpenFolderShortcutLabel(
+        state.openFolder === undefined
+          ? formatAccelerator(defaultOpenFolderShortcut(state.os), state.os)
+          : state.openFolder
+            ? formatAccelerator(state.openFolder, state.os)
+            : null
+      )
+    }
     void window.api
       .getShortcuts()
       .then(apply)
@@ -341,5 +354,6 @@ export function useDrawerState({ active, mainRef, setMountedConvs }: UseDrawerSt
     fullActive,
     dragging,
     drawerShortcutLabel,
+    openFolderShortcutLabel,
   }
 }

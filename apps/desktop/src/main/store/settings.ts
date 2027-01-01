@@ -6,6 +6,8 @@ import {
   parseClosePopup,
   defaultDrawerShortcut,
   parseDrawerShortcut,
+  defaultOpenFolderShortcut,
+  parseOpenFolderShortcut,
   type ShortcutsConfig,
   type ShortcutBinding,
   type ShortcutOs,
@@ -112,6 +114,23 @@ export function getDrawerShortcut(os: ShortcutOs): ShortcutBinding {
 
 export function setDrawerShortcut(binding: ShortcutBinding): void {
   setAppSetting(DRAWER_SHORTCUT_KEY, JSON.stringify(binding))
+}
+
+export const OPEN_FOLDER_SHORTCUT_KEY = 'shortcuts.openFolder'
+
+/** Open-folder binding; missing/invalid values use the platform default, and null disables it. */
+export function getOpenFolderShortcut(os: ShortcutOs): ShortcutBinding | null {
+  const raw = getAppSetting(OPEN_FOLDER_SHORTCUT_KEY)
+  if (raw == null) return defaultOpenFolderShortcut(os)
+  try {
+    return parseOpenFolderShortcut(JSON.parse(raw), os)
+  } catch {
+    return defaultOpenFolderShortcut(os)
+  }
+}
+
+export function setOpenFolderShortcut(binding: ShortcutBinding | null): void {
+  setAppSetting(OPEN_FOLDER_SHORTCUT_KEY, JSON.stringify(binding))
 }
 
 export const SHORTCUT_OPEN_MODE_KEY = 'shortcuts.openMode'

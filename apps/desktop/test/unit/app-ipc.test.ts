@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createTestRegistrar } from './ipc-registrar-test-utils'
 
+const { showErrorBox } = vi.hoisted(() => ({ showErrorBox: vi.fn() }))
+
+vi.mock('electron', () => ({
+  app: { getVersion: vi.fn(() => '0.0.0-test'), isPackaged: false },
+  dialog: { showErrorBox },
+  shell: { openExternal: vi.fn() },
+}))
+
 vi.mock('../../src/main/channel', () => ({
   getChannelInfo: vi.fn(() => ({ channel: 'dev', productName: 'Maestrly' })),
   getInstanceId: vi.fn(() => 'instance-id'),
@@ -20,11 +28,19 @@ vi.mock('../../src/main/store', () => ({
   getWorkspace: vi.fn(),
 }))
 
-import { registerAppIpc } from '../../src/main/app-ipc'
+vi.mock('../../src/main/standalone-conversation-service', () => ({
+  validateStandaloneConversationDirectory: vi.fn(),
+}))
+
+import { openExternalTarget, registerAppIpc } from '../../src/main/app-ipc'
+import { openExternal } from '../../src/main/open-external'
+import { validateStandaloneConversationDirectory } from '../../src/main/standalone-conversation-service'
+import { getConversation } from '../../src/main/store'
 
 describe('registerAppIpc', () => {
   afterEach(() => {
     delete process.env.AGENTS_HIDE_CHANNEL_BADGE
+    vi.clearAllMocks()
   })
 
   it('registers external opening and app identity with the expected registrars', () => {
@@ -56,5 +72,25 @@ describe('registerAppIpc', () => {
       instanceId: 'instance-id',
       hideChannelBadge: true,
     })
+  })
+
+  it('opens workspace and standalone conversation folders and reports validation errors safely', async () => {
+    vi.mocked(openExternal).mockResolvedValue({ ok: true })
+    vi.mocked(getConversation).mockReturnValue({ scope: 'project', cwd: '/repo/worktree' } as never)
+    expect(await openExternalTarget('conv', 'c1', 'finder')).toEqual({ ok: true })
+    expect(openExternal).toHaveBeenCalledWith('/repo/worktree', 'finder')
+    expect(showErrorBox).not.toHaveBeenCalled()
+
+    vi.mocked(getConversation).mockReturnValue({ scope: 'standalone', cwd: '/managed/chat' } as never)
+    vi.mocked(validateStandaloneConversationDirectory).mockResolvedValue('/managed/chat')
+    expect(await openExternalTarget('conv', 'c2', 'finder')).toEqual({ ok: true })
+    expect(openExternal).toHaveBeenLastCalledWith('/managed/chat', 'finder')
+
+    vi.mocked(validateStandaloneConversationDirectory).mockRejectedValue(new Error('Unsafe standalone chat directory.'))
+    expect(await openExternalTarget('conv', 'c2', 'finder')).toEqual({
+      ok: false,
+      error: 'Unsafe standalone chat directory.',
+    })
+    expect(showErrorBox).toHaveBeenCalledWith('dialog.cannotOpenTitle', 'Unsafe standalone chat directory.')
   })
 })

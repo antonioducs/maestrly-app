@@ -58,6 +58,9 @@ import {
   getConvUiPrefs,
   getShortcutOpenMode,
   setShortcutOpenMode,
+  OPEN_FOLDER_SHORTCUT_KEY,
+  getOpenFolderShortcut,
+  setOpenFolderShortcut,
   type Workspace,
 } from '../../src/main/store'
 
@@ -490,6 +493,24 @@ describe('shortcut open mode (popup versus floating)', () => {
     // @ts-expect-error — Exercise the runtime guard for an invalid enum value.
     setShortcutOpenMode('xyz')
     expect(getShortcutOpenMode()).toBe('popup') // Sanitized to popup.
+  })
+})
+
+describe('open folder shortcut persistence', () => {
+  beforeEach(freshDb)
+  afterEach(closeDb)
+  it('uses platform defaults, persists custom bindings and null disabled state, and recovers from invalid JSON', () => {
+    expect(getOpenFolderShortcut('mac')).toEqual({ key: 'o', mods: ['meta', 'control'] })
+    expect(getOpenFolderShortcut('win')).toEqual({ key: 'o', mods: ['control', 'alt'] })
+
+    setOpenFolderShortcut({ key: 'k', mods: ['meta', 'shift'] })
+    expect(getOpenFolderShortcut('mac')).toEqual({ key: 'k', mods: ['meta', 'shift'] })
+
+    setOpenFolderShortcut(null)
+    expect(getOpenFolderShortcut('mac')).toBeNull()
+
+    setAppSetting(OPEN_FOLDER_SHORTCUT_KEY, '{not-json')
+    expect(getOpenFolderShortcut('linux')).toEqual({ key: 'o', mods: ['control', 'alt'] })
   })
 })
 

@@ -71,6 +71,7 @@ const LOCAL_ONLY_CHANNELS = new Set([
   'settings:shortcuts-set',
   'settings:close-shortcut-set',
   'settings:drawer-shortcut-set',
+  'settings:open-folder-shortcut-set',
   'settings:shortcut-open-mode-set',
   'settings:default-main-tab-order-get',
   'settings:default-main-tab-order-set',

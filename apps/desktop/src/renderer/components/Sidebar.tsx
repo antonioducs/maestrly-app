@@ -271,6 +271,7 @@ interface Props {
   onCollapsedChange: (collapsed: boolean) => void
 
   openTargets: OpenTargets
+  openFolderShortcutLabel?: string | null
 
   onOpenExternal: (scope: 'conv' | 'workspace', id: string, target: OpenExternalTarget) => void
 
@@ -355,6 +356,7 @@ export function Sidebar({
   collapsed = false,
   onCollapsedChange,
   openTargets,
+  openFolderShortcutLabel,
   onOpenExternal,
   hostSections = [],
   localHost,
@@ -827,6 +829,8 @@ export function Sidebar({
       requestChatWindow({ kind: 'conversation', id: conversation.id })
     },
     openTargets,
+    activeConvId: activeId,
+    openFolderShortcutLabel,
     onOpenExternal,
     groups: listedGroups,
     groupsEditable: listedEditable,
