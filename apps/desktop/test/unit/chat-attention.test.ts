@@ -608,3 +608,57 @@ describe('chat attention on a workspaces host', () => {
     }
   })
 })
+
+describe('pinned Maestro decisions', () => {
+  it('tells of a decision when it is pinned, keeps it until it closes, and lists it at startup', () => {
+    const decisions = new EventEmitter()
+    const statuses = new EventEmitter()
+    const published: string[] = []
+    const cleared: string[] = []
+    let open = true
+    let changed: (id: string) => void = () => undefined
+    const sync = createChatAttentionSync({
+      permissions: new EventEmitter(),
+      questions: new EventEmitter(),
+      decisions,
+      watchStatuses: (listener) => {
+        statuses.on('status', listener)
+        return () => statuses.off('status', listener)
+      },
+      conversation: (id) => ({ name: id }),
+      hasPendingPlan: () => false,
+      publish: ({ kind }) => published.push(kind),
+      publishCleared: (id) => cleared.push(id),
+      conversationState: () => ({
+        status: 'working',
+        marked: false,
+        hasPendingPlan: false,
+        hasOpenDecision: open,
+        eligible: true,
+      }),
+      watchChanges: (listener) => {
+        changed = listener
+        return () => undefined
+      },
+    })
+    statuses.emit('status', 'maestro', 'working')
+    decisions.emit('asked', { conversationId: 'maestro' })
+    // The turn goes on and ends without news: the decision still waits.
+    statuses.emit('status', 'maestro', 'ready', { suppressAttention: true })
+    expect(published).toEqual(['question'])
+    expect(sync.kindOf('maestro')).toBe('question')
+    expect(sync.clearSeen('maestro')).toBe(false)
+    expect(cleared).toEqual([])
+
+    open = false
+    changed('maestro')
+    expect(cleared).toEqual(['maestro'])
+    sync.stop()
+    decisions.emit('asked', { conversationId: 'maestro' })
+    expect(published).toHaveLength(1)
+
+    const rows = [{ id: 'maestro', name: 'Maestro', status: 'ready', marked: false, at: 1 }]
+    expect(buildChatAttentionSnapshot(rows, () => false)).toEqual([])
+    expect(buildChatAttentionSnapshot(rows, () => false, [], () => true)).toMatchObject([{ kind: 'question' }])
+  })
+})

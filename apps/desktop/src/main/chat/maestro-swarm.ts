@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { ChatMode, MessagePart } from '../../shared/chat'
 import type { ChatBehavior } from '../../shared/conversation-experience'
 import { transaction } from '../store/db'
+import { listPendingMaestroDecisions } from '../store/maestro-decisions'
+import { renderMaestroDecisions } from '../../shared/maestro-decisions'
 import { getConversation } from '../store/conversations'
 import {
   findMaestroSwarmTaskByConversation,
@@ -487,12 +489,25 @@ export function rehydrateMaestroPendingPlans(): number {
   return count
 }
 
-/** Hidden per-turn swarm state table for Maestro orchestrator conversations; null for non-Maestro or empty swarms. */
-export function maestroSwarmStatePart(conversationId: string, behavior?: ChatBehavior): MessagePart | null {
+/**
+ * Hidden per-turn state of a Maestro orchestrator: the swarm table and the decisions pinned for the person, so neither
+ * depends on what compaction keeps. Null for non-Maestro conversations or when there is nothing to tell.
+ * `carriedDecisionIds` are the answers this very message delivers.
+ */
+export function maestroSwarmStatePart(
+  conversationId: string,
+  behavior?: ChatBehavior,
+  carriedDecisionIds: readonly string[] = []
+): MessagePart | null {
   const isMaestro =
     behavior !== undefined ? behavior === 'maestro' : getConversation(conversationId)?.experience === 'maestro'
   if (!isMaestro) return null
-  const data = renderMaestroSwarmState(listSwarm(conversationId))
+  const decisions = listPendingMaestroDecisions(conversationId).filter(
+    (decision) => !carriedDecisionIds.includes(decision.id)
+  )
+  const data = [renderMaestroSwarmState(listSwarm(conversationId)), renderMaestroDecisions(decisions)]
+    .filter(Boolean)
+    .join('\n\n')
   if (!data) return null
   return {
     type: 'file',

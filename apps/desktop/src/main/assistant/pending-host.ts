@@ -1,7 +1,18 @@
 import { dispatchReceipt, type DispatchReceipt } from '../chat/dispatch-confirmation'
 import { permissionExtraResources } from '../../shared/permission-preview'
 import { acceptsAnswer, pendingDecision, type PendingItem } from '../../shared/assistant-pending'
+import {
+  maestroDecisionAnswerFrom,
+  maestroDecisionCallId,
+  maestroDecisionQuestion,
+  parseMaestroDecisionCallId,
+} from '../../shared/maestro-decisions'
 import { getConversation, getWorkspace } from '../store'
+import {
+  conversationsWithOpenMaestroDecisions,
+  getMaestroDecision,
+  listPendingMaestroDecisions,
+} from '../store/maestro-decisions'
 import * as chat from '../chat/service'
 import * as plans from '../plan-broker'
 import type { IpcRegistrar } from '../ipc-registrar'
@@ -42,6 +53,16 @@ export function localItems(conversationId: string): PendingItem[] {
           }
     )
   )
+  for (const decision of listPendingMaestroDecisions(conversationId)) {
+    if (decision.state !== 'open') continue
+    const field = maestroDecisionQuestion(decision)
+    items.push(
+      pendingItem(scope, 'question:' + maestroDecisionCallId(decision), [decision.id, decision.revision], {
+        kind: 'question',
+        fields: [{ question: field.question, options: field.options }],
+      })
+    )
+  }
   for (const p of permissions)
     items.push(
       pendingItem(scope, 'permission:' + p.id, p, {
@@ -68,6 +89,7 @@ export function localItems(conversationId: string): PendingItem[] {
 export function localSnapshot() {
   const ids = new Set([
     ...chat.getChatQuestionBroker().pendingConversationIds(),
+    ...conversationsWithOpenMaestroDecisions(),
     ...chat.getChatPermissionBroker().pendingConversationIds(),
     ...plans.pendingPlanIds(),
   ])
@@ -86,6 +108,14 @@ export async function decidePending(raw: unknown) {
       break
     case 'dismiss':
     case 'question': {
+      const pinned = parseMaestroDecisionCallId(id)
+      if (pinned) {
+        const decision = getMaestroDecision(pinned.decisionId)
+        const answers = answer.kind === 'dismiss' ? [] : answer.answers
+        const result =
+          decision && chat.answerMaestroDecision({ ...pinned, answer: maestroDecisionAnswerFrom(decision, answers) })
+        return result?.ok ? { version: 1, ok: true, revision } : { version: 1, ok: false }
+      }
       const field = chat.chatPendingInteractions(conversationId).questions.find((q) => q.toolCallId === id)
         ?.questions[0]
       const receipt = field && dispatchReceipt(field)

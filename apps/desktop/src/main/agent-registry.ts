@@ -119,6 +119,11 @@ export class AgentRegistry extends EventEmitter {
     this.maybePlay(this.ensure(id), 'plan', 'lastPlanSoundAt')
   }
 
+  /** Alert of a decision pinned for the person: the turn goes on, so no status tells it. */
+  playQuestionSound(id: string): void {
+    this.maybePlay(this.ensure(id), 'permission', 'lastSoundAt')
+  }
+
   /**
    * Play a remote bot's alert without a status: the fleet reports bots' state itself. Bots share the event voices
    * and volumes, can be silenced on their own, and each has its own dedupe window, apart from the conversations.

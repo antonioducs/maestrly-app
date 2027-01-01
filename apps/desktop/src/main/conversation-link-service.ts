@@ -100,6 +100,14 @@ export interface ConversationLinkServiceDeps {
     conversationId: string,
     opts: { beforeSeq?: number; limit: number }
   ): { messages: SequencedChatMessage[]; hasMore: boolean }
+  /**
+   * Answers the person gave to pinned Maestro decisions that no turn carried yet. They go before every queued message:
+   * a worker's return never overtakes the person.
+   */
+  hasPersonAnswers?(conversationId: string): boolean
+  deliverPersonAnswers?(conversationId: string): Promise<{ ok: true } | { ok: false; error: string }>
+  /** Conversations whose answers were left undelivered by the previous run. */
+  conversationsWithPersonAnswers?(): string[]
   /** Resolves after `ms`, or early when `signal` aborts. */
   sleep(ms: number, signal?: AbortSignal): Promise<void>
   now(): number
@@ -531,8 +539,9 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     const run = Promise.resolve().then(async () => {
       try {
         let unavailable = 0
+        const answers = () => deps.hasPersonAnswers?.(to) === true
         for (;;) {
-          if (!ready(to)[0]) return
+          if (!answers() && !ready(to)[0]) return
           const changed = new Promise<boolean>((resolve) => wakeDrain.set(to, () => resolve(true)))
           try {
             if (await Promise.race([deps.waitForSlot(to), changed])) continue
@@ -544,8 +553,13 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
           // would start the same turn twice.
           const waiting = ready(to)
           const next = waiting[0]
-          if (!next) return
-          if ((await attempt(next, waiting)) !== 'unavailable') {
+          let outcome: Awaited<ReturnType<typeof attempt>>
+          if (answers()) {
+            const delivery = await deps.deliverPersonAnswers!(to)
+            outcome = !delivery.ok && UNAVAILABLE_ERRORS.has(delivery.error) ? 'unavailable' : 'delivered'
+          } else if (next) outcome = await attempt(next, waiting)
+          else return
+          if (outcome !== 'unavailable') {
             unavailable = 0
             continue
           }
@@ -926,7 +940,10 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     for (const record of listPeerMessagesInPhases(['delivered']))
       if (record.reportBack)
         transitionPeerMessage(record.messageId, ['delivered'], 'failed', 'interrupted-before-result')
-    const targets = new Set(listPeerMessagesInPhases(['queued']).map((record) => record.toConversationId))
+    const targets = new Set([
+      ...listPeerMessagesInPhases(['queued']).map((record) => record.toConversationId),
+      ...(deps.conversationsWithPersonAnswers?.() ?? []),
+    ])
     for (const target of targets) enqueue(target)
   }
 
@@ -966,12 +983,13 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function buildDefaultConversationLinkService(): Promise<ConversationLinkService> {
-  const [store, chat, chatStore, i18n, maestroSwarm] = await Promise.all([
+  const [store, chat, chatStore, i18n, maestroSwarm, decisions] = await Promise.all([
     import('./store'),
     import('./chat/service'),
     import('./chat/chat-store'),
     import('./i18n'),
     import('./chat/maestro-swarm'),
+    import('./store/maestro-decisions'),
   ])
   return createConversationLinkService({
     getConversation: store.getConversation,
@@ -981,6 +999,9 @@ async function buildDefaultConversationLinkService(): Promise<ConversationLinkSe
     startPeerTurn: chat.startConversationPeerTurn,
     trySteerAssistantMessage: chat.trySteerAssistantMessage,
     waitForSlot: chat.waitForChatConversationSlot,
+    hasPersonAnswers: chat.hasDeliverableMaestroAnswers,
+    deliverPersonAnswers: chat.deliverMaestroAnswers,
+    conversationsWithPersonAnswers: decisions.conversationsWithUndeliveredMaestroAnswers,
     messagesPage: (conversationId, opts) =>
       chatStore.listSequencedChatMessagesBefore(conversationId, opts.beforeSeq, opts.limit),
     sleep: abortableSleep,

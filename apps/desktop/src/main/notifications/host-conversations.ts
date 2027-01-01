@@ -15,7 +15,7 @@ const SOUNDS: Record<ConversationNoticeKind, SoundEvent> = {
 const ROUTINE_ALERTS_MAX = 500
 
 export interface HostConversationAlertsDeps {
-  notices: Pick<ConversationNotices, 'status' | 'plan' | 'seen'>
+  notices: Pick<ConversationNotices, 'status' | 'plan' | 'question' | 'seen'>
   routines?: Pick<RoutineNotices, 'notifyRun' | 'seen'>
   hostLabel?: (hostId: HostId) => string | null
   /** Plays an alert of a host's conversation, by its host key, as the sound settings allow. */
@@ -30,6 +30,8 @@ export interface HostConversationAlertsDeps {
 export class HostConversationAlerts {
   private readonly statuses = new Map<string, string>()
   private readonly plans = new Map<string, unknown>()
+  /** The last pinned decision each conversation alerted of. */
+  private readonly decisions = new Map<string, string>()
   /** What each remote run last alerted of, by its host key; a run alerts a few times at most, then ends. */
   private readonly routineAlerts = new Map<string, string>()
 
@@ -89,6 +91,14 @@ export class HostConversationAlerts {
       if (this.plans.has(key) && this.plans.get(key) === value.version) return
       this.plans.set(key, value.version)
       this.deps.play(key, SOUNDS[this.deps.notices.plan(key)])
+      return
+    }
+    if (channel === 'maestro:decision-asked') {
+      if (typeof value.conversationId !== 'string' || typeof value.decisionId !== 'string') return
+      const key = hostKey(hostId, value.conversationId)
+      if (this.decisions.get(key) === value.decisionId) return
+      this.decisions.set(key, value.decisionId)
+      this.deps.play(key, SOUNDS[this.deps.notices.question(key)])
       return
     }
     // The host clears a conversation's mark once the owner sees it on any computer.

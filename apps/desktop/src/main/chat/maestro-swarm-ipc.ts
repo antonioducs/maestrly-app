@@ -2,6 +2,8 @@ import type { IpcMainInvokeEvent } from 'electron'
 import type { MaestroSwarmTask } from '../../shared/maestro-swarm'
 import { z } from 'zod'
 import { getConversation } from '../store/conversations'
+import type { MaestroDecision, MaestroDecisionAnswerResult } from '../../shared/maestro-decisions'
+import { conversationsWithOpenMaestroDecisions, listPendingMaestroDecisions } from '../store/maestro-decisions'
 import { listMaestroQueue } from '../store/maestro-queue'
 import { getConversationLinkService } from '../conversation-link-service'
 import { listSwarm, stopSwarm } from './maestro-swarm'
@@ -13,6 +15,12 @@ export interface MaestroSwarmIpcRegistrar {
 
 export interface MaestroSwarmIpcDeps {
   stopChat?: (conversationId: string) => Promise<void> | void
+  answerDecision?: (input: {
+    conversationId: string
+    decisionId: string
+    revision: number
+    answer: unknown
+  }) => MaestroDecisionAnswerResult | Promise<MaestroDecisionAnswerResult>
 }
 
 export type MaestroSwarmStopResult =
@@ -44,8 +52,23 @@ const resolveRequest = z.tuple([
   z.enum(['cancel', 'dismiss']),
 ])
 
+const decisionAnswer = z
+  .object({
+    conversationId: z.string().min(1).max(300),
+    decisionId: z.string().min(1).max(100),
+    revision: z.number().int().min(1),
+    answer: z.unknown(),
+  })
+  .strict()
+
+async function defaultAnswerDecision(input: Parameters<NonNullable<MaestroSwarmIpcDeps['answerDecision']>>[0]) {
+  const { answerMaestroDecision } = await import('./service')
+  return answerMaestroDecision(input)
+}
+
 export function registerMaestroSwarmIpc(reg: MaestroSwarmIpcRegistrar, deps?: MaestroSwarmIpcDeps): void {
   const stopChat = deps?.stopChat ?? defaultStopChat
+  const answerDecision = deps?.answerDecision ?? defaultAnswerDecision
 
   reg.mhandle('chat:maestro:queue:get', (_event, id: unknown, view: unknown, cursor: unknown, limit: unknown) =>
     listMaestroQueue(...queueQuery.parse([id, view, cursor, limit]))
@@ -57,6 +80,15 @@ export function registerMaestroSwarmIpc(reg: MaestroSwarmIpcRegistrar, deps?: Ma
   reg.mhandle('chat:maestro:queue:resolve', async (_event, id: unknown, ids: unknown, action: unknown) => {
     const service = await getConversationLinkService()
     return service.resolveMaestroReturns(...resolveRequest.parse([id, ids, action]))
+  })
+
+  reg.mhandle('chat:maestro:decisions:list', (_event, conversationId: unknown): MaestroDecision[] =>
+    validConversationId(conversationId) ? listPendingMaestroDecisions(conversationId) : []
+  )
+  reg.mhandle('chat:maestro:decisions:open', (): string[] => conversationsWithOpenMaestroDecisions())
+  reg.mhandle('chat:maestro:decision:answer', (_event, input: unknown) => {
+    const { answer, ...target } = decisionAnswer.parse(input)
+    return answerDecision({ ...target, answer })
   })
 
   reg.mhandle('chat:maestro:swarm:get', (_event, conversationId: unknown): MaestroSwarmTask[] =>

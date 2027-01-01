@@ -37,6 +37,7 @@ import type { LocalRoutine, LocalRoutineRun } from '../../../shared/routines'
 import { ArtifactCard } from '../artifacts/ArtifactCard'
 import { ARTIFACT_CARD_TOOLS } from '../../../shared/artifacts'
 import { SubagentCard } from './SubagentCard'
+import { DecisionAnswerLines } from './MaestroDecisionTray'
 import { QuestionCard } from './QuestionCard'
 import { TodoCard } from './TodoCard'
 import { GeneratedImageCard } from './GeneratedImageCard'
@@ -671,6 +672,9 @@ const Bubble = memo(function Bubble({
     if (message.source === 'routine-run' && message.routineRun) {
       return <RoutineRunTrigger meta={message.routineRun} />
     }
+    if (message.source === 'maestro-decision' && message.decisionAnswers) {
+      return <DecisionAnswerLines answers={message.decisionAnswers} />
+    }
     if (isEditing) {
       const editMentions: StructuredAgentMentionDraft[] = message.parts
         .filter((p): p is Extract<MessagePart, { type: 'agent-mention' }> => p.type === 'agent-mention')
@@ -699,6 +703,7 @@ const Bubble = memo(function Bubble({
           </span>
         )}
         {message.source === 'conversation-message' && message.peer && <PeerMessageOrigin peer={message.peer} />}
+        {message.decisionAnswers && <DecisionAnswerLines answers={message.decisionAnswers} />}
         {message.botName && (
           <span
             data-testid="bot-message-author"
@@ -1281,7 +1286,11 @@ export const ChatMessageList = memo(function ChatMessageList({
               'min-w-0 max-w-full scroll-mt-16 rounded-xl transition-shadow',
               // A user message's hover actions fill the gap before the next message instead of adding a row. The
               // margin sits on this element: its content visibility clips whatever overflows it.
-              m.role === 'user' && m.source !== 'routine-run' && editingId !== m.id && '-mb-5',
+              m.role === 'user' &&
+                m.source !== 'routine-run' &&
+                m.source !== 'maestro-decision' &&
+                editingId !== m.id &&
+                '-mb-5',
               highlightMsgId === m.id && 'ring-2 ring-sky-400/60 ring-offset-2 ring-offset-[#0d0d10]'
             )}
             style={

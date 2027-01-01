@@ -127,6 +127,7 @@ function Row({
     attention: new Set(),
     activeId: null,
     pendingPlanIds: new Set(),
+    openDecisionIds: new Set(),
     onSelect: noop,
     renaming: null,
     setRenaming: noop,

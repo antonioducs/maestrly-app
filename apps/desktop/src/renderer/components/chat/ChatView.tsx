@@ -144,6 +144,7 @@ import { ReviewRoom } from './review/ReviewRoom'
 import type { ReviewReceiptActions } from './review/ReviewReceiptCard'
 import { MaestroControl } from './MaestroControl'
 import { MaestroActivityPill } from './MaestroActivityPill'
+import { MaestroDecisionTray } from './MaestroDecisionTray'
 import { SubagentSessionPanel } from './SubagentSessionPanel'
 import { SubagentSessionContext, SubagentSessionsContext, type OpenSubagentSession } from './SubagentSessionContext'
 import { SubagentActivityPill } from './SubagentActivityPill'
@@ -500,7 +501,14 @@ export const ChatView = memo(function ChatView({
   const turnRevisionRef = useRef(0)
 
   const messagePendingQuestion = useMemo(() => findPendingChatQuestion(messages), [messages])
-  const pendingQuestion = messagePendingQuestion ?? runtimeQuestions.at(-1) ?? null
+  // Maestro may refuse a question that would hold the swarm. Waiting for the host to list it keeps the composer, and
+  // what is being typed in it, from giving way to a question nobody was asked.
+  const pendingQuestion =
+    (isMaestro
+      ? runtimeQuestions.find((question) => question.toolCallId === messagePendingQuestion?.toolCallId)
+      : messagePendingQuestion) ??
+    runtimeQuestions.at(-1) ??
+    null
 
   const safeToEvict =
     draft.length === 0 &&
@@ -2400,6 +2408,8 @@ export const ChatView = memo(function ChatView({
                   <SubagentActivityPill sessions={subagentSessions} />
                 )}
               </div>
+
+              {isMaestro && <MaestroDecisionTray conversationId={conversationId} running={streaming || compacting} />}
 
               {pending.map((req) => (
                 <PermissionPrompt

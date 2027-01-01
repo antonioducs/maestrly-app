@@ -22,6 +22,8 @@ export interface InboxConversationState {
   /** The conversations marked for the owner: what ended or asked while they looked elsewhere. */
   attention: ReadonlySet<string>
   pendingPlanIds: ReadonlySet<string>
+  /** Conversations with a decision pinned for the owner. */
+  openDecisionIds: ReadonlySet<string>
   /** When this window last saw each conversation's status change. */
   liveAt: Readonly<Record<string, number>>
 }
@@ -43,7 +45,12 @@ export function conversationObservations(
     if (conversation.scope === 'standalone' && conversation.routineRunId) continue
     const status = state.statuses[conversation.id] ?? conversation.status
     const marked = state.attention.has(conversation.id)
-    const kind = conversationKind(status, state.pendingPlanIds.has(conversation.id), marked)
+    const kind = conversationKind(
+      status,
+      state.pendingPlanIds.has(conversation.id),
+      marked,
+      state.openDecisionIds.has(conversation.id)
+    )
     const at = Math.max(conversation.lastActivityAt || 0, state.liveAt[conversation.id] ?? 0)
     observations.push({
       key: conversationInboxKey(conversation.id),

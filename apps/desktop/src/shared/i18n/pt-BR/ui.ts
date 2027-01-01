@@ -1857,6 +1857,7 @@ export default {
     deleteGroup: 'Excluir grupo',
     attentionTitle: 'Terminou em background — precisa da sua atenção (some ao abrir)',
     planWaiting: 'Plano aguardando revisão',
+    decisionWaiting: 'Decisão esperando você',
     statusError: 'A última resposta falhou ou foi interrompida. Abra a conversa para ver o que aconteceu.',
     statusWaiting: 'Esperando sua aprovação. Abra a conversa para permitir ou negar.',
     worktreeTitle: 'Worktree isolada (branch própria, fora da pasta do projeto)',

@@ -40,6 +40,31 @@ import {
   hasActiveMaestroWorkerTurn,
   recordMaestroWorkerTurn,
 } from './maestro-worker-turn'
+import {
+  clearMaestroOrchestratorTurn,
+  maestroTurnCarry,
+  recordMaestroOrchestratorTurn,
+  type MaestroOrchestratorTurn,
+  type MaestroTurnCarry,
+} from './maestro-orchestrator-turn'
+import {
+  notifyMaestroDecisionsChanged,
+  recordMaestroDecisionAnswer,
+  settleMaestroDecisionsBeforeCut,
+  withdrawMaestroDecisions,
+} from './maestro-decisions'
+import {
+  getMaestroDecision,
+  listUndeliveredMaestroAnswers,
+  markMaestroAnswersDelivered,
+} from '../store/maestro-decisions'
+import {
+  parseMaestroDecisionCallId,
+  maestroDecisionAnswerFrom,
+  renderMaestroDecisionAnswers,
+  type ChatDecisionAnswer,
+  type MaestroDecisionAnswerResult,
+} from '../../shared/maestro-decisions'
 import { assistantActionBudget } from '../assistant/action-budget'
 import type { ConversationDispatchSettings } from '../../shared/conversation-dispatch'
 import { admitMaestroReturns } from '../store/maestro-queue'
@@ -896,7 +921,8 @@ export interface ChatIpcDeps {
   emitStatus: (
     conversationId: string,
     status: ConversationStatus,
-    opts?: { silent?: boolean; maestroWorker?: boolean }
+    /** `quiet`: the transition asks nothing of the person, so nothing marks, sounds or notifies it. */
+    opts?: { silent?: boolean; maestroWorker?: boolean; quiet?: boolean }
   ) => void
 }
 
@@ -926,11 +952,84 @@ function queueDrainWebContents(conversationId: string): WebContents {
   return { isDestroyed: () => true, send: () => undefined } as unknown as WebContents
 }
 
+/**
+ * Conversations whose answers to pinned decisions could not start a turn of their own (no model, a hook refused them).
+ * They stay recorded and go with the person's next message, instead of failing again after every turn.
+ */
+const heldDecisionAnswers = new Set<string>()
+
+/** Answers to pinned Maestro decisions ready to start a turn. */
+export function hasDeliverableMaestroAnswers(conversationId: string): boolean {
+  return (
+    !heldDecisionAnswers.has(conversationId) &&
+    getConversation(conversationId)?.experience === 'maestro' &&
+    listUndeliveredMaestroAnswers(conversationId).length > 0
+  )
+}
+
+const DECISION_RETRY_MS = 250
+/** Refusals that say nothing against the answers: the slot was taken or released, or the person pressed Stop. */
+const keepsDecisionAnswers = (error: string | undefined) =>
+  error === 'busy' || error === 'review-active' || error === 'cancelled' || error === 'answers-delivered'
+
+/** Starts the person's turn that takes their answers to the agent. The admission marks them as delivered. */
+async function startDecisionAnswersTurn(
+  wc: WebContents,
+  conversationId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const t = tFor(getLocale(), 'prompts')
+  const text = listUndeliveredMaestroAnswers(conversationId)
+    .map(({ question, answer }) => {
+      const reply =
+        answer!.kind === 'delegate'
+          ? t('maestroDecision.delegate')
+          : answer!.kind === 'option'
+            ? answer!.label
+            : answer!.text
+      return `${question} → ${reply}`
+    })
+    .join('\n\n')
+  if (!text || !savedDeps) return { ok: false, error: 'answers-delivered' }
+  const result = await startSend(savedDeps, wc, conversationId, text, undefined, { decisionAnswersOnly: true })
+  if (!result.ok && !keepsDecisionAnswers(result.error)) heldDecisionAnswers.add(conversationId)
+  return result
+}
+
+/**
+ * Delivers the answers before anything that waits behind them, such as a worker's return. Needs a live window, like
+ * every turn another part of the app starts.
+ */
+export async function deliverMaestroAnswers(
+  conversationId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!savedDeps) return { ok: false, error: 'chat-unavailable' }
+  if (!getMainWebContents()) return { ok: false, error: 'desktop-window-unavailable' }
+  await drainChatQueue(conversationId)
+  return hasDeliverableMaestroAnswers(conversationId) ? { ok: false, error: 'busy' } : { ok: true }
+}
+
+/** Records the person's answer to a pinned decision and, when the conversation is free, takes it to the agent now. */
+export function answerMaestroDecision(input: {
+  decisionId: string
+  revision: number
+  answer: unknown
+  conversationId?: string
+}): MaestroDecisionAnswerResult {
+  const result = recordMaestroDecisionAnswer(input)
+  if (result.ok) {
+    const { conversationId } = result.decision
+    heldDecisionAnswers.delete(conversationId)
+    queueMicrotask(() => void drainChatQueue(conversationId))
+  }
+  return result
+}
+
 async function drainChatQueue(conversationId: string): Promise<void> {
   if (!savedDeps || chatDisposePromise || drainingMessageQueue.has(conversationId) || routingVoice.has(conversationId))
     return
   if (active.has(conversationId) || pendingConversationOperations.has(conversationId)) return
-  if (!chatMessageQueue.has(conversationId)) return
+  const answers = hasDeliverableMaestroAnswers(conversationId)
+  if (!chatMessageQueue.has(conversationId) && !answers) return
   if (!getConversation(conversationId)) {
     chatMessageQueue.failVoice(conversationId)
     chatMessageQueue.clear(conversationId)
@@ -938,11 +1037,34 @@ async function drainChatQueue(conversationId: string): Promise<void> {
     return
   }
   drainingMessageQueue.add(conversationId)
+  let retryLater = false
   try {
     if (active.has(conversationId) || pendingConversationOperations.has(conversationId)) return
+    const wc = queueDrainWebContents(conversationId)
+    if (answers) {
+      // Answers to pinned decisions go first: what the person typed later stays behind them.
+      const delivery = await startDecisionAnswersTurn(wc, conversationId).catch((error: unknown) => {
+        heldDecisionAnswers.add(conversationId)
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      })
+      if (!delivery.ok && heldDecisionAnswers.has(conversationId)) {
+        const event = { kind: 'error', message: delivery.error ?? 'send-failed' } as const
+        if (!wc.isDestroyed()) sendChatEvent(wc, `chat:delta:${conversationId}`, event)
+        else emitChatHost(conversationId, `chat:delta:${conversationId}`, event)
+      } else if (delivery.error === 'cancelled') {
+        // Stop: the answers wait for the next turn, as everything else the person stopped.
+        retryLater = true
+      } else if (!delivery.ok && hasDeliverableMaestroAnswers(conversationId)) {
+        // Another turn or a review took the conversation first: try again once it is free.
+        retryLater = true
+        void waitForConversationSlot(conversationId).then(() =>
+          setTimeout(() => void drainChatQueue(conversationId), DECISION_RETRY_MS)
+        )
+      }
+      return
+    }
     const head = chatMessageQueue.shift(conversationId)
     if (!head) return
-    const wc = queueDrainWebContents(conversationId)
     let result: { ok: boolean; error?: string }
     const cancellation = new AbortController()
     if (head.voice) routingVoice.set(conversationId, cancellation)
@@ -984,7 +1106,11 @@ async function drainChatQueue(conversationId: string): Promise<void> {
   } finally {
     drainingMessageQueue.delete(conversationId)
     // A refusal or a runner that finished before startSend returned must not strand the tail.
-    if (chatMessageQueue.has(conversationId) && !isChatConversationRunning(conversationId))
+    if (
+      !retryLater &&
+      (chatMessageQueue.has(conversationId) || hasDeliverableMaestroAnswers(conversationId)) &&
+      !isChatConversationRunning(conversationId)
+    )
       queueMicrotask(() => void drainChatQueue(conversationId))
   }
 }
@@ -2888,7 +3014,11 @@ export function convertMaestroConversationToStandard(conversationId: string): Ma
   }
 
   const converted = updateConversationExperience(conversationId, 'maestro', 'standard')
-  if (converted) return { ok: true }
+  if (converted) {
+    // A standard chat has no orchestrator to take an answer.
+    withdrawMaestroDecisions(conversationId, 'left-maestro')
+    return { ok: true }
+  }
   return getConversation(conversationId)
     ? { ok: false, error: 'not-maestro' }
     : { ok: false, error: 'invalid-conversation' }
@@ -3030,7 +3160,11 @@ export function replyChatPermission(requestId: string, reply: PermissionReply, m
 
 /** The person's answers to an ask_question card, as the window sends them (`chat:question-respond`). */
 export function replyChatQuestion(toolCallId: string, answers: string[][]): void {
-  getQuestionBroker().reply(toolCallId, answers)
+  // A pinned Maestro decision is answered as the question it is shown as on phones, by the assistant and by voice.
+  const pinned = parseMaestroDecisionCallId(toolCallId)
+  if (!pinned) return getQuestionBroker().reply(toolCallId, answers)
+  const decision = getMaestroDecision(pinned.decisionId)
+  if (decision) answerMaestroDecision({ ...pinned, answer: maestroDecisionAnswerFrom(decision, answers) })
 }
 
 /** What a conversation waits for from the person, read without the side effects of `chatRuntimeState`. */
@@ -4135,6 +4269,10 @@ interface StartSendOpts {
   modelFallback?: RootModelFallbackState
   /** Explicit Maestro orchestrator owning this worker turn (set for plan approve/revise turns and continuations). */
   maestroWorker?: { orchestratorConversationId: string }
+  /** The text only repeats the pinned decisions the person answered; the turn carries the answers themselves. */
+  decisionAnswersOnly?: boolean
+  /** Continuation of a Maestro orchestrator turn: it keeps the space and what the person was already told. */
+  maestroTurn?: MaestroTurnCarry
 }
 
 /** Announces a model switch to the conversation's window (the same channel as an account switch). */
@@ -4703,7 +4841,7 @@ async function startSendAttempt(
     // `/name args` at message start = skill INVOCATION: a dedicated part (UI chip) with its body
     // ALREADY expanded here (instructions + folder root + inventory). User text retains only the args, and
     // the skill body never appears in the transcript or draft.
-    const invocation = parseSkillInvocation(text)
+    const invocation = opts?.decisionAnswersOnly ? null : parseSkillInvocation(text)
     const invokedSkill = invocation ? await findEffectiveSkill(conv.cwd, conversationId, invocation.name) : null
     let messageText = text
     if (invocation && invokedSkill?.userInvocable) {
@@ -4775,7 +4913,25 @@ async function startSendAttempt(
             signal: operation.controller.signal,
           })
     if (turnMemory) for (const p of turnMemory.hiddenParts) parts.push(p)
-    const swarmPart = maestroSwarmStatePart(conversationId, turnBehavior)
+    // Answers to pinned decisions travel with the person's next message, whatever it is, and only once.
+    const carriedAnswers: ChatDecisionAnswer[] =
+      turnBehavior === 'maestro' && isHumanTurnAdmission(opts)
+        ? listUndeliveredMaestroAnswers(conversationId).map(({ id, key, question, answer }) => ({
+            decisionId: id,
+            key,
+            question,
+            answer: answer!,
+          }))
+        : []
+    // The answers went with a message the person sent meanwhile: there is nothing left to start a turn for.
+    if (opts?.decisionAnswersOnly && !carriedAnswers.length) return { ok: false, error: 'answers-delivered' }
+    if (carriedAnswers.length)
+      parts.push(hiddenTextPart('maestro-decisions.md', renderMaestroDecisionAnswers(carriedAnswers)))
+    const swarmPart = maestroSwarmStatePart(
+      conversationId,
+      turnBehavior,
+      carriedAnswers.map((answer) => answer.decisionId)
+    )
     if (swarmPart) parts.push(swarmPart)
 
     // Plugin hooks on the session's start and on each prompt, run by Maestrly for every model before the prompt is
@@ -5299,11 +5455,23 @@ async function startSendAttempt(
             },
           }
         : {}),
+      ...(opts?.decisionAnswersOnly ? { source: 'maestro-decision' as const } : {}),
+      ...(carriedAnswers.length ? { decisionAnswers: carriedAnswers } : {}),
       ...(turnMemory?.memoryContext ? { memoryContext: turnMemory.memoryContext } : {}),
       createdAt: Date.now(),
     }
     const returns = opts?.peerMessage?.maestroReturns
-    if (returns?.length) {
+    if (carriedAnswers.length) {
+      transaction(() => {
+        upsertChatMessage(admittedMessage)
+        markMaestroAnswersDelivered(
+          carriedAnswers.map((answer) => answer.decisionId),
+          userMessageId
+        )
+      })
+      heldDecisionAnswers.delete(conversationId)
+      notifyMaestroDecisionsChanged(conversationId)
+    } else if (returns?.length) {
       transaction(() => {
         upsertChatMessage(admittedMessage)
         admitMaestroReturns(
@@ -5326,6 +5494,19 @@ async function startSendAttempt(
     markReviewReportsDelivered(conversationId, reviewDeliveries)
     // Provenance is decided here, at admission, from how the turn entered — never from transcript roles.
     let maestroWorkerOrchestratorId: string | null = null
+    const orchestratorTurn: MaestroOrchestratorTurn | null =
+      turnBehavior === 'maestro'
+        ? {
+            token: run,
+            conversationId,
+            askedPerson: false,
+            // Only the returns of this swarm's workers are backstage; any other message still talks to the person.
+            space: returns?.length ? 'backstage' : 'conversation',
+            ...opts?.maestroTurn,
+            signal: controller.signal,
+          }
+        : null
+    if (orchestratorTurn) recordMaestroOrchestratorTurn(orchestratorTurn)
     if (isHumanTurnAdmission(opts)) {
       recordHumanTurnOrigin({
         token: run,
@@ -6270,8 +6451,10 @@ async function startSendAttempt(
           // The lifecycle callback must not alter the turn outcome.
         }
         updateConversationStatus(conversationId, status)
-        const statusOpts: { silent?: boolean; maestroWorker?: boolean } = {}
+        const statusOpts: { silent?: boolean; maestroWorker?: boolean; quiet?: boolean } = {}
         if (silentReady) statusOpts.silent = true
+        // The decision pinned in this turn already alerted the person, and stays pending in the inbox.
+        if (status === 'ready' && orchestratorTurn?.askedPerson) statusOpts.quiet = true
         if (maestroWorkerOrchestratorId) statusOpts.maestroWorker = true
         deps.emitStatus(conversationId, status, Object.keys(statusOpts).length > 0 ? statusOpts : undefined)
         if (controller.signal.aborted) {
@@ -6374,6 +6557,7 @@ async function startSendAttempt(
         clearHumanTurnOrigin(conversationId, run)
         clearLinkedTurnOrigin(conversationId, run)
         clearMaestroWorkerTurn(conversationId, run)
+        clearMaestroOrchestratorTurn(conversationId, run)
         assistantActionBudget.clear(`message:${userMessageId}`)
         turnSnapshot?.end(run.messageId || null)
         releaseCwdActivityOnce()
@@ -6392,6 +6576,7 @@ async function startSendAttempt(
           ...(maestroWorkerOrchestratorId
             ? { maestroWorker: { orchestratorConversationId: maestroWorkerOrchestratorId } }
             : {}),
+          ...(orchestratorTurn ? { maestroTurn: maestroTurnCarry(orchestratorTurn) } : {}),
         }
         releaseStrictSelection?.()
         // Model fallback: a continuation carries the frozen chain on; otherwise this attempt settles its circuits.
@@ -6496,6 +6681,7 @@ async function startSendAttempt(
     if (admittedRun) clearHumanTurnOrigin(conversationId, admittedRun)
     if (admittedRun) clearLinkedTurnOrigin(conversationId, admittedRun)
     if (admittedRun) clearMaestroWorkerTurn(conversationId, admittedRun)
+    if (admittedRun) clearMaestroOrchestratorTurn(conversationId, admittedRun)
     turnSnapshot?.end(admittedRun?.messageId || null)
     releaseCwdActivityOnce()
     if (admittedRun) {
@@ -11696,6 +11882,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
       // Await artifact rm INSIDE the reservation: releasing early would let an in-flight rm delete an image
       // just written by the next turn.
       await clearChatMessages(conversationId)
+      withdrawMaestroDecisions(conversationId, 'conversation-cleared')
       // The next turn starts a new plugin hook session from a clear.
       if (getConvUiPrefs(conversationId).hookSession)
         patchConvUiPrefs(conversationId, { hookSession: { cleared: true } })
@@ -12197,7 +12384,7 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
   )
   // ask_question (mark X): user answers (string[][]) → resolve the tool's blocked execute.
   deps.mon('chat:question-respond', (_e, toolCallId: string, answers: string[][]) => {
-    if (typeof toolCallId === 'string') getQuestionBroker().reply(toolCallId, Array.isArray(answers) ? answers : [])
+    if (typeof toolCallId === 'string') replyChatQuestion(toolCallId, Array.isArray(answers) ? answers : [])
   })
 }
 
@@ -12483,15 +12670,12 @@ export async function startConversationDispatchTurn(input: {
 
 /** Model-only framing for a turn started by another conversation; the bubble shows only what the agent wrote. */
 function conversationLinkFramingPart(text: string): MessagePart {
-  return {
-    type: 'file',
-    id: randomUUID(),
-    name: 'conversation-message.md',
-    mediaType: 'text/markdown',
-    kind: 'text',
-    data: text,
-    hidden: true,
-  }
+  return hiddenTextPart('conversation-message.md', text)
+}
+
+/** Text the model reads with a message and the transcript never shows. */
+function hiddenTextPart(name: string, text: string): MessagePart {
+  return { type: 'file', id: randomUUID(), name, mediaType: 'text/markdown', kind: 'text', data: text, hidden: true }
 }
 
 export interface ConversationPeerTurnInput {
@@ -12905,6 +13089,7 @@ export async function truncateConversationForResend(
   })
   if (!conversationOperationIsCurrent(conversationId, operation)) return { ok: false, error: 'busy' }
   cancelBackgroundJob(conversationId, false)
+  settleMaestroDecisionsBeforeCut(conversationId, original.seq)
   deleteChatMessagesFrom(conversationId, original.seq)
   // Editing a consumed mid-turn instruction also trims the assistant parts produced after it.
   if (

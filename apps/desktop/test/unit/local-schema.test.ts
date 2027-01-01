@@ -62,6 +62,7 @@ const LOCAL_TABLES = [
   'local_routine_proposals',
   'local_routine_runs',
   'local_routines',
+  'maestro_decisions',
   'maestro_queue_metadata',
   'maestro_queue_state',
   'maestro_swarm_tasks',

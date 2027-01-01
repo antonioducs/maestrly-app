@@ -44,6 +44,7 @@ import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
 import type { AppToolGroup } from '../../../shared/app-tool-groups'
 import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
+import { maestroQuestionRefusal } from '../maestro-decisions'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
 import { describeEphemeralToolMedia } from '../media-interpreter'
@@ -1627,6 +1628,8 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
           'Interactive user questions are unavailable in Maestro worker turns. Report missing decisions or blockers to the Maestro orchestrator in your final answer.'
         )
       }
+      const refusal = maestroQuestionRefusal(route.conversationId)
+      if (refusal) throw new Error(refusal)
       if (isBotMode() && questions.some((question) => question.isSecret)) {
         throw new Error('Secret questions are not supported in fleet bot mode. Continue without requesting secrets.')
       }

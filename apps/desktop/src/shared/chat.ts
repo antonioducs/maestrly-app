@@ -1020,8 +1020,10 @@ export interface ChatReviewLoopMeta {
  * `conversation-dispatch`: first message of a conversation started from another conversation (host-generated).
  * `conversation-message`: a message, report or result sent by the agent of another conversation (see `peer`).
  * `routine-run`: first message of a local routine run conversation (host-generated).
+ * `maestro-decision`: the person answered pinned Maestro decisions; the text only repeats `decisionAnswers`.
  */
-export type ChatMessageSource = 'maestrly-review' | 'conversation-dispatch' | 'conversation-message' | 'routine-run'
+export type ChatMessageSource =
+  'maestrly-review' | 'conversation-dispatch' | 'conversation-message' | 'routine-run' | 'maestro-decision'
 
 export interface ChatRoutineRunMeta {
   routineId: string
@@ -1089,6 +1091,8 @@ export interface ChatMessage {
   peer?: ChatMessagePeerOrigin
   /** Present with source `routine-run`. */
   routineRun?: ChatRoutineRunMeta
+  /** Pinned Maestro decisions this message answers, alone (source `maestro-decision`) or beside what was typed. */
+  decisionAnswers?: import('./maestro-decisions').ChatDecisionAnswer[]
   /** Trusted bot identity captured when this particular message was admitted by main. */
   botName?: string
   createdAt: number

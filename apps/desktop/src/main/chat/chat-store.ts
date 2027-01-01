@@ -32,6 +32,7 @@ import type {
 import { CHAT_BEHAVIORS, isChatBehavior } from '../../shared/chat-mode'
 import type { ChatBehavior } from '../../shared/conversation-experience'
 import { abortOpenToolParts, totalTokensOf, toolOutputImages, toolOutputMedia } from '../../shared/chat'
+import { parseChatDecisionAnswers } from '../../shared/maestro-decisions'
 import { parseChatReviewReport } from '../../shared/review'
 import { deleteConversationGeneratedImages, deleteGeneratedImages } from './generated-images'
 import { deleteAttachmentImages, deleteConversationAttachmentImages } from './attachment-artifacts'
@@ -104,6 +105,7 @@ interface MetaJson {
   source?: ChatMessage['source']
   peer?: ChatMessage['peer']
   routineRun?: ChatMessage['routineRun']
+  decisionAnswers?: ChatMessage['decisionAnswers']
   botName?: string
   finishReason?: string
   usage?: StoredChatUsage
@@ -501,11 +503,13 @@ function rowToMessage(r: any): StoredChatMessage {
     meta.source === 'maestrly-review' ||
     meta.source === 'conversation-dispatch' ||
     meta.source === 'conversation-message' ||
-    meta.source === 'routine-run'
+    meta.source === 'routine-run' ||
+    meta.source === 'maestro-decision'
       ? meta.source
       : undefined
   const peer = source === 'conversation-message' ? parsePeerOrigin(meta.peer) : undefined
   const routineRun = source === 'routine-run' ? parseRoutineRunMeta(meta.routineRun) : undefined
+  const decisionAnswers = parseChatDecisionAnswers(meta.decisionAnswers)
   const review = source === 'maestrly-review' ? parseChatReviewReport(meta.review) : undefined
   const mode = isChatBehavior(meta.mode) ? meta.mode : undefined
   const steering = parseSteering(meta.steering)
@@ -523,6 +527,7 @@ function rowToMessage(r: any): StoredChatMessage {
     ...(source ? { source } : {}),
     ...(peer ? { peer } : {}),
     ...(routineRun ? { routineRun } : {}),
+    ...(decisionAnswers ? { decisionAnswers } : {}),
     ...(typeof meta.botName === 'string' && meta.botName ? { botName: meta.botName.slice(0, 160) } : {}),
     finishReason: meta.finishReason,
     usage: parseStoredUsage(meta.usage),
@@ -551,6 +556,7 @@ function metaOf(m: StoredChatMessage): string {
   if (m.source) meta.source = m.source
   if (m.peer) meta.peer = m.peer
   if (m.routineRun) meta.routineRun = m.routineRun
+  if (m.decisionAnswers?.length) meta.decisionAnswers = m.decisionAnswers
   if (m.botName) meta.botName = m.botName.slice(0, 160)
   if (m.finishReason) meta.finishReason = m.finishReason
   if (m.usage) meta.usage = m.usage

@@ -57,6 +57,12 @@ export class ConversationNotices {
     return 'plan'
   }
 
+  /** A decision pinned without ending or holding the turn. */
+  question(conversationId: string): ConversationNoticeKind {
+    this.notify(conversationId, 'question')
+    return 'question'
+  }
+
   /** The owner saw the conversation: its mark was cleared. */
   seen(conversationId: string): void {
     this.deps.notices.dismiss(noticeKey(conversationId))

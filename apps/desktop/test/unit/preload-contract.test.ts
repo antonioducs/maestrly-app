@@ -487,7 +487,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(769)
+    expect(keys).toHaveLength(773)
     expect(keys.sort()).toMatchSnapshot()
   })
 
@@ -1820,6 +1820,20 @@ describe('preload API — chat pagination (#559)', () => {
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:set', 'c1', false)
     api.chatPoolRoutingSet('c1', true, 'builtin:fast')
     expect(invokeSpy).toHaveBeenLastCalledWith('chat:pool-routing:set', 'c1', true, 'builtin:fast')
+  })
+
+  it('Maestro decisions list, answer and follow what waits for the person', () => {
+    api.chatMaestroDecisions('c1')
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:maestro:decisions:list', 'c1')
+    api.chatMaestroOpenDecisions()
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:maestro:decisions:open')
+    const input = { conversationId: 'c1', decisionId: 'd1', revision: 2, answer: { kind: 'delegate' } }
+    api.chatMaestroDecisionAnswer(input)
+    expect(invokeSpy).toHaveBeenLastCalledWith('chat:maestro:decision:answer', input)
+    const off = api.onMaestroDecisionsChanged(vi.fn()) as () => void
+    expect(onSpy).toHaveBeenLastCalledWith('maestro:decisions-changed', expect.any(Function))
+    off()
+    expect(removeListenerSpy).toHaveBeenLastCalledWith('maestro:decisions-changed', onSpy.mock.calls.at(-1)?.[1])
   })
 
   it('Maestro configuration preserves global and conversation scope and argument order', () => {

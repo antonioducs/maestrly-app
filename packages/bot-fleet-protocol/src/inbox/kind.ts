@@ -5,11 +5,20 @@ export type InboxConversationStatus = string
 /** What an item of the notification center asks of the owner, or tells them. */
 export type InboxKind = 'question' | 'approval' | 'plan' | 'help' | 'error' | 'finished' | 'activity'
 
-/** What a conversation needs from the owner now, or what it told them unread; null when nothing. */
-export function conversationKind(status: InboxConversationStatus, planned: boolean, marked: boolean): InboxKind | null {
+/**
+ * What a conversation needs from the owner now, or what it told them unread; null when nothing. `deciding`: it keeps a
+ * decision pinned for the owner without holding its turn, so an unread failure still shows first.
+ */
+export function conversationKind(
+  status: InboxConversationStatus,
+  planned: boolean,
+  marked: boolean,
+  deciding = false
+): InboxKind | null {
   if (planned) return 'plan'
   if (status === 'asking') return 'question'
   if (status === 'waiting') return 'approval'
+  if (deciding && !(marked && status === 'error')) return 'question'
   if (marked) return status === 'error' ? 'error' : 'finished'
   return null
 }

@@ -33,6 +33,9 @@ describe('Maestro swarm IPC', () => {
     registerMaestroSwarmIpc({ mhandle: (channel, handler) => handlers.set(channel, handler) })
 
     expect([...handlers.keys()].sort()).toEqual([
+      'chat:maestro:decision:answer',
+      'chat:maestro:decisions:list',
+      'chat:maestro:decisions:open',
       'chat:maestro:queue:get',
       'chat:maestro:queue:pause',
       'chat:maestro:queue:resolve',

@@ -15,6 +15,8 @@ export interface ChatAttentionState {
   status: string
   marked: boolean
   hasPendingPlan: boolean
+  /** A pinned Maestro decision waits for the owner, whatever the conversation is doing. */
+  hasOpenDecision?: boolean
   /** False when archived, deleted, or a routine conversation (same filter as listConversationAttention). */
   eligible: boolean
   /** True when the conversation is an unarchived routine run. */
@@ -31,6 +33,8 @@ export interface ChatAttentionDeps {
   permissions: Emitter
   /** Questions the host's chats ask. */
   questions: Emitter
+  /** Decisions a Maestro conversation pinned for the owner without stopping. */
+  decisions?: Emitter
   /** Follows the status of the host's conversations; returns how to stop. */
   watchStatuses(listener: (conversationId: string, status: string, meta?: ChatAttentionStatusMeta) => void): () => void
   conversation(id: string): { name: string } | undefined
@@ -105,20 +109,27 @@ export function toFleetChatAttentionKind(kind: InboxKind | null): FleetChatAtten
 export function chatAttentionKindOf(
   status: string,
   hasPendingPlan: boolean,
-  marked: boolean
+  marked: boolean,
+  hasOpenDecision = false
 ): FleetChatAttentionKind | null {
-  return toFleetChatAttentionKind(conversationKind(status, hasPendingPlan, marked))
+  return toFleetChatAttentionKind(conversationKind(status, hasPendingPlan, marked, hasOpenDecision))
 }
 
 export function buildChatAttentionSnapshot(
   rows: ReadonlyArray<{ id: string; name: string; status: string; marked: boolean; at: number; routine?: boolean }>,
   hasPendingPlan: (id: string) => boolean,
-  extra: ReadonlyArray<FleetChatAttentionSnapshotItem> = []
+  extra: ReadonlyArray<FleetChatAttentionSnapshotItem> = [],
+  hasOpenDecision: (id: string) => boolean = () => false
 ): FleetChatAttentionSnapshotItem[] {
   const items: FleetChatAttentionSnapshotItem[] = []
   const seen = new Set<string>()
   for (const row of rows) {
-    const kind = chatAttentionKindOf(row.status, hasPendingPlan(row.id), row.routine ? false : row.marked)
+    const kind = chatAttentionKindOf(
+      row.status,
+      hasPendingPlan(row.id),
+      row.routine ? false : row.marked,
+      hasOpenDecision(row.id)
+    )
     if (!kind) continue
     seen.add(row.id)
     items.push({
@@ -160,7 +171,7 @@ export function createChatAttentionSync(deps: ChatAttentionDeps): ChatAttentionS
     const state = deps.conversationState(conversationId)
     if (state?.eligible) {
       routineNotices.delete(conversationId)
-      return chatAttentionKindOf(state.status, state.hasPendingPlan, state.marked)
+      return chatAttentionKindOf(state.status, state.hasPendingPlan, state.marked, state.hasOpenDecision)
     }
     if (state?.routine) {
       return (
@@ -243,6 +254,7 @@ export function createChatAttentionSync(deps: ChatAttentionDeps): ChatAttentionS
   }
   deps.permissions.on('asked', asked)
   deps.questions.on('asked', question)
+  deps.decisions?.on('asked', question)
   const stopStatuses = deps.watchStatuses((conversationId, status, meta) => {
     const previous = statuses.get(conversationId)
     statuses.set(conversationId, status)
@@ -276,6 +288,7 @@ export function createChatAttentionSync(deps: ChatAttentionDeps): ChatAttentionS
     stop: () => {
       deps.permissions.off('asked', asked)
       deps.questions.off('asked', question)
+      deps.decisions?.off('asked', question)
       stopStatuses()
       stopChanges?.()
       stopSeen?.()

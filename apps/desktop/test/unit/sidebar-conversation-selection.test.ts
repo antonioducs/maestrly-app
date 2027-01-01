@@ -432,6 +432,7 @@ describe('sidebar selection UI rendering & i18n', () => {
         attention: new Set(),
         activeId: null,
         pendingPlanIds: new Set(),
+        openDecisionIds: new Set(),
         onSelect: noop,
         renaming: null,
         setRenaming: noop,

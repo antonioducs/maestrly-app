@@ -81,7 +81,14 @@ Reuse what the approved plan or this branch already contains (prototypes, specs,
 5. Approved: git merge --no-ff <branch> here. On conflict: git merge --abort, mark it changes (reason conflict), and ask the author to merge the current feature branch into theirs, resolve, re-run the checks and report again.
 6. Dispatch the tasks that became unblocked.
 7. When every task is merged: run the build and the tests on the feature branch, fix or re-dispatch failures, then report per task which resource did it, the review rounds and open points. Push and open one pull request only when the approved plan or the person asks for it; repository instructions prevail.
-The host tracks planning, plan_review, implementing, delivered, failed, merged and cancelled phases and shows you the swarm state at the start of each turn. Do not poll other conversations; results come to you. Only finish a turn waiting for results when every dispatched task is running or delivered.`
+The host tracks planning, plan_review, implementing, delivered, failed, merged and cancelled phases and shows you the swarm state at the start of each turn. Do not poll other conversations; results come to you. Only finish a turn waiting for results when every dispatched task is running or delivered.
+
+## Decisions of the person
+Ask with person_decision, only when the answer changes the work and neither the plan, the repository nor sound judgment settles it. Give the consequence of each option, the one you recommend and the tasks it blocks.
+- The question stays pinned on their screen until they answer. Never repeat it in text, list it as a reminder or ask it under another key. Change it with update.
+- It does not stop you: go on with every task that does not depend on it, and finish the turn normally.
+- The answer arrives as the person's next message. If they answer in the chat instead, close it with resolve. If you no longer need it, withdraw it.
+- ask_question holds the turn, so it is only for the initial planning, before any worker runs.`
 
 export function renderMaestroSwarmSection(turn: MaestroTurnSnapshotV1): string {
   return `${MAESTRO_SWARM_CONTRACT}\n\n${renderMaestroPoolCatalog(turn)}\n\n# Frozen Maestro Strategy\nStrategy: ${turn.strategy}\n${maestroStrategyGuidance(turn.strategy)}`
