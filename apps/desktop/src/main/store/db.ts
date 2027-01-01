@@ -1277,6 +1277,31 @@ function initializeSchema(): void {
     // Target implementation mode preserved across restart while a worker's plan awaits orchestrator review.
     db.exec('ALTER TABLE maestro_swarm_tasks ADD COLUMN implement_mode TEXT;')
   }
+  // Decisions a Maestro orchestrator asked of the person: pinned until answered or closed, and an answer stays
+  // undelivered (no delivered_message_id) until a turn carries it, across restarts.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS maestro_decisions (
+      decision_id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      decision_key TEXT NOT NULL,
+      question TEXT NOT NULL,
+      reason TEXT,
+      options_json TEXT NOT NULL DEFAULT '[]',
+      recommended TEXT,
+      blocks_json TEXT NOT NULL DEFAULT '[]',
+      revision INTEGER NOT NULL DEFAULT 1,
+      state TEXT NOT NULL CHECK(state IN ('open','answered','resolved','withdrawn')),
+      answer_json TEXT,
+      note TEXT,
+      source_message_id TEXT,
+      delivered_message_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_maestro_decisions_open_key
+      ON maestro_decisions(conversation_id, decision_key) WHERE state = 'open';
+    CREATE INDEX IF NOT EXISTS idx_maestro_decisions_state ON maestro_decisions(conversation_id, state);
+  `)
   // Messages between conversations: sent by an agent, reported back to the conversation that gave the work, or a
   // final answer brought back on request. The journal makes a repeated send replay instead of delivering twice, keeps
   // queued deliveries across restarts, and links the two conversations for later turns.

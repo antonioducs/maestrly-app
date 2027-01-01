@@ -46,6 +46,11 @@ export interface MaestroSwarmTask {
   updatedAt: number
 }
 
+/** A worker has a turn for this task now, so its result is still to come. */
+export function isMaestroSwarmTaskRunning(task: Pick<MaestroSwarmTask, 'phase' | 'conversationId'>): boolean {
+  return task.conversationId !== null && (task.phase === 'implementing' || task.phase === 'planning')
+}
+
 export interface MaestroSwarmTaskUpdate {
   key: string
   title?: string

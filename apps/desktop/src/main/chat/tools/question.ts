@@ -6,6 +6,7 @@
  */
 import { z } from 'zod'
 import { defineTool } from './util'
+import { maestroQuestionRefusal } from '../maestro-decisions'
 import type { ChatQuestion } from '../../../shared/chat'
 
 const optionSchema = z.object({
@@ -43,6 +44,8 @@ export const questionTool = defineTool<typeof parameters, { answers: string[][] 
     '"Write your own answer" option; do not include "Other". Answers return as labels; multiSelect allows multiple answers.',
   parameters,
   execute: async (args, ctx) => {
+    const refusal = maestroQuestionRefusal(ctx.conversationId)
+    if (refusal) throw new Error(refusal)
     const answers = await ctx.askQuestion(args.questions as ChatQuestion[])
     return { answers }
   },

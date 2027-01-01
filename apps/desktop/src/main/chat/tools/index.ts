@@ -38,6 +38,8 @@ import { routineProposeTool } from './routine-propose'
 import { routineRunReportTool } from './routine-run-report'
 import { swarmUpdateTool } from './maestro-swarm'
 import { decideWorkerPlanTool } from './maestro-plan'
+import { personDecisionTool } from './person-decision'
+import { tellPersonTool } from './tell-person'
 import { boundText, type ToolContext, type ToolDef } from './util'
 import { chatToolOutputToAiSdkOutput, modelOutputToChatToolOutput } from '../tool-output'
 import type { ChatBehavior } from '../../../shared/conversation-experience'
@@ -87,6 +89,8 @@ export const ALL_TOOLS: ToolDef<any, any>[] = [
   routineRunReportTool,
   swarmUpdateTool,
   decideWorkerPlanTool,
+  personDecisionTool,
+  tellPersonTool,
 ]
 export const ALL_TOOL_NAMES = ALL_TOOLS.map((t) => t.name)
 
@@ -109,7 +113,7 @@ const OPT_IN_TOOL_NAMES = new Set<string>([
   ...ASSISTANT_TOOL_NAMES,
   // Local routine proposals (local chats) and run reports (run conversations).
   ...ROUTINE_TOOL_NAMES,
-  // Maestro orchestrator swarm board updates; enabled via enableConversationDispatchTools in Maestro mode.
+  // Maestro orchestrator swarm board, worker plans and pinned decisions; enabled via enableConversationDispatchTools in Maestro mode.
   ...MAESTRO_SWARM_TOOL_NAMES,
 ])
 

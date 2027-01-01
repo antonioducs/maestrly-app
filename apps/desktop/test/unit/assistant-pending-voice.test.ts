@@ -19,6 +19,8 @@ import { conversationDispatchRuntimeFor } from '../../src/main/chat/tools/conver
 import { clearHumanTurnOrigin, recordHumanTurnOrigin } from '../../src/main/chat/conversation-dispatch-authorization'
 import { createConversationDispatchService } from '../../src/main/conversation-dispatch-service'
 import { getConversation, getWorkspace, patchConvUiPrefs, listAllConversations } from '../../src/main/store'
+import { openMaestroDecision } from '../../src/main/chat/maestro-decisions'
+import { listUndeliveredMaestroAnswers } from '../../src/main/store/maestro-decisions'
 import type { PendingTarget } from '../../src/shared/assistant-pending'
 import type { ChatQuestion } from '../../src/shared/chat'
 
@@ -460,4 +462,35 @@ it('guards stale and expired confirmations briefly, without extending the guard 
   expect(d.couldBeReply('sim')).toBe(true)
   vi.advanceTimersByTime(10000)
   expect(d.couldBeReply('sim')).toBe(false)
+})
+
+it('lists a pinned Maestro decision as a question and answers it once, here and from another computer', async () => {
+  const maestro = makeConversation(makeWorkspace({ name: 'Shop' }).id, { name: 'Checkout', experience: 'maestro' }).id
+  const pin = (key: string) =>
+    openMaestroDecision(
+      maestro,
+      { key, question: `Assume ${key}?`, options: [{ label: 'No' }, { label: 'Yes' }], recommended: 'Yes' },
+      null
+    )
+  pin('BRL')
+  const [local] = localItems(maestro)
+  expect(local).toMatchObject({
+    itemId: expect.stringMatching(/^question:maestro-decision:/),
+    detail: { kind: 'question', fields: [{ question: 'Assume BRL?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+  })
+  expect((await remoteSnapshot(invoker.invoke, host)).map((item) => item.itemId)).toContain(local!.itemId)
+
+  const answer = { kind: 'question', answers: [['Yes']] } as const
+  const decide = () =>
+    decidePending({ version: 1, conversationId: maestro, itemId: local!.itemId, revision: local!.revision, answer })
+  expect(await decide()).toEqual({ version: 1, ok: true, revision: local!.revision })
+  expect(await decide()).toEqual({ version: 1, ok: false })
+  expect(localItems(maestro)).toEqual([])
+  expect(listUndeliveredMaestroAnswers(maestro)).toMatchObject([{ answer: { kind: 'option', label: 'Yes' } }])
+
+  pin('USD')
+  const [next] = localItems(maestro)
+  const target = { ...next!, ref: 'local:' + maestro, place: 'here' } as PendingTarget
+  expect(await applyPending(target, { kind: 'dismiss' }, () => true)).toBe('accepted')
+  expect(listUndeliveredMaestroAnswers(maestro).at(-1)).toMatchObject({ answer: { kind: 'delegate' } })
 })

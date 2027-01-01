@@ -81,8 +81,9 @@ export function makeAppHostApi(ipcRenderer: IpcTransport) {
       target: 'terminal' | 'finder' | 'vscode'
     ): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('open:external', scope, id, target),
 
-    onStatus: (cb: (payload: { agentId: string; status: string }) => void): (() => void) => {
-      const listener = (_event: unknown, payload: { agentId: string; status: string }) => cb(payload)
+    /** `quiet`: the transition asks nothing of the person and must not mark the conversation as unread. */
+    onStatus: (cb: (payload: { agentId: string; status: string; quiet?: boolean }) => void): (() => void) => {
+      const listener = (_event: unknown, payload: { agentId: string; status: string; quiet?: boolean }) => cb(payload)
       ipcRenderer.on('agent:status', listener)
       return () => ipcRenderer.removeListener('agent:status', listener)
     },

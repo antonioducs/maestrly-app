@@ -6,6 +6,7 @@ import { ipcRenderer } from 'electron'
 import type { AsrLanguage, AsrSupport, TranscribeError } from '../shared/asr'
 import type { DictationApiProvider, DictationConfig, DictationEngine } from '../shared/dictation'
 import { ARTIFACT_OPEN_REQUEST_CHANNEL, type ArtifactOpenRequest, parseArtifactOpenRequest } from '../shared/artifacts'
+import type { MaestroDecision, MaestroDecisionAnswer, MaestroDecisionAnswerResult } from '../shared/maestro-decisions'
 import type { IpcTransport } from './ipc-transport'
 import type { PoolRoutingState } from '../shared/pool-routing'
 import type { PluginScope } from '../shared/plugins'
@@ -46,6 +47,7 @@ import type {
   ChatMode,
   ChatReasoningEffort,
   ChatHistoryPage,
+  ChatHistoryPageRequest,
   ChatHistoryStats,
   ChatSearchHit,
   ChatSubscriptionAuthStatus,
@@ -430,6 +432,24 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
     ): Promise<MaestroQueueResolution> => ipcRenderer.invoke('chat:maestro:queue:resolve', id, messageIds, action),
     chatMaestroSwarmGet: (conversationId: string): Promise<MaestroSwarmTask[]> =>
       ipcRenderer.invoke('chat:maestro:swarm:get', conversationId),
+    /** Decisions pinned for the person in one conversation: open, or answered and still on their way to the agent. */
+    chatMaestroDecisions: (conversationId: string): Promise<MaestroDecision[]> =>
+      ipcRenderer.invoke('chat:maestro:decisions:list', conversationId),
+    /** Conversations with an open decision. */
+    chatMaestroOpenDecisions: (): Promise<string[]> => ipcRenderer.invoke('chat:maestro:decisions:open'),
+    chatMaestroDecisionAnswer: (input: {
+      conversationId: string
+      decisionId: string
+      revision: number
+      answer: MaestroDecisionAnswer
+    }): Promise<MaestroDecisionAnswerResult> => ipcRenderer.invoke('chat:maestro:decision:answer', input),
+    onMaestroDecisionsChanged: (
+      callback: (payload: { conversationId: string; open: boolean }) => void
+    ): (() => void) => {
+      const listener = (_event: unknown, payload: { conversationId: string; open: boolean }) => callback(payload)
+      ipcRenderer.on('maestro:decisions-changed', listener)
+      return () => ipcRenderer.removeListener('maestro:decisions-changed', listener)
+    },
     chatMaestroSwarmStop: (
       conversationId: string
     ): Promise<{ ok: true; stopped: number } | { ok: false; stopped: 0; error: 'invalid-conversation' }> =>
@@ -618,7 +638,7 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
 
     chatHistoryPage: (
       conversationId: string,
-      opts?: { beforeSeq?: number; aroundSeq?: number; limit?: number }
+      opts?: ChatHistoryPageRequest
     ): Promise<ChatHistoryPage> => ipcRenderer.invoke('chat:history:page', conversationId, opts),
 
     chatHistoryStats: (conversationId: string): Promise<ChatHistoryStats> =>

@@ -396,7 +396,13 @@ describe('Phase 10 inbox routine integration', () => {
     ]
     const convObs = conversationObservations(
       convs.map((conversation) => ({ conversation, place })),
-      { statuses: {}, attention: new Set(['conv-chat', 'conv-run-1']), pendingPlanIds: new Set(), liveAt: {} }
+      {
+        statuses: {},
+        attention: new Set(['conv-chat', 'conv-run-1']),
+        pendingPlanIds: new Set(),
+        openDecisionIds: new Set(),
+        liveAt: {},
+      }
     )
     expect(convObs.map((c) => c.key)).toEqual(['conversation:conv-chat'])
   })

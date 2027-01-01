@@ -40,6 +40,7 @@ type Emitter = {
 export interface PeerAttentionSource {
   permissions: Emitter
   questions: Emitter
+  decisions?: Emitter
   watchStatuses(listener: (conversationId: string, status: string, meta?: ChatAttentionStatusMeta) => void): () => void
   conversation(id: string): { name: string } | undefined
   listConversationsForAttention(): ReadonlyArray<{
@@ -52,6 +53,7 @@ export interface PeerAttentionSource {
   }>
   conversationState(id: string): ChatAttentionState | null
   hasPendingPlan(id: string): boolean
+  hasOpenDecision?(id: string): boolean
   routineRun(
     conversationId: string
   ): { notify: RoutineNotify; outcome: 'notable' | 'nothing_new' | 'done'; active: boolean } | null
@@ -109,7 +111,12 @@ export class PeerAttentionHub {
   start(): void {
     if (this.sync) return
     const { source } = this.deps
-    const initial = buildChatAttentionSnapshot(source.listConversationsForAttention(), source.hasPendingPlan)
+    const initial = buildChatAttentionSnapshot(
+      source.listConversationsForAttention(),
+      source.hasPendingPlan,
+      [],
+      source.hasOpenDecision
+    )
     this.entries.clear()
     for (const item of initial) {
       const entry = toEntry(item.conversationId, item.name, item.kind, item.at)
@@ -120,6 +127,7 @@ export class PeerAttentionHub {
     this.sync = createChatAttentionSync({
       permissions: source.permissions,
       questions: source.questions,
+      decisions: source.decisions,
       watchStatuses: source.watchStatuses,
       conversation: source.conversation,
       hasPendingPlan: source.hasPendingPlan,

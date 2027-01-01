@@ -1,7 +1,7 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Archive } from 'lucide-react'
-import type { HostId } from '../../../shared/host-key'
+import { type HostId, hostKey } from '../../../shared/host-key'
 import type { ConversationStatus } from '../../../shared/conversation'
 import {
   ALL_WORKSPACES,
@@ -9,15 +9,24 @@ import {
   useOrchestraMemberChanges,
   useOrchestraMemberDetail,
 } from '@/lib/use-orchestra'
-import { openOrchestraClose } from '@/lib/orchestra-events'
+import {
+  onOrchestraViewChange,
+  openOrchestraClose,
+  orchestraViewOf,
+  requestOrchestraView,
+} from '@/lib/orchestra-events'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { openConversationById } from '@/components/chat/ConversationDispatchCard'
+import { BackstagePanel } from './BackstagePanel'
 import { OrchestraListView, OrchestraMemberDetailView, type OrchestraMemberTab } from './OrchestraViews'
 
 export interface OrchestraPanelProps {
   hostId: HostId
   /** The root's id on its own host. */
   rootConversationId: string
+  /** The root orchestrates a swarm, so it has a backstage beside its agents. */
+  maestro: boolean
   /** Live statuses and pending plans by window key, as the shell tracks them for every host. */
   statuses: Readonly<Record<string, ConversationStatus>>
   pendingPlanIds: ReadonlySet<string>
@@ -27,8 +36,13 @@ export interface OrchestraPanelProps {
  * The Orchestra drawer tab: every conversation the root started, across the workspaces of its host, and one of them
  * read in place (its task, latest answer and changes) without leaving the chat.
  */
-export function OrchestraPanel({ hostId, rootConversationId, statuses, pendingPlanIds }: OrchestraPanelProps) {
+export function OrchestraPanel({ hostId, rootConversationId, maestro, statuses, pendingPlanIds }: OrchestraPanelProps) {
   const { t, i18n } = useTranslation('ui')
+  const key = hostKey(hostId, rootConversationId)
+  const request = useSyncExternalStore(onOrchestraViewChange, () => orchestraViewOf(key))
+  const view = request?.view ?? 'agents'
+  // A chat that left Maestro keeps the backstage it had, which its conversation still opens.
+  const switchable = maestro || view === 'backstage'
   const { group, members, loading, error, reload } = useOrchestraGroup(hostId, rootConversationId, {
     statuses,
     pendingPlanIds,
@@ -83,55 +97,92 @@ export function OrchestraPanel({ hostId, rootConversationId, statuses, pendingPl
       data-testid="orchestra-panel"
       className="absolute inset-0 flex flex-col"
       onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !selected || event.defaultPrevented) return
+        if (event.key !== 'Escape' || view !== 'agents' || !selected || event.defaultPrevented) return
         event.preventDefault()
         showList()
       }}
     >
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-5 [scrollbar-width:thin]">
-        <div className="mx-auto w-full max-w-2xl">
-          {selected ? (
-            <OrchestraMemberDetailView
-              member={selected}
-              tab={tab}
-              onTabChange={setTab}
-              onBack={showList}
-              onOpen={() => openConversationById(hostId, selected.conversationId)}
-              detail={detail.state}
-              onRetryDetail={detail.reload}
-              changes={selected.workspaceId ? changes.state : null}
-              onReloadChanges={changes.reload}
-              locale={i18n.language}
-            />
-          ) : (
-            <OrchestraListView
-              loading={loading}
-              error={error}
-              group={group}
-              members={members}
-              workspaceId={workspaceId}
-              onWorkspaceChange={setWorkspaceId}
-              showArchived={showArchived}
-              onToggleArchived={() => setShowArchived((value) => !value)}
-              onSelect={showMember}
-              onRetry={reload}
-            />
-          )}
-        </div>
-      </div>
-      {!selected && members.length > 0 && (
-        <div className="shrink-0 border-t border-border p-3">
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="orchestra-close-group"
-            className="mx-auto flex w-full max-w-2xl gap-1.5"
-            onClick={() => openOrchestraClose(hostId, rootConversationId)}
+      {switchable && (
+        <div className="shrink-0 px-4 pb-2 pt-3">
+          <div
+            role="group"
+            aria-label={t('orchestra.views.label')}
+            className="inline-flex rounded-lg bg-white/[0.035] p-0.5"
           >
-            <Archive aria-hidden="true" />
-            {t('orchestra.closeGroup')}
-          </Button>
+            {(['agents', 'backstage'] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                data-testid={`orchestra-view-${value}`}
+                aria-pressed={view === value}
+                onClick={() => requestOrchestraView(key, { view: value })}
+                className={cn(
+                  'rounded-md px-3 py-1 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                  view === value ? 'bg-white/[0.1] text-foreground' : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {t(`orchestra.views.${value}`)}
+              </button>
+            ))}
+          </div>
         </div>
+      )}
+      {view === 'backstage' ? (
+        <BackstagePanel hostId={hostId} conversationId={rootConversationId} request={request} />
+      ) : (
+        <>
+          <div
+            ref={scrollRef}
+            className={cn(
+              'min-h-0 flex-1 overflow-y-auto px-4 [scrollbar-width:thin]',
+              switchable ? 'pb-5 pt-2' : 'py-5'
+            )}
+          >
+            <div className="mx-auto w-full max-w-2xl">
+              {selected ? (
+                <OrchestraMemberDetailView
+                  member={selected}
+                  tab={tab}
+                  onTabChange={setTab}
+                  onBack={showList}
+                  onOpen={() => openConversationById(hostId, selected.conversationId)}
+                  detail={detail.state}
+                  onRetryDetail={detail.reload}
+                  changes={selected.workspaceId ? changes.state : null}
+                  onReloadChanges={changes.reload}
+                  locale={i18n.language}
+                />
+              ) : (
+                <OrchestraListView
+                  loading={loading}
+                  error={error}
+                  group={group}
+                  members={members}
+                  workspaceId={workspaceId}
+                  onWorkspaceChange={setWorkspaceId}
+                  showArchived={showArchived}
+                  onToggleArchived={() => setShowArchived((value) => !value)}
+                  onSelect={showMember}
+                  onRetry={reload}
+                />
+              )}
+            </div>
+          </div>
+          {!selected && members.length > 0 && (
+            <div className="shrink-0 border-t border-border p-3">
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="orchestra-close-group"
+                className="mx-auto flex w-full max-w-2xl gap-1.5"
+                onClick={() => openOrchestraClose(hostId, rootConversationId)}
+              >
+                <Archive aria-hidden="true" />
+                {t('orchestra.closeGroup')}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )

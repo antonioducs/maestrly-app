@@ -47,6 +47,7 @@ export interface InboxObservationSources {
   statuses: Readonly<Record<string, ConversationStatus>>
   attention: ReadonlySet<string>
   pendingPlanIds: ReadonlySet<string>
+  openDecisionIds: ReadonlySet<string>
   fleetServers: readonly FleetServerView[]
   /** Each paired server's bots, environments and requests, in the order of `fleetServers`. */
   fleetSnapshots: readonly FleetSnapshot[]
@@ -105,9 +106,10 @@ export function useInboxObservations(sources: InboxObservationSources): InboxObs
         statuses: sources.statuses,
         attention: sources.attention,
         pendingPlanIds: sources.pendingPlanIds,
+        openDecisionIds: sources.openDecisionIds,
         liveAt,
       }),
-    [conversations, sources.statuses, sources.attention, sources.pendingPlanIds, liveAt]
+    [conversations, sources.statuses, sources.attention, sources.pendingPlanIds, sources.openDecisionIds, liveAt]
   )
 
   const snapshots = useSameItems(sources.fleetSnapshots)

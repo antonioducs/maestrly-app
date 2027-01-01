@@ -66,6 +66,7 @@ import { OwnerMemoryView } from '@/components/fleet/OwnerMemoryView'
 import { CreateBotDialog } from '@/components/fleet/CreateBotDialog'
 import { useAgentStatuses } from '@/lib/use-agent-statuses'
 import { usePlans } from '@/lib/use-plans'
+import { useOpenMaestroDecisionIds } from '@/lib/use-maestro-decisions'
 import { ProjectSetupDialog } from '@/project-setup/ProjectSetupDialog'
 import { useProjectSetup, type ProjectSetupOptions } from '@/project-setup/use-project-setup'
 import { useConversationMigration } from '@/lib/use-conversation-migration'
@@ -675,6 +676,11 @@ function DesktopShell({
     () => new Set([...plan.pendingPlanIds, ...Object.values(remote).flatMap((shell) => [...shell.pendingPlanIds])]),
     [plan.pendingPlanIds, remote]
   )
+  const localOpenDecisionIds = useOpenMaestroDecisionIds()
+  const openDecisionIds = useMemo(
+    () => new Set([...localOpenDecisionIds, ...Object.values(remote).flatMap((shell) => [...shell.openDecisionIds])]),
+    [localOpenDecisionIds, remote]
+  )
 
   // The notifications center: what every host and server has for the owner, opened without leaving it.
   const inboxObservations = useInboxObservations({
@@ -685,6 +691,7 @@ function DesktopShell({
     statuses,
     attention,
     pendingPlanIds,
+    openDecisionIds,
     fleetServers: fleets.servers,
     fleetSnapshots: fleets.servers.map((server) => fleets.controller(server.id).state.snapshot),
     botMarks,
@@ -1367,6 +1374,7 @@ function DesktopShell({
               onOpenBotSettings={() => openSettings('fleet')}
               focusedWorkspaceId={focusedWorkspaceId}
               pendingPlanIds={pendingPlanIds}
+              openDecisionIds={openDecisionIds}
               showArchived={showArchived}
               onToggleArchived={() => setShowArchived((v) => !v)}
               onSelect={handleSidebarConversationSelect}
@@ -2119,6 +2127,7 @@ function DesktopShell({
                           key={active.id}
                           hostId={activeHostId}
                           rootConversationId={rawId(active.id)}
+                          maestro={active.experience === 'maestro'}
                           statuses={statuses}
                           pendingPlanIds={pendingPlanIds}
                         />

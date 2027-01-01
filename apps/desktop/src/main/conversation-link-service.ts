@@ -13,6 +13,7 @@ import { selectMaestroResultBatch } from './chat/maestro-result-batch'
 import { notifyMaestroSwarmChanged } from './chat/maestro-swarm'
 import { findMaestroSwarmTaskByConversation } from './store/maestro-swarm'
 import * as queue from './store/maestro-queue'
+import { isBackstageMessage, isPersonNote } from '../shared/maestro-backstage'
 import type { MaestroQueueAction } from '../shared/maestro-swarm'
 import type { ChatMode, InternalTurnOutcome } from '../shared/chat'
 import type { Conversation } from '../shared/conversation'
@@ -100,6 +101,14 @@ export interface ConversationLinkServiceDeps {
     conversationId: string,
     opts: { beforeSeq?: number; limit: number }
   ): { messages: SequencedChatMessage[]; hasMore: boolean }
+  /**
+   * Answers the person gave to pinned Maestro decisions that no turn carried yet. They go before every queued message:
+   * a worker's return never overtakes the person.
+   */
+  hasPersonAnswers?(conversationId: string): boolean
+  deliverPersonAnswers?(conversationId: string): Promise<{ ok: true } | { ok: false; error: string }>
+  /** Conversations whose answers were left undelivered by the previous run. */
+  conversationsWithPersonAnswers?(): string[]
   /** Resolves after `ms`, or early when `signal` aborts. */
   sleep(ms: number, signal?: AbortSignal): Promise<void>
   now(): number
@@ -112,6 +121,8 @@ export interface ConversationLinkServiceDeps {
     status: string
     planSubmitted?: boolean
   }): void
+  /** A worker's return could not start its turn and is not tried again. */
+  onReturnFailed?(input: { orchestratorId: string; reason: string }): void
   hasPendingMaestroPlan?(workerConversationId: string, orchestratorId: string): boolean
   rehydrateMaestroPendingPlans?(): void
 }
@@ -163,7 +174,7 @@ function sha256(...values: string[]): string {
 export interface TranscriptMessage {
   /** Absent for a remote computer's messages: its history pages do not number them. */
   seq?: number
-  message: Pick<StoredChatMessage, 'role' | 'parts' | 'internal' | 'peer' | 'executionScope'>
+  message: Pick<StoredChatMessage, 'role' | 'parts' | 'internal' | 'peer' | 'executionScope' | 'space'>
 }
 
 /**
@@ -185,7 +196,9 @@ export function transcriptFromMessages(
   let hasMore = false
   for (let index = messages.length - 1; index >= 0; index--) {
     const { seq, message } = messages[index]
-    if (message.internal || !isConversationContextMessage(message)) continue
+    // Backstage of a Maestro conversation is the orchestrator's own working room, not what it told anyone.
+    if (message.internal || isBackstageMessage(message)) continue
+    if (!isConversationContextMessage(message) && !isPersonNote(message)) continue
     const text = textOf(message)
     if (!text) continue
     const at = seq !== undefined ? { seq } : {}
@@ -501,7 +514,14 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
       queue.finishMaestroAttempt(ids, reason)
       notifyMaestroSwarmChanged(record.toConversationId)
       if (admitted) return 'delivered'
-      if (!retryable) return 'failed'
+      if (!retryable) {
+        try {
+          deps.onReturnFailed?.({ orchestratorId: record.toConversationId, reason: reason ?? 'unavailable' })
+        } catch {
+          // Hook failures must never break delivery.
+        }
+        return 'failed'
+      }
       return reason && UNAVAILABLE_ERRORS.has(reason) ? 'unavailable' : 'busy'
     }
     if (result.ok) {
@@ -531,8 +551,9 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     const run = Promise.resolve().then(async () => {
       try {
         let unavailable = 0
+        const answers = () => deps.hasPersonAnswers?.(to) === true
         for (;;) {
-          if (!ready(to)[0]) return
+          if (!answers() && !ready(to)[0]) return
           const changed = new Promise<boolean>((resolve) => wakeDrain.set(to, () => resolve(true)))
           try {
             if (await Promise.race([deps.waitForSlot(to), changed])) continue
@@ -544,8 +565,13 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
           // would start the same turn twice.
           const waiting = ready(to)
           const next = waiting[0]
-          if (!next) return
-          if ((await attempt(next, waiting)) !== 'unavailable') {
+          let outcome: Awaited<ReturnType<typeof attempt>>
+          if (answers()) {
+            const delivery = await deps.deliverPersonAnswers!(to)
+            outcome = !delivery.ok && UNAVAILABLE_ERRORS.has(delivery.error) ? 'unavailable' : 'delivered'
+          } else if (next) outcome = await attempt(next, waiting)
+          else return
+          if (outcome !== 'unavailable') {
             unavailable = 0
             continue
           }
@@ -926,7 +952,10 @@ export function createConversationLinkService(deps: ConversationLinkServiceDeps)
     for (const record of listPeerMessagesInPhases(['delivered']))
       if (record.reportBack)
         transitionPeerMessage(record.messageId, ['delivered'], 'failed', 'interrupted-before-result')
-    const targets = new Set(listPeerMessagesInPhases(['queued']).map((record) => record.toConversationId))
+    const targets = new Set([
+      ...listPeerMessagesInPhases(['queued']).map((record) => record.toConversationId),
+      ...(deps.conversationsWithPersonAnswers?.() ?? []),
+    ])
     for (const target of targets) enqueue(target)
   }
 
@@ -966,12 +995,13 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function buildDefaultConversationLinkService(): Promise<ConversationLinkService> {
-  const [store, chat, chatStore, i18n, maestroSwarm] = await Promise.all([
+  const [store, chat, chatStore, i18n, maestroSwarm, decisions] = await Promise.all([
     import('./store'),
     import('./chat/service'),
     import('./chat/chat-store'),
     import('./i18n'),
     import('./chat/maestro-swarm'),
+    import('./store/maestro-decisions'),
   ])
   return createConversationLinkService({
     getConversation: store.getConversation,
@@ -981,6 +1011,9 @@ async function buildDefaultConversationLinkService(): Promise<ConversationLinkSe
     startPeerTurn: chat.startConversationPeerTurn,
     trySteerAssistantMessage: chat.trySteerAssistantMessage,
     waitForSlot: chat.waitForChatConversationSlot,
+    hasPersonAnswers: chat.hasDeliverableMaestroAnswers,
+    deliverPersonAnswers: chat.deliverMaestroAnswers,
+    conversationsWithPersonAnswers: decisions.conversationsWithUndeliveredMaestroAnswers,
     messagesPage: (conversationId, opts) =>
       chatStore.listSequencedChatMessagesBefore(conversationId, opts.beforeSeq, opts.limit),
     sleep: abortableSleep,
@@ -992,6 +1025,7 @@ async function buildDefaultConversationLinkService(): Promise<ConversationLinkSe
         currentMode: chat.conversationChatMode(input.toConversationId),
       }),
     onResult: maestroSwarm.onSwarmWorkerResult,
+    onReturnFailed: ({ orchestratorId, reason }) => chat.reportMaestroReturnFailure(orchestratorId, reason),
     hasPendingMaestroPlan: (workerConversationId, orchestratorId) =>
       Boolean(maestroSwarm.ensureMaestroPendingPlan(orchestratorId, workerConversationId)),
     rehydrateMaestroPendingPlans: maestroSwarm.rehydrateMaestroPendingPlans,

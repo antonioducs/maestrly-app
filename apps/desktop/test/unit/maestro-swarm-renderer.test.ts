@@ -22,10 +22,13 @@ import {
   MaestroQueuePanel,
   type MaestroQueuePanelProps,
 } from '../../src/renderer/components/chat/MaestroQueuePanel'
+import { BackstageRunLine } from '../../src/renderer/components/chat/BackstageRunLine'
 import { MaestroActivityPillView } from '../../src/renderer/components/chat/MaestroActivityPill'
+import { BackstageHeader, BackstageTasks } from '../../src/renderer/components/orchestra/BackstagePanel'
 import { ChatWindowEnvironment } from '../../src/renderer/lib/chat-window-context'
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, values?: Record<string, unknown>) => (values ? `${key} ${JSON.stringify(values)}` : key),
     i18n: { language: 'en' },
@@ -145,39 +148,23 @@ afterEach(() => {
 })
 
 describe('Maestro swarm renderer contract', () => {
-  it('mounts the unified MaestroActivityPill in ChatView with subagentSessions and removes maestroRuns', () => {
+  it('mounts the swarm pill beside the subagents pill in ChatView, opening the backstage panel', () => {
     const view = readFileSync('src/renderer/components/chat/ChatView.tsx', 'utf8')
-    expect(view).toContain('<MaestroActivityPill conversationId={conversationId} subagentSessions={subagentSessions} />')
+    expect(view).toContain('<MaestroActivityPill conversationId={conversationId} />')
+    expect(view).toContain('<SubagentActivityPill sessions={subagentSessions} inline />')
     expect(view).not.toContain('maestroRuns')
-    expect(view).not.toContain('type MaestroRun')
-    expect(view).not.toContain("from './OrchestrationRun'")
-  })
-
-  it('implements the unified swarm + subagents activity pill with stop confirmation, tabs, and row navigation', () => {
     const pill = readFileSync('src/renderer/components/chat/MaestroActivityPill.tsx', 'utf8')
-    expect(pill).toContain('useMaestroSwarm(')
-    expect(pill).toContain('useMaestroQueue(')
-    expect(pill).toContain("t('maestro.swarm.title')")
-    expect(pill).toContain("t('maestro.swarm.progress'")
-    expect(pill).toContain("t('maestro.swarm.stop')")
-    expect(pill).toContain("t('maestro.swarm.confirmStop')")
-    expect(pill).toContain("t('maestro.swarm.subagents')")
-    expect(pill).toContain('ownerWindow.confirm(')
-    expect(pill).toContain('chatMaestroSwarmStop(')
-    expect(pill).toContain('openConversationById(')
-    expect(pill).toContain('SubagentActivityList')
-    expect(pill).toContain('MaestroQueuePanel')
-    expect(pill).toContain('maestro-queue-tab')
-    expect(pill).toContain('maestro-history-tab')
-    expect(pill).toContain('right-[max(0.75rem,calc((100%_-_var(--container-3xl))/2))]')
-    expect(pill).not.toContain('OrchestrationGroups')
-    expect(pill).not.toContain('maestro.run.')
+    expect(pill).toContain("openOrchestraPanel(hostId, conversationId, { view: 'backstage' })")
+    expect(pill).toContain('focusSource()')
   })
 
-  it('extracts SubagentActivityList from SubagentActivityPill for reuse by both pills', () => {
-    const subagentPill = readFileSync('src/renderer/components/chat/SubagentActivityPill.tsx', 'utf8')
-    expect(subagentPill).toContain('export function SubagentActivityList(')
-    expect(subagentPill).toContain('<SubagentActivityList')
+  it('keeps every swarm control in the backstage panel: stop with confirmation, queue, history and row navigation', () => {
+    const panel = readFileSync('src/renderer/components/orchestra/BackstagePanel.tsx', 'utf8')
+    expect(panel).toContain("window.confirm(t('maestro.swarm.confirmStop'))")
+    expect(panel).toContain('api.chatMaestroSwarmStop(conversationId)')
+    expect(panel).toContain('<MaestroQueuePanel')
+    expect(panel).toContain('openConversationById(hostId, id)')
+    expect(panel).toContain("const TABS: readonly BackstageTab[] = ['activity', 'tasks', 'queue', 'history']")
   })
 
   it('provides useMaestroSwarm, useMaestroSwarmPhases, and useMaestroQueue hooks wired to host APIs', () => {
@@ -210,9 +197,6 @@ describe('Maestro swarm renderer contract', () => {
     const requiredKeys: Record<string, { en: string; ptBR: string }> = {
       'maestro.swarm.title': { en: 'Swarm', ptBR: 'Swarm' },
       'maestro.swarm.progress': { en: '{{merged}}/{{total}} merged', ptBR: '{{merged}}/{{total}} integradas' },
-      'maestro.swarm.subagents': { en: 'Subagents', ptBR: 'Subagentes' },
-      'maestro.swarm.subagentsCount_one': { en: '{{count}} subagent', ptBR: '{{count}} subagente' },
-      'maestro.swarm.subagentsCount_other': { en: '{{count}} subagents', ptBR: '{{count}} subagentes' },
       'maestro.swarm.stop': { en: 'Stop swarm', ptBR: 'Parar swarm' },
       'maestro.swarm.confirmStop': {
         en: 'Stop the orchestrator and every running worker conversation?',
@@ -230,9 +214,12 @@ describe('Maestro swarm renderer contract', () => {
       'maestro.swarm.phase.blocked': { en: 'blocked', ptBR: 'bloqueado' },
       'maestro.swarm.phase.failed': { en: 'failed', ptBR: 'falhou' },
       'maestro.swarm.phase.cancelled': { en: 'cancelled', ptBR: 'cancelado' },
-      'maestro.swarm.tabs.agents': { en: 'Agents', ptBR: 'Agentes' },
-      'maestro.swarm.tabs.queue': { en: 'Queue', ptBR: 'Fila' },
-      'maestro.swarm.tabs.history': { en: 'History', ptBR: 'Histórico' },
+      'maestro.backstage.tabs.activity': { en: 'Activity', ptBR: 'Atividade' },
+      'maestro.backstage.tabs.tasks': { en: 'Tasks', ptBR: 'Tarefas' },
+      'maestro.backstage.tabs.queue': { en: 'Queue', ptBR: 'Fila' },
+      'maestro.backstage.tabs.history': { en: 'History', ptBR: 'Histórico' },
+      'maestro.backstage.returns_other': { en: '{{count}} results handled', ptBR: '{{count}} retornos tratados' },
+      'maestro.backstage.merged_other': { en: '{{count}} merged', ptBR: '{{count}} integrados' },
       'maestro.queue.pause': { en: 'Pause', ptBR: 'Pausar' },
       'maestro.queue.resume': { en: 'Resume', ptBR: 'Retomar' },
       'maestro.queue.cancelSelected': { en: 'Cancel selected', ptBR: 'Cancelar selecionados' },
@@ -671,187 +658,70 @@ describe('MaestroQueuePanel rendering & helpers', () => {
   })
 })
 
-describe('MaestroActivityPillView tabs and closed indicator', () => {
-  it('stays accessible after completion even when only history exists', () => {
-    const html = plain(
+describe('MaestroActivityPillView', () => {
+  const pill = (props: Partial<Parameters<typeof MaestroActivityPillView>[0]>) =>
+    plain(
       renderToStaticMarkup(
         createElement(MaestroActivityPillView, {
           tasks: [],
-          subagentSessions: [],
-          queue: {
-            ...EMPTY_MAESTRO_QUEUE_STATE,
-            history: 4,
-          },
-          open: false,
-          activeTab: 'history',
-          stopping: false,
-          now: 1_700_000_000_000,
-          selectedIds: new Set<string>(),
-          expandedIds: new Set<string>(),
-          notice: null,
-          confirmingDismiss: false,
-          onToggleOpen: vi.fn(),
-          onClose: vi.fn(),
-          onSelectTab: vi.fn(),
-          onStopSwarm: vi.fn(),
-          onOpenConversation: vi.fn(),
-          onToggleSelect: vi.fn(),
-          onToggleSelectAll: vi.fn(),
-          onToggleExpand: vi.fn(),
-          onTogglePause: vi.fn(),
-          onCancelItems: vi.fn(),
-          onRequestDismissMerged: vi.fn(),
-          onCancelDismissMerged: vi.fn(),
-          onConfirmDismissMerged: vi.fn(),
-          onDismissNotice: vi.fn(),
-          onLoadMore: vi.fn(),
-          onRetry: vi.fn(),
-        })
-      )
-    )
-
-    expect(html).not.toBe('')
-    expect(html).toContain('aria-expanded="false"')
-    expect(html).toContain('maestro.swarm.pillHistory {"count":4}')
-  })
-
-  it('shows pending count and paused state on the closed indicator and renders Agents/Queue/History tabs when open', () => {
-    const tasks = [makeTask({ key: 'a', title: 'Task Alpha', phase: 'implementing' })]
-    const closedHtml = plain(
-      renderToStaticMarkup(
-        createElement(MaestroActivityPillView, {
-          tasks,
-          subagentSessions: [],
-          queue: {
-            ...EMPTY_MAESTRO_QUEUE_STATE,
-            paused: true,
-            pending: 3,
-            history: 2,
-          },
-          open: false,
-          activeTab: 'agents',
-          stopping: false,
-          now: 1_700_000_000_000,
-          selectedIds: new Set<string>(),
-          expandedIds: new Set<string>(),
-          notice: null,
-          confirmingDismiss: false,
-          onToggleOpen: vi.fn(),
-          onClose: vi.fn(),
-          onSelectTab: vi.fn(),
-          onStopSwarm: vi.fn(),
-          onOpenConversation: vi.fn(),
-          onToggleSelect: vi.fn(),
-          onToggleSelectAll: vi.fn(),
-          onToggleExpand: vi.fn(),
-          onTogglePause: vi.fn(),
-          onCancelItems: vi.fn(),
-          onRequestDismissMerged: vi.fn(),
-          onCancelDismissMerged: vi.fn(),
-          onConfirmDismissMerged: vi.fn(),
-          onDismissNotice: vi.fn(),
-          onLoadMore: vi.fn(),
-          onRetry: vi.fn(),
-        })
-      )
-    )
-
-    expect(closedHtml).toContain('maestro.swarm.title')
-    expect(closedHtml).toContain('maestro.swarm.progress {"merged":0,"total":1}')
-    expect(closedHtml).toContain('maestro.swarm.pillPending {"count":3}')
-    expect(closedHtml).toContain('maestro.swarm.pillPaused')
-
-    const openHtml = plain(
-      renderToStaticMarkup(
-        createElement(MaestroActivityPillView, {
-          tasks,
-          subagentSessions: [],
-          queue: {
-            ...EMPTY_MAESTRO_QUEUE_STATE,
-            paused: true,
-            pending: 3,
-            history: 2,
-          },
-          open: true,
-          activeTab: 'agents',
-          stopping: false,
-          now: 1_700_000_000_000,
-          selectedIds: new Set<string>(),
-          expandedIds: new Set<string>(),
-          notice: null,
-          confirmingDismiss: false,
-          onToggleOpen: vi.fn(),
-          onClose: vi.fn(),
-          onSelectTab: vi.fn(),
-          onStopSwarm: vi.fn(),
-          onOpenConversation: vi.fn(),
-          onToggleSelect: vi.fn(),
-          onToggleSelectAll: vi.fn(),
-          onToggleExpand: vi.fn(),
-          onTogglePause: vi.fn(),
-          onCancelItems: vi.fn(),
-          onRequestDismissMerged: vi.fn(),
-          onCancelDismissMerged: vi.fn(),
-          onConfirmDismissMerged: vi.fn(),
-          onDismissNotice: vi.fn(),
-          onLoadMore: vi.fn(),
-          onRetry: vi.fn(),
-        })
-      )
-    )
-
-    expect(openHtml).toContain('role="tablist"')
-    expect(openHtml).toContain('data-testid="maestro-queue-tab"')
-    expect(openHtml).toContain('data-testid="maestro-history-tab"')
-    expect(openHtml).toContain('maestro.swarm.stop')
-    expect(openHtml).toContain('Task Alpha')
-  })
-
-  it('treats planning tasks as active (showing Stop swarm) and excludes cancelled tasks from progress denominator', () => {
-    const tasks = [
-      makeTask({ key: 'a', title: 'Task Planning', phase: 'planning' }),
-      makeTask({ key: 'b', title: 'Task Plan Review', phase: 'plan_review' }),
-      makeTask({ key: 'c', title: 'Task Merged', phase: 'merged' }),
-      makeTask({ key: 'd', title: 'Task Cancelled', phase: 'cancelled' }),
-    ]
-    const html = plain(
-      renderToStaticMarkup(
-        createElement(MaestroActivityPillView, {
-          tasks,
-          subagentSessions: [],
           queue: EMPTY_MAESTRO_QUEUE_STATE,
-          open: true,
-          activeTab: 'agents',
-          stopping: false,
-          now: 1_700_000_000_000,
-          selectedIds: new Set<string>(),
-          expandedIds: new Set<string>(),
-          notice: null,
-          confirmingDismiss: false,
-          onToggleOpen: vi.fn(),
-          onClose: vi.fn(),
-          onSelectTab: vi.fn(),
-          onStopSwarm: vi.fn(),
-          onOpenConversation: vi.fn(),
-          onToggleSelect: vi.fn(),
-          onToggleSelectAll: vi.fn(),
-          onToggleExpand: vi.fn(),
-          onTogglePause: vi.fn(),
-          onCancelItems: vi.fn(),
-          onRequestDismissMerged: vi.fn(),
-          onCancelDismissMerged: vi.fn(),
-          onConfirmDismissMerged: vi.fn(),
-          onDismissNotice: vi.fn(),
-          onLoadMore: vi.fn(),
-          onRetry: vi.fn(),
+          onOpen: vi.fn(),
+          ...props,
         })
       )
     )
 
-    expect(html).toContain('maestro.swarm.stop')
-    expect(html).toContain('maestro.swarm.progress {"merged":1,"total":3}')
-    expect(html).toContain('maestro.swarm.phase.planning')
-    expect(html).toContain('maestro.swarm.phase.plan_review')
-    expect(html).toContain('maestro.swarm.phase.cancelled')
+  it('is absent without a swarm, and stays after completion even when only history exists', () => {
+    expect(pill({})).toBe('')
+    expect(pill({ queue: { ...EMPTY_MAESTRO_QUEUE_STATE, history: 4 } })).toContain(
+      'maestro.swarm.pillHistory {"count":4}'
+    )
+  })
+
+  it('shows progress, pending returns and a paused queue', () => {
+    const html = pill({
+      tasks: [makeTask({ key: 'a', title: 'Task Alpha', phase: 'implementing' })],
+      queue: { ...EMPTY_MAESTRO_QUEUE_STATE, paused: true, pending: 3, history: 2 },
+    })
+    expect(html).toContain('maestro.swarm.progress {"merged":0,"total":1}')
+    expect(html).toContain('maestro.swarm.pillPending {"count":3}')
+    expect(html).toContain('maestro.swarm.pillPaused')
+  })
+})
+
+describe('Backstage panel pieces', () => {
+  const tasks = [
+    makeTask({ key: 'a', title: 'Task Planning', phase: 'planning' }),
+    makeTask({ key: 'b', title: 'Task Plan Review', phase: 'plan_review' }),
+    makeTask({ key: 'c', title: 'Task Merged', phase: 'merged' }),
+    makeTask({ key: 'd', title: 'Task Cancelled', phase: 'cancelled', conversationId: null }),
+  ]
+
+  it('offers to stop while a worker plans or implements, and leaves cancelled tasks out of the progress', () => {
+    const header = (list: MaestroSwarmTask[]) =>
+      plain(renderToStaticMarkup(createElement(BackstageHeader, { tasks: list, stopping: false, onStop: vi.fn() })))
+    expect(header(tasks)).toContain('maestro.swarm.stop')
+    expect(header(tasks)).toContain('maestro.swarm.progress {"merged":1,"total":3}')
+    expect(header(tasks.slice(1))).not.toContain('maestro.swarm.stop')
+    expect(header([])).toBe('')
+  })
+
+  it('lists every task with its phase, and opens those that have a conversation', () => {
+    const html = plain(
+      renderToStaticMarkup(createElement(BackstageTasks, { tasks, onOpenConversation: vi.fn() }))
+    )
+    for (const phase of ['planning', 'plan_review', 'merged', 'cancelled'])
+      expect(html).toContain(`maestro.swarm.phase.${phase}`)
+    expect(html.match(/<button/g)).toHaveLength(3)
+  })
+
+  it('tells a stretch of backstage work in one line', () => {
+    const line = (props: Partial<Parameters<typeof BackstageRunLine>[0]>) =>
+      plain(renderToStaticMarkup(createElement(BackstageRunLine, { run: null, live: false, onOpen: vi.fn(), ...props })))
+    const run = { afterMessageId: 'm', firstMessageId: 'x', firstSeq: 1, lastSeq: 9, returns: 3, merged: 2 }
+    expect(line({ run })).toContain('maestro.backstage.returns {"count":3}, maestro.backstage.merged {"count":2}')
+    expect(line({ run: { ...run, returns: 1, merged: 0 } })).not.toContain('maestro.backstage.merged')
+    expect(line({ run, live: true })).toContain('maestro.backstage.working · maestro.backstage.returnsSoFar {"count":3}')
+    expect(line({ live: true })).toContain('data-live="true"')
   })
 })

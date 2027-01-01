@@ -35,6 +35,7 @@ import {
 } from './chat-attention'
 import type { HostBotAccess } from './bot-access'
 import { getChatPermissionBroker, getChatQuestionBroker } from '../../chat/service'
+import { hasOpenMaestroDecision, maestroDecisionEvents } from '../../chat/maestro-decisions'
 import { getPending as getPendingPlan, observePlanEvents } from '../../plan-broker'
 import { getRoutine, getRoutineHealthSummary, getRun } from '../../routines/store'
 import { observeConversationChanges } from '../../workspace-service'
@@ -160,11 +161,13 @@ export async function startServerHostMode(window: BrowserWindow, deps: ServerHos
       const plan = getPendingPlan(id)
       return plan !== null && !plan.managedByMaestro
     }
-    const baseSnapshot = () => buildChatAttentionSnapshot(listConversationsForAttention(), hasUserPendingPlan)
+    const baseSnapshot = () =>
+      buildChatAttentionSnapshot(listConversationsForAttention(), hasUserPendingPlan, [], hasOpenMaestroDecision)
     // What the chats need from the owner goes to the gateway, which notifies the owner's phones.
     const attention = createChatAttentionSync({
       permissions: getChatPermissionBroker(),
       questions: getChatQuestionBroker(),
+      decisions: maestroDecisionEvents,
       watchStatuses: deps.watchStatuses,
       conversation: (id) => getConversation(id),
       hasPendingPlan: hasUserPendingPlan,
@@ -190,6 +193,7 @@ export async function startServerHostMode(window: BrowserWindow, deps: ServerHos
           status: state.status,
           marked: state.marked,
           hasPendingPlan: hasUserPendingPlan(id),
+          hasOpenDecision: hasOpenMaestroDecision(id),
           eligible: !state.archived && !state.routine,
           routine: !state.archived && state.routine,
         }
@@ -207,7 +211,12 @@ export async function startServerHostMode(window: BrowserWindow, deps: ServerHos
       watchSeen: deps.watchAttentionSeen,
     })
     const snapshot = () =>
-      buildChatAttentionSnapshot(listConversationsForAttention(), hasUserPendingPlan, attention.routineSnapshot())
+      buildChatAttentionSnapshot(
+        listConversationsForAttention(),
+        hasUserPendingPlan,
+        attention.routineSnapshot(),
+        hasOpenMaestroDecision
+      )
     // Computers move files of the host's folders, and read the copies it makes of PDF attachments for them.
     const hostFiles = new HostFiles({
       roots: () => hostFsRoots().map((root) => root.path),

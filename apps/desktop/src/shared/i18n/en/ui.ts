@@ -1850,6 +1850,7 @@ export default {
     deleteGroup: 'Delete group',
     attentionTitle: 'Finished in the background — needs your attention (disappears when you open it)',
     planWaiting: 'Plan waiting for review',
+    decisionWaiting: 'Decision waiting for you',
     statusError: 'The last response failed or was interrupted. Open the conversation to see what happened.',
     statusWaiting: 'Waiting for your approval. Open the conversation to allow or deny it.',
     worktreeTitle: 'Isolated worktree (its own branch, outside the project folder)',
@@ -2390,6 +2391,11 @@ export default {
 
   orchestra: {
     tab: 'Orchestra',
+    views: {
+      label: 'What to show',
+      agents: 'Agents',
+      backstage: 'Backstage',
+    },
     header: {
       label: 'Orchestra',
       count_zero: 'no agents',

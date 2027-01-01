@@ -216,6 +216,7 @@ interface Props {
 
   focusedWorkspaceId: string | null
   pendingPlanIds: Set<string>
+  openDecisionIds: ReadonlySet<string>
 
   showArchived: boolean
   onToggleArchived: () => void
@@ -322,6 +323,7 @@ export function Sidebar({
   onOpenBotSettings,
   focusedWorkspaceId,
   pendingPlanIds,
+  openDecisionIds,
   showArchived,
   onToggleArchived,
   onSelect,
@@ -879,6 +881,7 @@ export function Sidebar({
     attention,
     activeId,
     pendingPlanIds,
+    openDecisionIds,
     onSelect,
     findConversation,
     renaming,

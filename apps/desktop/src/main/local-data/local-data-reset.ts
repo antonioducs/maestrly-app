@@ -149,6 +149,7 @@ export async function resetLocalAppData(deps: LocalDataResetDeps): Promise<void>
         'maestro_queue_metadata',
         'maestro_queue_state',
         'maestro_swarm_tasks',
+        'maestro_decisions',
         'conversation_peer_messages',
         'conversation_dispatches',
         'workspace_creations',

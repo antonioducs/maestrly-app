@@ -230,6 +230,7 @@ import {
 } from './chat/service'
 import { setConversationMaestroConfig } from './chat/maestro-config'
 import { setMaestroSwarmListener } from './chat/maestro-swarm'
+import { hasOpenMaestroDecision, maestroDecisionEvents, type MaestroDecisionEvent } from './chat/maestro-decisions'
 import { emitChatHost } from './chat/host-events'
 import { registerMaestroSwarmIpc } from './chat/maestro-swarm-ipc'
 import { resolveMaestroStrategyProfile, setLastUsedMaestroStrategyProfile } from './chat/maestro-strategy-profiles'
@@ -816,6 +817,8 @@ function broadcastStatus(payload: {
     ...(payload.alert !== undefined || isRoutineRun || suppressAttention
       ? { alert: isRoutineRun || suppressAttention ? false : payload.alert }
       : {}),
+    // Windows mark an ended turn as unread on their own: this one is not news.
+    ...(suppressAttention ? { quiet: true } : {}),
   }
   sendToWindow('agent:status', outgoing)
   if (assistantWindow?.conversationId() === payload.agentId) assistantWindow.send('agent:status', outgoing)
@@ -1241,7 +1244,8 @@ function registerIpc(): void {
 
     emitStatus: (conversationId, status, opts) => {
       const maestroWorker = opts?.maestroWorker === true
-      const suppressAttention = shouldSuppressMaestroWorkerStatus(status, maestroWorker, getMaestroWorkerAlerts())
+      const suppressAttention =
+        opts?.quiet === true || shouldSuppressMaestroWorkerStatus(status, maestroWorker, getMaestroWorkerAlerts())
       const silent = opts?.silent === true || suppressAttention
       const transitionOpts =
         maestroWorker || suppressAttention
@@ -1261,6 +1265,20 @@ function registerIpc(): void {
   setMaestroSwarmListener((conversationId) => {
     broadcast('maestro:swarm-changed', { conversationId })
     emitChatHost(conversationId, 'maestro:swarm-changed', { conversationId })
+  })
+  maestroDecisionEvents.on('changed', ({ conversationId }: MaestroDecisionEvent) => {
+    const payload = { conversationId, open: hasOpenMaestroDecision(conversationId) }
+    broadcast('maestro:decisions-changed', payload)
+    emitChatHost(conversationId, 'maestro:decisions-changed', payload)
+    // Phones and connected computers follow what waits for the owner, not only status changes.
+    notifyAttentionChange(conversationId)
+  })
+  maestroDecisionEvents.on('asked', ({ conversationId, decisionId }: MaestroDecisionEvent) => {
+    registry.playQuestionSound(conversationId)
+    if (markConversationAttention(conversationId))
+      sendToWindow('conversation:attention', { conversationId, attention: true })
+    appNotifications?.conversations.question(conversationId)
+    broadcast('maestro:decision-asked', { conversationId, decisionId })
   })
   registerPluginIpc(reg)
   registerMcpOAuthIpc(reg, {
@@ -1824,6 +1842,8 @@ app.whenReady().then(async () => {
       attention: {
         permissions: getChatPermissionBroker(),
         questions: getChatQuestionBroker(),
+        decisions: maestroDecisionEvents,
+        hasOpenDecision: hasOpenMaestroDecision,
         watchStatuses: (listener) => {
           const onStatus = ({
             agentId,
@@ -1847,6 +1867,7 @@ app.whenReady().then(async () => {
             status: state.status,
             marked: state.marked,
             hasPendingPlan: plan !== null && !plan.managedByMaestro,
+            hasOpenDecision: hasOpenMaestroDecision(id),
             eligible: !state.archived && !state.routine,
             routine: !state.archived && state.routine,
           }

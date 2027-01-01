@@ -25,6 +25,7 @@ import {
   type MessagePart,
 } from '../../../shared/chat'
 import { expandGenUiPreviews, genUiPreviewsOf } from '../../../shared/genui-widget'
+import { isRefusedMaestroQuestion } from '../../../shared/maestro-decisions'
 import { interleaveConsumedSteering } from '../../../shared/steering-timeline'
 import type { PermissionRequest } from '../../chat/permission'
 import {
@@ -408,8 +409,8 @@ export function projectMessages(
       } else if (part.type === 'tool' && message.role === 'assistant') {
         if (part.toolName === 'ask_question') {
           const questions = chatQuestionsFromInput(part.input)
-          // A call rejected for malformed input asked nothing: no card for it.
-          if (questions.length > 0)
+          // A call rejected for malformed input, or refused while a swarm runs, asked nothing: no card for it.
+          if (questions.length > 0 && !isRefusedMaestroQuestion(part))
             items.push({
               kind: 'question',
               id,

@@ -19,6 +19,10 @@ function setup() {
         calls.push(['plan', key])
         return 'plan' as ConversationNoticeKind
       },
+      question: (key) => {
+        calls.push(['question', key])
+        return 'question' as ConversationNoticeKind
+      },
       seen: (key) => void calls.push(['seen', key]),
     },
     play,
@@ -56,6 +60,22 @@ describe('HostConversationAlerts', () => {
     expect(s.play).toHaveBeenCalledWith(KEY, 'plan')
   })
 
+  it('tells each pinned decision once, though the turn goes on without a status for it', () => {
+    const s = setup()
+    const asked = (decisionId: string) =>
+      s.alerts.event(HOST, 'maestro:decision-asked', [{ conversationId: 'chat-1', decisionId }])
+    asked('one')
+    asked('one')
+    asked('two')
+    s.alerts.event(HOST, 'maestro:decision-asked', [{ conversationId: 'chat-1' }])
+    expect(s.calls).toEqual([
+      ['question', KEY],
+      ['question', KEY],
+    ])
+    expect(s.play).toHaveBeenCalledTimes(2)
+    expect(s.play).toHaveBeenCalledWith(KEY, 'permission')
+  })
+
   it('removes the notice once the conversation is seen on any computer, and ignores this computer and bad payloads', () => {
     const s = setup()
     s.alerts.event(HOST, 'conversation:attention', [{ conversationId: 'chat-1', attention: false }])
@@ -73,6 +93,7 @@ describe('HostConversationAlerts', () => {
       notices: {
         status: () => null,
         plan: () => 'plan' as ConversationNoticeKind,
+        question: () => 'question' as ConversationNoticeKind,
         seen: () => undefined,
       },
       routines: {
@@ -125,7 +146,7 @@ describe('HostConversationAlerts', () => {
     const notified: string[] = []
     const seen: string[] = []
     const alerts = new HostConversationAlerts({
-      notices: { status: () => null, plan: () => 'plan' as ConversationNoticeKind, seen: () => undefined },
+      notices: { status: () => null, plan: () => 'plan' as ConversationNoticeKind, question: () => 'question' as ConversationNoticeKind, seen: () => undefined },
       routines: {
         notifyRun: (run) => notified.push(`${run.status}:${run.waiting?.prompt ?? ''}`),
         seen: (runId) => seen.push(runId),

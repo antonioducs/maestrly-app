@@ -51,7 +51,8 @@ function workerCommit(file: string, content: string, message: string): string {
  *   show `implementing` in-flight.
  * - Workers commit on their own branches via `bash` and report back, waking the orchestrator across two host turns.
  * - Orchestrator marks each task `reviewing` and merges each worker branch with `git merge --no-ff`; end-of-turn
- *   reconciliation marks both tasks `merged`, reflected in IPC, sidebar badges, and the Maestro pill/popover.
+ *   reconciliation marks both tasks `merged`, reflected in IPC, sidebar badges, the Maestro pill and the backstage panel.
+ * - The reports never show in the conversation: one line counts them, and the last words of the finished work do show.
  */
 test('runs a Maestro swarm end to end through dispatch, worker commits, review, and merge reconciliation', async () => {
   test.setTimeout(240_000)
@@ -385,12 +386,15 @@ test('runs a Maestro swarm end to end through dispatch, worker commits, review, 
       await expect(workerRowA.getByTestId('swarm-phase-badge')).toHaveText('implementing')
       await expect(workerRowB.getByTestId('swarm-phase-badge')).toHaveText('implementing')
 
-      const pillButton = page.locator('button[aria-expanded]').filter({ hasText: /Swarm/ }).first()
+      const pillButton = page.getByTestId('maestro-activity-pill')
       await expect(pillButton).toContainText(/Swarm\s*0\/2/)
       await pillButton.click()
-      await expect(page.getByRole('button', { name: 'Stop swarm' })).toBeVisible()
+      const panel = page.getByTestId('maestro-backstage-panel')
+      // Nothing came back yet, so the panel opens on the tasks.
+      await expect(panel.getByTestId('maestro-tasks-tab')).toHaveAttribute('aria-selected', 'true')
+      await expect(panel.getByTestId('maestro-backstage-task')).toHaveCount(2)
+      await expect(panel.getByRole('button', { name: 'Stop swarm' })).toBeVisible()
       await page.screenshot({ path: path.join(shotsDir, 'mid-flight.png') })
-      await page.keyboard.press('Escape')
 
       // 3. Release workers so they commit on their branches and report back, waking the orchestrator.
       releaseWorkers()
@@ -456,18 +460,24 @@ test('runs a Maestro swarm end to end through dispatch, worker commits, review, 
       await expect(workerRowB.getByTestId('swarm-phase-badge')).toHaveText('merged')
       await expect(pillButton).toContainText(/Swarm\s*2\/2/)
 
-      // 6. Visual proof screenshots: sidebar with merged badges, then open pill popover.
-      await page.screenshot({ path: path.join(shotsDir, 'sidebar.png') })
-      await pillButton.click()
-      await expect(pillButton).toHaveAttribute('aria-expanded', 'true')
-      const popover = pillButton.locator('xpath=preceding-sibling::div[1]')
-      await expect(popover).toContainText('2/2 merged')
-      await expect(popover).toContainText('Task A · Neon')
-      await expect(popover).toContainText('neon')
-      await expect(popover).toContainText('Task B · Hydro')
-      await expect(popover).toContainText('hydro')
-      await expect(popover.getByRole('button', { name: 'Stop swarm' })).toHaveCount(0)
-      await page.screenshot({ path: path.join(shotsDir, 'pill-popover.png') })
+      // 6. The conversation keeps one line of the returns and the last words of the work, never the reports.
+      const chat = page.locator('.chat-msgs').first()
+      await expect(chat.getByTestId('maestro-backstage-line').first()).toContainText('2 merged', { timeout: 15_000 })
+      await expect(chat.getByText('Reviewed and merged reported task(s).')).toHaveCount(1)
+      await expect(chat.getByText(REPORT_A_MARKER)).toHaveCount(0)
+      await expect(chat.getByText(REPORT_B_MARKER)).toHaveCount(0)
+
+      // 7. The panel has the swarm's progress, its tasks, and the returns with what was done about them.
+      await expect(panel).toContainText('2/2 merged')
+      await expect(panel.getByRole('button', { name: 'Stop swarm' })).toHaveCount(0)
+      await panel.getByTestId('maestro-tasks-tab').click()
+      for (const label of ['Task A · Neon', 'Task B · Hydro', 'neon', 'hydro']) await expect(panel).toContainText(label)
+      await panel.getByTestId('maestro-activity-tab').click()
+      const report = panel.getByTestId('maestro-backstage-return').first()
+      await expect(report).toBeVisible()
+      await report.getByRole('button', { name: /Show result/ }).click()
+      await expect(panel.getByText(/REPORT-TASK-[AB]: created/).first()).toBeVisible()
+      await page.screenshot({ path: path.join(shotsDir, 'backstage.png') })
     } finally {
       clearInterval(watchConfirmation)
     }
@@ -732,14 +742,11 @@ test('queues Maestro returns while busy, pauses, cancels, dismisses merged, surv
     await page.waitForFunction(() => Boolean((window as any).api))
   }
 
-  const ensurePillOpen = async () => {
-    const pillButton = page.locator('button[aria-expanded]').filter({ hasText: /Swarm/ }).first()
-    await expect(pillButton).toBeVisible({ timeout: 30_000 })
-    if ((await pillButton.getAttribute('aria-expanded')) !== 'true') {
-      await pillButton.click()
-    }
-    await expect(pillButton).toHaveAttribute('aria-expanded', 'true')
-    return pillButton
+  const openBackstage = async () => {
+    await expect(page.getByTestId('maestro-activity-pill')).toBeVisible({ timeout: 30_000 })
+    if (!(await page.getByTestId('maestro-backstage-panel').isVisible()))
+      await page.getByTestId('maestro-activity-pill').click()
+    await expect(page.getByTestId('maestro-backstage-panel')).toBeVisible()
   }
 
   try {
@@ -860,7 +867,7 @@ test('queues Maestro returns while busy, pauses, cancels, dismisses merged, surv
     expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-'))).toHaveLength(0)
 
     // 3. Open the Queue tab and pause the queue while the orchestrator is still busy.
-    await ensurePillOpen()
+    await openBackstage()
     await page.getByTestId('maestro-queue-tab').click()
     await expect(page.getByTestId('maestro-queue-item')).toHaveCount(4, { timeout: 15_000 })
     await page.getByTestId('maestro-queue-pause').click()
@@ -893,7 +900,7 @@ test('queues Maestro returns while busy, pauses, cancels, dismisses merged, surv
     expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-'))).toHaveLength(0)
 
     // 5. Select task b via its checkbox and cancel it.
-    await ensurePillOpen()
+    await openBackstage()
     await page.getByTestId('maestro-queue-tab').click()
     const itemB = page.getByTestId('maestro-queue-item').filter({ hasText: 'Task B · Cancel' })
     await expect(itemB).toBeVisible()
@@ -967,7 +974,7 @@ test('queues Maestro returns while busy, pauses, cancels, dismisses merged, surv
     expect(requests.filter((request) => request.lastUser.includes('QUEUE-REPORT-'))).toHaveLength(0)
 
     // 8. Resume the queue via UI; remaining tasks c and d must deliver once in a single batched turn.
-    await ensurePillOpen()
+    await openBackstage()
     await page.getByTestId('maestro-queue-tab').click()
     await expect(page.getByTestId('maestro-queue-item')).toHaveCount(2, { timeout: 15_000 })
     await expect(page.getByTestId('maestro-queue-pause')).toContainText('Resume')
@@ -1000,7 +1007,9 @@ test('queues Maestro returns while busy, pauses, cancels, dismisses merged, surv
     expect(batchRequests[0]!.lastUser).toContain('"task":"c"')
     expect(batchRequests[0]!.lastUser).toContain('"task":"d"')
 
-    // Chat transcript renders the batched return origin badge for both workers.
+    // The backstage feed renders the batched return origin badge for both workers; the conversation does not.
+    await page.getByTestId('maestro-activity-tab').click()
+    await expect(page.locator('.chat-msgs').first().getByTestId('maestro-result-batch')).toHaveCount(0)
     const batchBadge = page.getByTestId('maestro-result-batch')
     await expect(batchBadge).toBeVisible()
     await expect(batchBadge).toContainText('Task C · Batch 1')
@@ -1040,7 +1049,7 @@ test('queues Maestro returns while busy, pauses, cancels, dismisses merged, surv
     expect(histD?.turnId).toBe(histC?.turnId)
     expect(histD?.admittedAt).toBeTruthy()
 
-    await ensurePillOpen()
+    await openBackstage()
     await page.getByTestId('maestro-history-tab').click()
     await expect(page.getByTestId('maestro-queue-item')).toHaveCount(4, { timeout: 15_000 })
     const historyBatch = page.getByTestId('maestro-queue-batch')
@@ -1387,6 +1396,314 @@ test('routes a planFirst Maestro worker through review_plan, revise, approve, im
     expect(await api('getPendingPlan', workerId)).toBeNull()
   } finally {
     releaseV1Review()
+    await app?.close().catch(() => undefined)
+    model.closeAllConnections?.()
+    await new Promise<void>((resolve) => model.close(() => resolve()))
+    await removeTempDirEventually(root)
+  }
+})
+
+const DECISION_PROMPT = 'Build the checkout with tasks a, b and c.'
+const DECISION_WORKER = (key: string) => `DECISION-WORKER-${key}`
+const DECISION_REPORT = (key: string) => `DECISION-REPORT-${key}`
+const QUESTION = 'Old orders have no currency. Assume BRL?'
+const MILESTONE = 'The new checkout is on the branch and ready to try.'
+const DELIVERY = 'Checkout delivered: three tasks merged and tested.'
+
+/**
+ * What a Maestro needs from the person while its workers keep returning:
+ * - A return makes the orchestrator pin a decision; another one arrives and is handled while it waits. The question
+ *   stays above a usable composer, and the conversation gets only the milestone.
+ * - The decision survives a restart. Answering it starts the person's turn, which unblocks the last task.
+ * - The last return ends in one delivery message, and everything else stays backstage, where search finds it.
+ */
+test('keeps a decision pinned while returns are handled backstage, across a restart, until the person answers', async () => {
+  test.setTimeout(240_000)
+  await access(path.join(desktop, 'out/main/index.js'))
+  mkdirSync(shotsDir, { recursive: true })
+
+  const root = mkdtempSync(path.join(os.tmpdir(), 'maestrly-maestro-decision-'))
+  const repository = path.join(root, 'repo')
+  mkdirSync(repository)
+  const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim()
+  git(repository, ['init', '-q', '-b', 'main'])
+  git(repository, ['config', 'user.name', 'E2E'])
+  git(repository, ['config', 'user.email', 'e2e@example.test'])
+  writeFileSync(path.join(repository, 'README.md'), '# maestro decision fixture\n')
+  git(repository, ['add', '-A'])
+  git(repository, ['commit', '-q', '-m', 'fixture'])
+
+  const runTag = Date.now().toString(36)
+  const requests: ModelRequest[] = []
+  const branches = new Map<string, string>()
+  const gates = new Map<string, { opened: Promise<void>; open: () => void }>()
+  for (const key of ['a', 'b', 'c']) {
+    let open!: () => void
+    const opened = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    gates.set(key, { opened, open })
+  }
+  let app: ElectronApplication | undefined
+  let page!: Page
+
+  const chunk = (res: ServerResponse, delta: unknown, finish: string | null = null) =>
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'maestro-decision-fixture',
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: 'decision-model',
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`
+    )
+  const end = (res: ServerResponse, text: string) => {
+    chunk(res, { role: 'assistant', content: text })
+    chunk(res, {}, 'stop')
+    res.end('data: [DONE]\n\n')
+  }
+  const call = (res: ServerResponse, id: string, name: string, args: unknown) => {
+    chunk(res, {
+      role: 'assistant',
+      tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+    })
+    chunk(res, {}, 'tool_calls')
+    res.end('data: [DONE]\n\n')
+  }
+  const text = (content: unknown): string =>
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('\n')
+        : ''
+  const dispatch = (...keys: string[]) => ({
+    tasks: keys.map((key) => ({
+      requestKey: key,
+      title: `Task ${key.toUpperCase()}`,
+      prompt: `${DECISION_WORKER(key)}: commit ${key}.txt on your branch and report back.`,
+      agent: 'neon',
+    })),
+  })
+  const merge = (key: string) => ({
+    command: `git -c user.name=E2E -c user.email=e2e@example.test merge --no-ff ${branches.get(key)} -m 'merge: ${key}'`,
+  })
+
+  const model: Server = createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ data: [{ id: 'decision-model' }] }))
+      return
+    }
+    if (req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end()
+      return
+    }
+    let body = ''
+    for await (const part of req) body += part
+    const input = JSON.parse(body) as {
+      messages: Array<{ role: string; content: unknown; tool_call_id?: string }>
+      tools?: Array<{ function: { name: string } }>
+    }
+    const lastUser = text([...input.messages].reverse().find((message) => message.role === 'user')?.content)
+    const toolResults = Object.fromEntries(
+      input.messages
+        .filter((message) => message.role === 'tool' && message.tool_call_id)
+        .map((message) => [message.tool_call_id!, text(message.content)])
+    )
+    requests.push({ lastUser, tools: (input.tools ?? []).map((tool) => tool.function.name), toolResults })
+    for (const id of ['dispatch-ab', 'dispatch-c']) {
+      if (!toolResults[id]) continue
+      const parsed = JSON.parse(toolResults[id]) as { items?: Array<{ requestKey?: string; branch?: string }> }
+      for (const item of parsed.items ?? []) if (item.requestKey && item.branch) branches.set(item.requestKey, item.branch)
+    }
+    res.setHeader('content-type', 'text/event-stream')
+    const did = (id: string) => id in toolResults
+
+    if (lastUser.includes(DECISION_PROMPT)) {
+      if (!did('declare'))
+        return call(res, 'declare', 'swarm_update', {
+          tasks: ['a', 'b', 'c'].map((key) => ({ key, title: `Task ${key.toUpperCase()}`, agent: 'neon' })),
+        })
+      if (!did('dispatch-ab')) return call(res, 'dispatch-ab', 'start_conversations', dispatch('a', 'b'))
+      return end(res, 'Started tasks A and B. I will reach you for decisions and milestones.')
+    }
+    for (const key of ['a', 'b', 'c']) {
+      if (!lastUser.includes(DECISION_WORKER(key))) continue
+      if (!did(`commit-${key}`)) {
+        await gates.get(key)!.opened
+        return call(res, `commit-${key}`, 'bash', { command: workerCommit(`${key}.txt`, `${key} work`, `feat: ${key}`) })
+      }
+      return end(res, `${DECISION_REPORT(key)}: committed ${key}.txt.`)
+    }
+    if (lastUser.includes('The person answered pinned decisions')) {
+      if (!did('dispatch-c')) return call(res, 'dispatch-c', 'start_conversations', dispatch('c'))
+      return end(res, 'Using BRL. Task C has started.')
+    }
+    if (lastUser.includes(DECISION_REPORT('a'))) {
+      if (!did('ask'))
+        return call(res, 'ask', 'person_decision', {
+          action: 'open',
+          key: 'currency',
+          question: QUESTION,
+          reason: 'Reports group orders by currency, and 312 old orders have none.',
+          options: [{ label: 'Leave empty' }, { label: 'Assume BRL' }],
+          recommended: 'Assume BRL',
+          blocks: ['c'],
+        })
+      if (!did('merge-a')) return call(res, 'merge-a', 'bash', merge('a'))
+      return end(res, 'Reviewed and merged A. The currency waits for the person.')
+    }
+    if (lastUser.includes(DECISION_REPORT('b'))) {
+      if (!did('merge-b')) return call(res, 'merge-b', 'bash', merge('b'))
+      if (!did('tell-b')) return call(res, 'tell-b', 'tell_person', { message: MILESTONE })
+      return end(res, 'Reviewed and merged B.')
+    }
+    if (lastUser.includes(DECISION_REPORT('c'))) {
+      if (!did('merge-c')) return call(res, 'merge-c', 'bash', merge('c'))
+      if (!did('tell-c')) return call(res, 'tell-c', 'tell_person', { message: DELIVERY })
+      return end(res, 'Reviewed and merged C.')
+    }
+    end(res, 'OK')
+  })
+
+  const api = (name: string, ...args: unknown[]) =>
+    page.evaluate(({ name, args }) => (window as any).api[name](...args), { name, args }) as Promise<any>
+  const idle = (conversationId: string) =>
+    expect.poll(async () => (await api('chatRuntime', conversationId)).streaming, { timeout: 60_000 }).toBe(false)
+  const phases = async (conversationId: string) =>
+    Object.fromEntries(((await api('chatMaestroSwarmGet', conversationId)) as SwarmTask[]).map((t) => [t.key, t.phase]))
+  const launchApp = async (attempt: number) => {
+    app = await electron.launch({
+      args: [path.join(desktop, 'out/main/index.js')],
+      env: {
+        ...process.env,
+        AGENTS_E2E: '1',
+        AGENTS_CHANNEL: 'dev',
+        AGENTS_INSTANCE: `md-${runTag}-${attempt}`,
+        AGENTS_USERDATA: path.join(root, 'profile'),
+        AGENTS_LOCALE: 'en',
+        ELECTRON_RENDERER_URL: '',
+        OPENAI_API_KEY: '',
+        ANTHROPIC_API_KEY: '',
+      },
+    })
+    page = await app.firstWindow()
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.waitForFunction(() => Boolean((window as any).api))
+  }
+  const openConversation = () => page.locator('li.conv-item', { hasText: 'Maestro Checkout' }).first().click()
+  const composer = () => page.locator('.chat-input[contenteditable="true"]:visible')
+  const chat = () => page.locator('.chat-msgs').first()
+  const tray = () => page.getByTestId('maestro-decision-tray')
+
+  try {
+    await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
+    await launchApp(1)
+    await api('setOnboardingDone', true)
+    const provider = await api('chatAddProvider', {
+      name: 'Decision fixture',
+      kind: 'openai',
+      key: 'fixture-key',
+      baseURL: `http://127.0.0.1:${(model.address() as { port: number }).port}/v1`,
+    })
+    await api('chatSetDefault', { providerId: provider.id, modelId: 'decision-model' })
+    const workspace = await api('addWorkspace', repository)
+    const maestro = await api('createConversation', {
+      workspaceId: workspace.id,
+      branch: 'feat/checkout',
+      isNewBranch: true,
+      mode: 'worktree',
+      experience: 'maestro',
+      name: 'Maestro Checkout',
+    })
+    await api('chatSetSelection', maestro.id, { providerId: provider.id, modelId: 'decision-model' })
+    await api('chatSetPermMode', maestro.id, 'full')
+    await api('chatMaestroSetConversation', maestro.id, {
+      version: 2,
+      strategy: 'balanced',
+      pool: [
+        {
+          id: 'neon',
+          label: 'Neon',
+          enabled: true,
+          description: 'Neon agent',
+          mode: 'agent',
+          specialties: ['backend'],
+          candidates: [],
+        },
+      ],
+    })
+    await page.reload()
+    await page.waitForFunction(() => Boolean((window as any).api))
+    await openConversation()
+    await composer().fill(DECISION_PROMPT)
+    await page.locator('button[title="Send"]:visible').click()
+    await expect(chat().getByText('Started tasks A and B.')).toBeVisible({ timeout: 60_000 })
+    await idle(maestro.id)
+
+    // 1. A's return pins the decision. The composer stays, and the work goes on.
+    gates.get('a')!.open()
+    await expect(tray()).toContainText(QUESTION, { timeout: 60_000 })
+    await expect(tray()).toContainText('On hold: Task C')
+    await expect.poll(() => phases(maestro.id), { timeout: 60_000 }).toMatchObject({ a: 'merged' })
+    await expect(composer()).toBeVisible()
+    await expect(page.getByTestId('question-composer')).toHaveCount(0)
+    await expect(page.locator('li.conv-item', { hasText: 'Maestro Checkout' }).first()).toContainText('Maestro Checkout')
+    expect(requests.find((request) => 'ask' in request.toolResults)!.toolResults.ask).toContain('Pinned for the person')
+
+    // 2. B returns while the question waits: only its milestone reaches the conversation, and the question stays put.
+    gates.get('b')!.open()
+    await expect(chat().getByText(MILESTONE)).toBeVisible({ timeout: 60_000 })
+    await expect.poll(() => phases(maestro.id), { timeout: 60_000 }).toMatchObject({ b: 'merged' })
+    await idle(maestro.id)
+    await expect(tray()).toContainText(QUESTION)
+    for (const hidden of ['DECISION-REPORT', 'Reviewed and merged', 'The currency waits'])
+      await expect(chat().getByText(hidden)).toHaveCount(0)
+    await expect(chat().getByTestId('maestro-backstage-line').first()).toContainText('2 results handled, 2 merged')
+    // The open decision reaches the model in each later turn, so it has no reason to repeat it.
+    expect(requests.find((request) => request.lastUser.includes(DECISION_REPORT('b')))!.lastUser).toContain(
+      '# Decisions waiting for the person'
+    )
+    await page.screenshot({ path: path.join(shotsDir, 'decision-pinned.png') })
+
+    // 3. The decision outlives the app.
+    await app!.close()
+    app = undefined
+    await launchApp(2)
+    await openConversation()
+    await expect(tray()).toContainText(QUESTION, { timeout: 30_000 })
+
+    // 4. Answering starts the person's turn and unblocks the last task.
+    await tray().getByRole('button', { name: /Assume BRL/ }).click()
+    await expect(chat().getByText('Using BRL. Task C has started.')).toBeVisible({ timeout: 60_000 })
+    await expect(tray()).toHaveCount(0)
+    await expect(chat().getByTestId('maestro-decision-answers')).toContainText('Assume BRL')
+    expect(requests.filter((request) => request.lastUser.includes('The person answered pinned decisions'))).toHaveLength(2)
+
+    // 5. The last return ends in one delivery message.
+    gates.get('c')!.open()
+    await expect(chat().getByText(DELIVERY)).toBeVisible({ timeout: 60_000 })
+    await expect.poll(() => phases(maestro.id), { timeout: 60_000 }).toEqual({ a: 'merged', b: 'merged', c: 'merged' })
+    await idle(maestro.id)
+    await expect(chat().getByText(DELIVERY)).toHaveCount(1)
+    await expect(chat().getByText('Reviewed and merged C.')).toHaveCount(0)
+
+    // 6. A line opens its stretch in the panel, and search finds what is backstage.
+    await chat().getByTestId('maestro-backstage-line').first().click()
+    const panel = page.getByTestId('maestro-backstage-panel')
+    await expect(panel.getByText('Reviewed and merged A.')).toBeVisible()
+    await expect(panel.getByTestId('maestro-backstage-return')).toHaveCount(3)
+    await expect(
+      panel.getByTestId('maestro-backstage-return').first().getByRole('button', { name: /Show result/ })
+    ).toHaveAttribute('aria-expanded', 'false')
+    await page.screenshot({ path: path.join(shotsDir, 'decision-delivered.png') })
+    await composer().click()
+    await page.keyboard.press('ControlOrMeta+f')
+    await page.getByPlaceholder('Search conversation…').fill(DECISION_REPORT('b'))
+    await page.getByTestId('chat-search-backstage').click()
+    await expect(panel.getByText(DECISION_REPORT('b')).first()).toBeVisible()
+  } finally {
+    for (const gate of gates.values()) gate.open()
     await app?.close().catch(() => undefined)
     model.closeAllConnections?.()
     await new Promise<void>((resolve) => model.close(() => resolve()))

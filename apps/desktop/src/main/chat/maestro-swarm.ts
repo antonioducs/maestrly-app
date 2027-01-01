@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { ChatMode, MessagePart } from '../../shared/chat'
 import type { ChatBehavior } from '../../shared/conversation-experience'
 import { transaction } from '../store/db'
+import { listPendingMaestroDecisions } from '../store/maestro-decisions'
+import { renderMaestroDecisions } from '../../shared/maestro-decisions'
 import { getConversation } from '../store/conversations'
 import {
   findMaestroSwarmTaskByConversation,
@@ -376,17 +378,18 @@ export function onSwarmPlanDecision(input: {
   return next
 }
 
+/** Marks the tasks whose branch the orchestrator merged, and returns their keys. */
 export async function reconcileSwarmMerges(
   orchestratorId: string,
   git: {
     branchTip(branch: string): Promise<string | null>
     isAncestor(commit: string): Promise<boolean | null>
   }
-): Promise<void> {
+): Promise<string[]> {
   const candidates = listMaestroSwarmTasks(orchestratorId).filter(
     (task) => task.branch && !NON_MERGEABLE_PHASES.has(task.phase)
   )
-  if (candidates.length === 0) return
+  if (candidates.length === 0) return []
 
   const mergedCommits: { key: string; tip: string }[] = []
   for (const task of candidates) {
@@ -400,9 +403,9 @@ export async function reconcileSwarmMerges(
     }
   }
 
-  if (mergedCommits.length === 0) return
+  if (mergedCommits.length === 0) return []
 
-  let changed = false
+  const merged: string[] = []
   transaction(() => {
     const now = Date.now()
     for (const { key, tip } of mergedCommits) {
@@ -415,11 +418,12 @@ export async function reconcileSwarmMerges(
         mergedCommit: tip,
         updatedAt: now,
       })
-      changed = true
+      merged.push(key)
     }
   })
 
-  if (changed) notify(orchestratorId)
+  if (merged.length) notify(orchestratorId)
+  return merged
 }
 
 export function stopSwarm(orchestratorId: string): { workerConversationIds: string[] } {
@@ -487,12 +491,25 @@ export function rehydrateMaestroPendingPlans(): number {
   return count
 }
 
-/** Hidden per-turn swarm state table for Maestro orchestrator conversations; null for non-Maestro or empty swarms. */
-export function maestroSwarmStatePart(conversationId: string, behavior?: ChatBehavior): MessagePart | null {
+/**
+ * Hidden per-turn state of a Maestro orchestrator: the swarm table and the decisions pinned for the person, so neither
+ * depends on what compaction keeps. Null for non-Maestro conversations or when there is nothing to tell.
+ * `carriedDecisionIds` are the answers this very message delivers.
+ */
+export function maestroSwarmStatePart(
+  conversationId: string,
+  behavior?: ChatBehavior,
+  carriedDecisionIds: readonly string[] = []
+): MessagePart | null {
   const isMaestro =
     behavior !== undefined ? behavior === 'maestro' : getConversation(conversationId)?.experience === 'maestro'
   if (!isMaestro) return null
-  const data = renderMaestroSwarmState(listSwarm(conversationId))
+  const decisions = listPendingMaestroDecisions(conversationId).filter(
+    (decision) => !carriedDecisionIds.includes(decision.id)
+  )
+  const data = [renderMaestroSwarmState(listSwarm(conversationId)), renderMaestroDecisions(decisions)]
+    .filter(Boolean)
+    .join('\n\n')
   if (!data) return null
   return {
     type: 'file',

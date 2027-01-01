@@ -43,6 +43,7 @@ describe('notifications center sources', () => {
         statuses: { question: 'asking', approval: 'waiting', failed: 'error' },
         attention: new Set(['plan', 'question', 'failed', 'archived']),
         pendingPlanIds: new Set(['plan']),
+        openDecisionIds: new Set(),
         liveAt: { failed: T0 + HOUR },
       }
     )
@@ -60,10 +61,32 @@ describe('notifications center sources', () => {
         statuses: {},
         attention: new Set(),
         pendingPlanIds: new Set(),
+        openDecisionIds: new Set(),
         liveAt: {},
       }
     )
     expect(chat.view.source).toBe('chat')
+  })
+
+  it('keeps a conversation with a pinned decision waiting, whatever it does, and shows an unread failure first', () => {
+    const kinds = (attention: string[]) =>
+      conversationObservations(
+        inputs(conversation('busy'), conversation('ended'), conversation('failed'), conversation('planned')),
+        {
+          statuses: { busy: 'working', failed: 'error' },
+          attention: new Set(attention),
+          pendingPlanIds: new Set(['planned']),
+          openDecisionIds: new Set(['busy', 'ended', 'failed', 'planned']),
+          liveAt: {},
+        }
+      ).map(({ active }) => active)
+    expect(kinds(['ended', 'failed'])).toEqual([
+      { kind: 'question', unread: false },
+      { kind: 'question', unread: true },
+      { kind: 'error', unread: true },
+      { kind: 'plan', unread: false },
+    ])
+    expect(kinds([])[2]).toEqual({ kind: 'question', unread: false })
   })
 
   it("tells each bot's mark with what marked it, and each request that waits", () => {

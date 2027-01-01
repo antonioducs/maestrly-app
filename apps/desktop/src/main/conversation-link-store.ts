@@ -211,6 +211,17 @@ export function hasQueuedPeerMessage(fromConversationId: string, toConversationI
     .get(fromConversationId, toConversationId)
 }
 
+/** Whether `from` still expects the final answer of a message it sent to `to`, delivered or waiting to be. */
+export function awaitsPeerResult(from: string, to: string): boolean {
+  return !!getDb()
+    .prepare(
+      `SELECT 1 FROM conversation_peer_messages
+       WHERE from_conversation_id = ? AND to_conversation_id = ? AND kind = 'message' AND report_back = 1
+         AND phase IN ('queued', 'delivered') LIMIT 1`
+    )
+    .get(from, to)
+}
+
 const LINKING_DISPATCH_PHASES = `('prepared','starting','started','start-failed')`
 
 /** Every conversation related to `conversationId`; a dispatch relation wins over exchanged messages. */

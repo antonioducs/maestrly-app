@@ -31,7 +31,7 @@ afterEach(() => closeDb())
 
 describe('swarm_update tool', () => {
   it('is registered as an opt-in parent-only tool and never reaches subagents or Maestro workers', () => {
-    expect(MAESTRO_SWARM_TOOL_NAMES).toEqual(['swarm_update', 'decide_worker_plan'])
+    expect(MAESTRO_SWARM_TOOL_NAMES).toEqual(['swarm_update', 'decide_worker_plan', 'person_decision', 'tell_person'])
     for (const toolName of MAESTRO_SWARM_TOOL_NAMES) {
       expect(ALL_TOOL_NAMES).toContain(toolName)
       expect(isOptInToolName(toolName)).toBe(true)

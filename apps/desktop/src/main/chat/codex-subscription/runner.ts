@@ -44,6 +44,7 @@ import { getConvUiPrefs } from '../../store'
 import { resolveAppToolAccess } from '../app-tool-access'
 import type { AppToolGroup } from '../../../shared/app-tool-groups'
 import { currentMaestroWorkerTurn, stageChatPlan } from '../maestro-worker-turn'
+import { maestroQuestionRefusal } from '../maestro-decisions'
 import { buildAppTools, buildMcpTools } from '../mcp'
 import { describeEphemeralToolImage, hasConfiguredImageInterpreter } from '../image-interpreter'
 import { describeEphemeralToolMedia } from '../media-interpreter'
@@ -414,6 +415,8 @@ export interface RunCodexSubscriptionChatArgs {
   messageMeta?: {
     source?: import('../../../shared/chat').ChatMessageSource
     internal?: boolean
+    /** Backstage turn of a Maestro orchestrator; only where its message shows. */
+    space?: 'backstage'
     executionScope?: import('../../../shared/chat').ChatExecutionScope
     reviewLoop?: import('../../../shared/chat').ChatReviewLoopMeta
   }
@@ -1627,6 +1630,8 @@ async function handleServerRequest(client: CodexAppServerClient, request: CodexS
           'Interactive user questions are unavailable in Maestro worker turns. Report missing decisions or blockers to the Maestro orchestrator in your final answer.'
         )
       }
+      const refusal = maestroQuestionRefusal(route.conversationId)
+      if (refusal) throw new Error(refusal)
       if (isBotMode() && questions.some((question) => question.isSecret)) {
         throw new Error('Secret questions are not supported in fleet bot mode. Continue without requesting secrets.')
       }
@@ -2784,6 +2789,7 @@ export async function runCodexSubscriptionChat(
     createdAt,
     responseStartedAt,
     ...(args.messageMeta?.source ? { source: args.messageMeta.source } : {}),
+    ...(args.messageMeta?.space ? { space: args.messageMeta.space } : {}),
     ...(args.messageMeta?.reviewLoop ? { reviewLoop: args.messageMeta.reviewLoop } : {}),
   })
 

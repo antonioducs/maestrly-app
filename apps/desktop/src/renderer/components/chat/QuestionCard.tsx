@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { MessageCircleQuestion } from 'lucide-react'
+import { isRefusedMaestroQuestion } from '../../../shared/maestro-decisions'
 import { chatQuestionsFromInput, toolOutputText, type MessagePart } from '../../../shared/chat'
 
 type ToolPart = Extract<MessagePart, { type: 'tool' }>
@@ -7,7 +8,7 @@ type ToolPart = Extract<MessagePart, { type: 'tool' }>
 export function QuestionCard({ part }: { part: ToolPart }) {
   const { t } = useTranslation('chat')
   const questions = chatQuestionsFromInput(part.input)
-  if (questions.length === 0) return null
+  if (questions.length === 0 || isRefusedMaestroQuestion(part)) return null
 
   if (part.state.status === 'running' || part.state.status === 'pending') {
     return (

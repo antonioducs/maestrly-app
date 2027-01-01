@@ -55,6 +55,7 @@ export function useConvRows({
   attention,
   activeId,
   pendingPlanIds,
+  openDecisionIds,
   onSelect,
   findConversation,
   renaming,
@@ -78,6 +79,7 @@ export function useConvRows({
   attention: Set<string>
   activeId: string | null
   pendingPlanIds: Set<string>
+  openDecisionIds: ReadonlySet<string>
   onSelect: (conv: Conversation) => void
   findConversation?: (id: string) => Conversation | undefined
   renaming: { convId: string; instanceKey: string } | null
@@ -221,6 +223,8 @@ export function useConvRows({
             <span title={t('sidebar.planWaiting')} className="inline-flex shrink-0 text-primary">
               <ClipboardList className="size-3.5" />
             </span>
+          ) : openDecisionIds.has(conv.id) ? (
+            <StatusIcon status="asking" label={t('sidebar.decisionWaiting')} />
           ) : (
             <StatusIcon status={status} label={statusLabel} />
           )}

@@ -9,6 +9,7 @@ import type { AgentStatus } from '@/components/sidebar/StatusIcon'
 import type { BulkDeleteProgress, BulkDeleteResult } from '@/components/sidebar/conversation-selection'
 import { useAgentStatuses } from '@/lib/use-agent-statuses'
 import { usePlans } from '@/lib/use-plans'
+import { useOpenMaestroDecisionIds } from '@/lib/use-maestro-decisions'
 import { useWorkspaces } from '@/lib/use-workspaces'
 import { hostApi } from './host-context'
 import {
@@ -75,6 +76,7 @@ export interface RemoteHostShell {
   attention: Set<string>
   plans: Record<string, PlanReceived>
   pendingPlanIds: Set<string>
+  openDecisionIds: Set<string>
   actions: HostShellActions
 }
 
@@ -158,6 +160,7 @@ export function RemoteHostRuntime({
     [hostId, setDrawerOpenByConv]
   )
   const plans = usePlans({ openDrawerTab: openHostDrawerTab, setDrawerOpenByConv: setHostDrawerOpen, hostId })
+  const openDecisionIds = useOpenMaestroDecisionIds(hostId)
 
   // A turn that ends anywhere lists the host again, as the local profile does on its own status events.
   useEffect(
@@ -286,6 +289,7 @@ export function RemoteHostRuntime({
       attention,
       plans: shellRecord(hostId, plans.plans),
       pendingPlanIds: shellIds(hostId, plans.pendingPlanIds),
+      openDecisionIds: shellIds(hostId, openDecisionIds),
       actions,
     }),
     [
@@ -300,6 +304,7 @@ export function RemoteHostRuntime({
       attention,
       plans.plans,
       plans.pendingPlanIds,
+      openDecisionIds,
       actions,
     ]
   )

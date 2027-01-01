@@ -13,7 +13,7 @@ import {
   type RefObject,
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Copy, Check, Pencil, FileText, ScanText, TriangleAlert, Sparkles } from 'lucide-react'
+import { ChevronRight, Copy, Check, Pencil, FileText, ScanText, TriangleAlert, Sparkles } from 'lucide-react'
 import { MarkdownViewer, type OpenFileReference } from '@/components/MarkdownViewer'
 import { GenUiContext, type GenUiHost } from '@/genui/context'
 import { genUiPreviewsOf } from '../../../shared/genui-widget'
@@ -37,6 +37,9 @@ import type { LocalRoutine, LocalRoutineRun } from '../../../shared/routines'
 import { ArtifactCard } from '../artifacts/ArtifactCard'
 import { ARTIFACT_CARD_TOOLS } from '../../../shared/artifacts'
 import { SubagentCard } from './SubagentCard'
+import { BackstageRunLine } from './BackstageRunLine'
+import { DecisionAnswerLines } from './MaestroDecisionTray'
+import { type ChatBackstageRun, foldBackstageRuns, isBackstageMessage } from '../../../shared/maestro-backstage'
 import { QuestionCard } from './QuestionCard'
 import { TodoCard } from './TodoCard'
 import { GeneratedImageCard } from './GeneratedImageCard'
@@ -161,6 +164,51 @@ function CopyButton({ text }: { text: string }) {
     >
       {done ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
     </button>
+  )
+}
+
+/** A worker's return in the backstage feed: who sent it, and its text folded until someone asks for it. */
+function BackstageReturn({
+  message,
+  text,
+  onOpenMention,
+  searchQuery,
+  currentSearchMatch,
+}: {
+  message: ChatMessage
+  text: string
+  onOpenMention?: (path: string, startLine?: number, endLine?: number) => void
+  searchQuery?: string
+  currentSearchMatch?: boolean
+}) {
+  const { t } = useTranslation('chat')
+  const [open, setOpen] = useState(false)
+  // A match must be on screen to be seen.
+  const shown = open || !!searchQuery
+  return (
+    <div data-testid="maestro-backstage-return" className="flex min-w-0 max-w-full flex-col gap-1.5">
+      {message.peer && <PeerMessageOrigin peer={message.peer} />}
+      <button
+        type="button"
+        aria-expanded={shown}
+        onClick={() => setOpen(!shown)}
+        className="-mx-1 flex min-w-0 max-w-full items-center gap-1 self-start rounded px-1 py-0.5 text-left text-[12px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', shown && 'rotate-90')} aria-hidden="true" />
+        <span className="shrink-0">{t(shown ? 'maestro.backstage.hideReturn' : 'maestro.backstage.showReturn')}</span>
+        {!shown && <span className="min-w-0 truncate opacity-70">{text.replace(/\s+/g, ' ').slice(0, 160)}</span>}
+      </button>
+      {shown && (
+        <div className="break-words rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground [&_li]:whitespace-pre-wrap [&_p]:whitespace-pre-wrap">
+          <MarkdownViewer
+            markdown={text}
+            onOpenMention={onOpenMention}
+            searchQuery={searchQuery}
+            currentSearchMatch={currentSearchMatch}
+          />
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -593,6 +641,7 @@ const Bubble = memo(function Bubble({
   onEditRoutineModel,
   onRunRoutineAgain,
   canEdit,
+  editLocked = false,
   isEditing,
   latestTodoId,
   compact,
@@ -618,6 +667,8 @@ const Bubble = memo(function Bubble({
   onEditRoutineModel?: () => void
   onRunRoutineAgain?: () => void
   canEdit: boolean
+  /** Editing would remove work that stays merged; the button says so instead. */
+  editLocked?: boolean
   isEditing: boolean
 
   latestTodoId: string | null
@@ -671,6 +722,20 @@ const Bubble = memo(function Bubble({
     if (message.source === 'routine-run' && message.routineRun) {
       return <RoutineRunTrigger meta={message.routineRun} />
     }
+    if (isBackstageMessage(message) && message.peer) {
+      return (
+        <BackstageReturn
+          message={message}
+          text={bodyText}
+          onOpenMention={onOpenMention}
+          searchQuery={searchQuery}
+          currentSearchMatch={currentSearchMatch}
+        />
+      )
+    }
+    if (message.source === 'maestro-decision' && message.decisionAnswers) {
+      return <DecisionAnswerLines answers={message.decisionAnswers} />
+    }
     if (isEditing) {
       const editMentions: StructuredAgentMentionDraft[] = message.parts
         .filter((p): p is Extract<MessagePart, { type: 'agent-mention' }> => p.type === 'agent-mention')
@@ -699,6 +764,7 @@ const Bubble = memo(function Bubble({
           </span>
         )}
         {message.source === 'conversation-message' && message.peer && <PeerMessageOrigin peer={message.peer} />}
+        {message.decisionAnswers && <DecisionAnswerLines answers={message.decisionAnswers} />}
         {message.botName && (
           <span
             data-testid="bot-message-author"
@@ -762,13 +828,15 @@ const Bubble = memo(function Bubble({
             <button
               type="button"
               title={
-                editBlockedByCatalog
-                  ? t('messages.editResendLoading', { defaultValue: 'Loading agents…' })
-                  : t('messages.editResend')
+                editLocked
+                  ? t('messages.editResendBackstage')
+                  : editBlockedByCatalog
+                    ? t('messages.editResendLoading', { defaultValue: 'Loading agents…' })
+                    : t('messages.editResend')
               }
-              disabled={editBlockedByCatalog}
+              disabled={editBlockedByCatalog || editLocked}
               onClick={() => {
-                if (editBlockedByCatalog) return
+                if (editBlockedByCatalog || editLocked) return
                 onStartEdit(message.id, text)
               }}
               className="rounded p-1 text-muted-foreground hover:bg-white/[0.06] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
@@ -970,6 +1038,15 @@ interface Props extends EditCtx {
   reviewReceipt?: ReviewReceiptProps
   /** Each turn's file changes, with undo; absent where turns are not snapshotted. */
   turnChanges?: TurnChangesState
+  /** The backstage stretches between these messages, one line each; absent where there is none to tell. */
+  backstage?: BackstageLines
+}
+
+export interface BackstageLines {
+  runs: readonly ChatBackstageRun[]
+  /** The running turn works backstage. */
+  live: boolean
+  onOpen?: (run: ChatBackstageRun | null) => void
 }
 
 /** Absent actions leave receipts read-only. */
@@ -1009,6 +1086,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   onUiSend,
   reviewReceipt,
   turnChanges,
+  backstage,
 }: Props) {
   const ownerWindow = useChatOwnerWindow() as Window & typeof globalThis
   const { t } = useTranslation('chat')
@@ -1078,6 +1156,19 @@ export const ChatMessageList = memo(function ChatMessageList({
     [steeredTimeline, menuRoutines]
   )
 
+  const backstageRuns = useMemo(
+    () => foldBackstageRuns(messages, backstage?.runs ?? []),
+    [messages, backstage?.runs]
+  )
+  const backstageLive = backstage?.live === true
+  const lastVisibleId = visibleMessages.at(-1)?.id ?? null
+  /** The line under a message: its stretch of backstage work, or the one that just started. */
+  const backstageLine = (anchor: string | null) => {
+    const run = backstageRuns.get(anchor) ?? null
+    const live = backstageLive && anchor === lastVisibleId
+    return run || live ? <BackstageRunLine run={run} live={live} onOpen={backstage?.onOpen} /> : null
+  }
+
   let lastUserId: string | null = null
   for (let i = visibleMessages.length - 1; i >= 0; i--) {
     if (visibleMessages[i].role === 'user') {
@@ -1085,6 +1176,11 @@ export const ChatMessageList = memo(function ChatMessageList({
       break
     }
   }
+
+  // Backstage work after a message reviewed and merged on top of it: cutting the message would hide that, not undo it.
+  const lastUserIndex = visibleMessages.findIndex((message) => message.id === lastUserId)
+  const editLocked =
+    lastUserIndex >= 0 && visibleMessages.slice(lastUserIndex).some((message) => backstageRuns.has(message.id))
 
   let latestTodoId: string | null = null
   for (const m of visibleMessages)
@@ -1117,7 +1213,8 @@ export const ChatMessageList = memo(function ChatMessageList({
 
   const last = visibleMessages.length ? visibleMessages[visibleMessages.length - 1] : null
   const trackedMessage = liveMessage ?? last
-  const lastMarker = `${timeline.length}:${trackedMessage ? messagePartsMarker(trackedMessage.parts) : ''}`
+  const lastRun = lastVisibleId ? backstageRuns.get(lastVisibleId) : undefined
+  const lastMarker = `${backstageLive}:${lastRun?.returns ?? 0}:${timeline.length}:${trackedMessage ? messagePartsMarker(trackedMessage.parts) : ''}`
   const lastTimelineEntry = timeline.length ? timeline[timeline.length - 1] : null
   const trailingUserId =
     lastTimelineEntry?.kind === 'message' && lastTimelineEntry.message.role === 'user'
@@ -1244,8 +1341,16 @@ export const ChatMessageList = memo(function ChatMessageList({
   }
 
   return (
-    <div ref={contentRef} className="chat-msgs mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-5 px-3 py-5">
+    <div
+      ref={contentRef}
+      className={cn(
+        'chat-msgs mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-5 px-3 py-5',
+        // The swarm pill floats over the bottom corner, where a backstage line is often the last thing said.
+        backstage && experience === 'maestro' && 'pb-14'
+      )}
+    >
       {lightbox && <ChatImageLightbox src={lightbox.src} name={lightbox.name} onClose={closeImage} />}
+      {backstageLine(null)}
       {timeline.map((entry, i) => {
         if (entry.kind === 'menu-routine') {
           return (
@@ -1256,6 +1361,7 @@ export const ChatMessageList = memo(function ChatMessageList({
         }
         const m = entry.message
         const slice = entry.kind === 'assistant-slice' ? entry : undefined
+        const line = !slice || slice.isTail ? backstageLine(m.id) : null
         const isLiveMessage = m.id === liveMessageId
         const messageTurnChanges = turnChanges?.byMessage.get(m.id)
         if (slice?.isTail && !isLiveMessage && slice.parts.length === 0) {
@@ -1267,21 +1373,26 @@ export const ChatMessageList = memo(function ChatMessageList({
               m.responseStartedAt != null
           )
           const hasMemory = slice.isFirst && Boolean(m.memoryContext?.sources?.length)
-          if (!m.error && !wasCut && !hasFooter && !hasMemory) return null
+          if (!m.error && !wasCut && !hasFooter && !hasMemory) return line && <div key={`${m.id}:backstage`}>{line}</div>
         }
         const entryKey = slice && !slice.isFirst ? `${m.id}:slice:${slice.sliceIndex}` : m.id
         const anchorMsgId = !slice || slice.isFirst ? m.id : undefined
         return (
           // Keep the scroll anchor stable while content visibility updates card height.
 
+          <Fragment key={entryKey}>
           <div
-            key={entryKey}
             data-msg-id={anchorMsgId}
             className={cn(
               'min-w-0 max-w-full scroll-mt-16 rounded-xl transition-shadow',
               // A user message's hover actions fill the gap before the next message instead of adding a row. The
               // margin sits on this element: its content visibility clips whatever overflows it.
-              m.role === 'user' && m.source !== 'routine-run' && editingId !== m.id && '-mb-5',
+              m.role === 'user' &&
+                m.source !== 'routine-run' &&
+                m.source !== 'maestro-decision' &&
+                !isBackstageMessage(m) &&
+                editingId !== m.id &&
+                '-mb-5',
               highlightMsgId === m.id && 'ring-2 ring-sky-400/60 ring-offset-2 ring-offset-[#0d0d10]'
             )}
             style={
@@ -1297,7 +1408,8 @@ export const ChatMessageList = memo(function ChatMessageList({
               isRoutineRun={isRoutineRun}
               onEditRoutineModel={onEditRoutineModel}
               onRunRoutineAgain={onRunRoutineAgain}
-              canEdit={!readOnly && !streaming && m.id === lastUserId}
+              canEdit={!readOnly && !streaming && !backstageLive && m.id === lastUserId}
+              editLocked={editLocked}
               isEditing={editingId === m.id}
               // Each to-do update moves the latest list; rows without a to-do card do not render for it.
               latestTodoId={writesTodos(m) ? latestTodoId : null}
@@ -1320,6 +1432,8 @@ export const ChatMessageList = memo(function ChatMessageList({
               turnChangesEntry={messageTurnChanges}
             />
           </div>
+          {line && <div className={cn(m.role === 'user' && 'mt-2')}>{line}</div>}
+          </Fragment>
         )
       })}
       {isRoutineRun && routineRun?.status === 'failed' && !visibleMessages.some((m) => Boolean(m.error)) && (

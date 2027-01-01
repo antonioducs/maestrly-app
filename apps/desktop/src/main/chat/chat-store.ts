@@ -15,6 +15,7 @@ import type {
   ChatContextSnapshot,
   ChatExecutionScope,
   ChatHistoryPage,
+  ChatHistoryPageRequest,
   ChatHistoryStats,
   ChatMessage,
   ChatModelRef,
@@ -32,6 +33,8 @@ import type {
 import { CHAT_BEHAVIORS, isChatBehavior } from '../../shared/chat-mode'
 import type { ChatBehavior } from '../../shared/conversation-experience'
 import { abortOpenToolParts, totalTokensOf, toolOutputImages, toolOutputMedia } from '../../shared/chat'
+import { backstageTailOf, type ChatBackstageRun } from '../../shared/maestro-backstage'
+import { parseChatDecisionAnswers } from '../../shared/maestro-decisions'
 import { parseChatReviewReport } from '../../shared/review'
 import { deleteConversationGeneratedImages, deleteGeneratedImages } from './generated-images'
 import { deleteAttachmentImages, deleteConversationAttachmentImages } from './attachment-artifacts'
@@ -89,6 +92,8 @@ export interface StoredChatHistoryPage {
   earliestSeq: number | null
   latestSeq: number | null
   hasMoreAfter?: boolean
+  backstageRuns?: ChatBackstageRun[]
+  backstageTail?: StoredChatMessage
 }
 
 /** Visible conversation row with its per-conversation `seq`. */
@@ -104,6 +109,7 @@ interface MetaJson {
   source?: ChatMessage['source']
   peer?: ChatMessage['peer']
   routineRun?: ChatMessage['routineRun']
+  decisionAnswers?: ChatMessage['decisionAnswers']
   botName?: string
   finishReason?: string
   usage?: StoredChatUsage
@@ -111,6 +117,8 @@ interface MetaJson {
   errorCode?: ChatMessage['errorCode']
   responseDurationMs?: number
   internal?: boolean
+  space?: ChatMessage['space']
+  mergedTasks?: ChatMessage['mergedTasks']
   /** Execution scope; absent = main conversation (legacy). */
   executionScope?: ChatExecutionScope
   /** Code review report carried by a `review-report` message. */
@@ -201,6 +209,12 @@ function parseExecutionScope(raw: unknown): ChatExecutionScope | undefined {
     return {
       kind: 'review-report',
       reviewId: typeof scope.reviewId === 'string' ? scope.reviewId : '',
+    }
+  }
+  if (scope.kind === 'person-note') {
+    return {
+      kind: 'person-note',
+      turnMessageId: typeof scope.turnMessageId === 'string' ? scope.turnMessageId : '',
     }
   }
   if (scope.kind === 'host') {
@@ -501,14 +515,19 @@ function rowToMessage(r: any): StoredChatMessage {
     meta.source === 'maestrly-review' ||
     meta.source === 'conversation-dispatch' ||
     meta.source === 'conversation-message' ||
-    meta.source === 'routine-run'
+    meta.source === 'routine-run' ||
+    meta.source === 'maestro-decision'
       ? meta.source
       : undefined
   const peer = source === 'conversation-message' ? parsePeerOrigin(meta.peer) : undefined
   const routineRun = source === 'routine-run' ? parseRoutineRunMeta(meta.routineRun) : undefined
+  const decisionAnswers = parseChatDecisionAnswers(meta.decisionAnswers)
   const review = source === 'maestrly-review' ? parseChatReviewReport(meta.review) : undefined
   const mode = isChatBehavior(meta.mode) ? meta.mode : undefined
   const steering = parseSteering(meta.steering)
+  const mergedTasks = Array.isArray(meta.mergedTasks)
+    ? meta.mergedTasks.filter((key): key is string => typeof key === 'string').slice(0, 1_000)
+    : []
   return {
     id: r.id,
     conversationId: r.conversation_id,
@@ -523,6 +542,7 @@ function rowToMessage(r: any): StoredChatMessage {
     ...(source ? { source } : {}),
     ...(peer ? { peer } : {}),
     ...(routineRun ? { routineRun } : {}),
+    ...(decisionAnswers ? { decisionAnswers } : {}),
     ...(typeof meta.botName === 'string' && meta.botName ? { botName: meta.botName.slice(0, 160) } : {}),
     finishReason: meta.finishReason,
     usage: parseStoredUsage(meta.usage),
@@ -532,6 +552,8 @@ function rowToMessage(r: any): StoredChatMessage {
     errorCode: meta.errorCode,
     ...(typeof meta.responseDurationMs === 'number' ? { responseDurationMs: meta.responseDurationMs } : {}),
     ...(meta.internal ? { internal: true } : {}),
+    ...(meta.space === 'backstage' ? { space: 'backstage' as const } : {}),
+    ...(mergedTasks.length ? { mergedTasks } : {}),
     ...(executionScope ? { executionScope } : {}),
     ...(reviewLoop ? { reviewLoop } : {}),
     ...(review ? { review } : {}),
@@ -551,6 +573,7 @@ function metaOf(m: StoredChatMessage): string {
   if (m.source) meta.source = m.source
   if (m.peer) meta.peer = m.peer
   if (m.routineRun) meta.routineRun = m.routineRun
+  if (m.decisionAnswers?.length) meta.decisionAnswers = m.decisionAnswers
   if (m.botName) meta.botName = m.botName.slice(0, 160)
   if (m.finishReason) meta.finishReason = m.finishReason
   if (m.usage) meta.usage = m.usage
@@ -560,6 +583,8 @@ function metaOf(m: StoredChatMessage): string {
   if (m.errorCode) meta.errorCode = m.errorCode
   if (typeof m.responseDurationMs === 'number') meta.responseDurationMs = m.responseDurationMs
   if (m.internal) meta.internal = true
+  if (m.space === 'backstage') meta.space = 'backstage'
+  if (m.mergedTasks?.length) meta.mergedTasks = m.mergedTasks
   if (m.executionScope) meta.executionScope = m.executionScope
   else if (m.reviewLoop) {
     meta.executionScope = {
@@ -1406,6 +1431,13 @@ export function reconcileInterruptedTurnMessages(conversationId?: string): numbe
   return pending.length
 }
 
+/** SQL predicate: the message shows in the backstage space of a Maestro conversation. Corrupt metadata never does. */
+const BACKSTAGE_SQL = `(json_valid(meta_json) = 1 AND json_extract(meta_json, '$.space') = 'backstage')`
+const SPACE_SQL: Record<NonNullable<ChatHistoryPageRequest['space']>, string> = {
+  conversation: `AND NOT COALESCE(${BACKSTAGE_SQL}, 0)`,
+  backstage: `AND ${BACKSTAGE_SQL}`,
+}
+
 /**
  * UI message page (#559, RENDER-ONLY). Returns LAST `limit` messages (or those before
  * `beforeSeq`) in ASC order using `(conversation_id, seq)` index. Does NOT replace `listChatMessages`
@@ -1413,8 +1445,9 @@ export function reconcileInterruptedTurnMessages(conversationId?: string): numbe
  */
 export function listChatMessagesPage(
   conversationId: string,
-  opts: { beforeSeq?: number; aroundSeq?: number; limit?: number } = {}
+  opts: ChatHistoryPageRequest = {}
 ): StoredChatHistoryPage {
+  const space = opts.space === 'conversation' || opts.space === 'backstage' ? SPACE_SQL[opts.space] : ''
   const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.floor(opts.limit) : 100
   const limit = Math.max(1, Math.min(rawLimit, 1000))
   const beforeSeq =
@@ -1428,11 +1461,11 @@ export function listChatMessagesPage(
     // with context on both sides, WITHOUT paging 50 times from the end (duplicated pages + DOM growth).
     const half = Math.floor(limit / 2)
     const before = db
-      .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+      .prepare(`SELECT * FROM chat_messages WHERE conversation_id = ? AND seq < ? ${space} ORDER BY seq DESC LIMIT ?`)
       .all(conversationId, aroundSeq, half) as any[]
     before.reverse() // ASC
     const fromTarget = db
-      .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? AND seq >= ? ORDER BY seq ASC LIMIT ?')
+      .prepare(`SELECT * FROM chat_messages WHERE conversation_id = ? AND seq >= ? ${space} ORDER BY seq ASC LIMIT ?`)
       .all(conversationId, aroundSeq, limit - before.length) as any[]
     rows = [...before, ...fromTarget]
   } else {
@@ -1440,10 +1473,12 @@ export function listChatMessagesPage(
     rows = (
       typeof beforeSeq === 'number'
         ? db
-            .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+            .prepare(
+              `SELECT * FROM chat_messages WHERE conversation_id = ? AND seq < ? ${space} ORDER BY seq DESC LIMIT ?`
+            )
             .all(conversationId, beforeSeq, limit)
         : db
-            .prepare('SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY seq DESC LIMIT ?')
+            .prepare(`SELECT * FROM chat_messages WHERE conversation_id = ? ${space} ORDER BY seq DESC LIMIT ?`)
             .all(conversationId, limit)
     ) as any[]
     rows.reverse() // DESC → ASC (display order).
@@ -1454,23 +1489,116 @@ export function listChatMessagesPage(
   let hasMore = false
   if (earliestSeq != null) {
     hasMore = !!db
-      .prepare('SELECT 1 FROM chat_messages WHERE conversation_id = ? AND seq < ? LIMIT 1')
+      .prepare(`SELECT 1 FROM chat_messages WHERE conversation_id = ? AND seq < ? ${space} LIMIT 1`)
       .get(conversationId, earliestSeq)
   }
   // Newer available? Any seq above page maximum (relevant for middle-anchored windows).
   let hasMoreAfter = false
   if (latestSeq != null) {
     hasMoreAfter = !!db
-      .prepare('SELECT 1 FROM chat_messages WHERE conversation_id = ? AND seq > ? LIMIT 1')
+      .prepare(`SELECT 1 FROM chat_messages WHERE conversation_id = ? AND seq > ? ${space} LIMIT 1`)
       .get(conversationId, latestSeq)
   }
   return {
+    ...(opts.space === 'conversation'
+      ? {
+          backstageRuns: listBackstageRuns(conversationId, rows, { leading: !hasMore }),
+          ...(hasMoreAfter ? {} : newestBackstageAnswer(conversationId, earliestSeq)),
+        }
+      : {}),
     messages: rows.map(rowToMessage),
     hasMore,
     earliestSeq,
     latestSeq,
     hasMoreAfter,
   }
+}
+
+/**
+ * Totals of the backstage stretches that follow each of `anchors`, consecutive messages of the conversation space.
+ * Only metadata is read: a stretch can hold hundreds of returns. `leading` also tells the one before the first anchor.
+ */
+function listBackstageRuns(
+  conversationId: string,
+  anchors: ReadonlyArray<{ id: string; seq: number }>,
+  opts: { leading: boolean }
+): ChatBackstageRun[] {
+  const db = getDb()
+  const last = anchors.at(-1)
+  const next = last
+    ? (db
+        .prepare(
+          `SELECT seq FROM chat_messages WHERE conversation_id = ? AND seq > ? ${SPACE_SQL.conversation}
+           ORDER BY seq ASC LIMIT 1`
+        )
+        .get(conversationId, last.seq) as { seq: number } | undefined)
+    : undefined
+  const from = opts.leading || !anchors.length ? -1 : anchors[0]!.seq
+  const rows = db
+    .prepare(
+      `SELECT id, seq, role, meta_json FROM chat_messages
+       WHERE conversation_id = ? AND seq > ? AND seq < ? AND ${BACKSTAGE_SQL} ORDER BY seq ASC`
+    )
+    .all(conversationId, from, next?.seq ?? Number.MAX_SAFE_INTEGER) as Array<{
+    id: string
+    seq: number
+    role: string
+    meta_json: string
+  }>
+  const runs: ChatBackstageRun[] = []
+  let anchor = -1
+  let run: ChatBackstageRun | null = null
+  for (const row of rows) {
+    const before = anchor
+    while (anchor + 1 < anchors.length && anchors[anchor + 1]!.seq < row.seq) anchor++
+    if (!run || anchor !== before) {
+      run = {
+        afterMessageId: anchors[anchor]?.id ?? null,
+        firstMessageId: row.id,
+        firstSeq: row.seq,
+        lastSeq: row.seq,
+        returns: 0,
+        merged: 0,
+      }
+      runs.push(run)
+    }
+    run.lastSeq = row.seq
+    const meta = JSON.parse(row.meta_json) as MetaJson
+    if (row.role === 'user' && meta.peer) run.returns += meta.peer.batch?.length || 1
+    if (Array.isArray(meta.mergedTasks)) run.merged += meta.mergedTasks.length
+  }
+  return runs
+}
+
+/** The newest backstage answer since a place in the conversation, reduced to what the context meter reads. */
+function newestBackstageAnswer(
+  conversationId: string,
+  fromSeq: number | null
+): { backstageTail?: StoredChatMessage } {
+  const row = getDb()
+    .prepare(
+      `SELECT * FROM chat_messages WHERE conversation_id = ? AND seq > ? AND role = 'assistant' AND ${BACKSTAGE_SQL}
+       ORDER BY seq DESC LIMIT 1`
+    )
+    .get(conversationId, fromSeq ?? -1)
+  return row ? { backstageTail: backstageTailOf(rowToMessage(row)) as StoredChatMessage } : {}
+}
+
+/** Records on an orchestrator message the tasks its turn merged, known once the turn ended. */
+export function setMergedTasks(messageId: string, keys: readonly string[]): void {
+  getDb()
+    .prepare(
+      `UPDATE chat_messages SET meta_json = json_set(meta_json, '$.mergedTasks', json(?))
+       WHERE id = ? AND json_valid(meta_json) = 1`
+    )
+    .run(JSON.stringify(keys), messageId)
+}
+
+/** Whether backstage work followed this message: editing it away would hide merges that stay in the branch. */
+export function hasBackstageAfter(conversationId: string, seq: number): boolean {
+  return !!getDb()
+    .prepare(`SELECT 1 FROM chat_messages WHERE conversation_id = ? AND seq > ? AND ${BACKSTAGE_SQL} LIMIT 1`)
+    .get(conversationId, seq)
 }
 
 // ----------------------------------------------------------------------------
@@ -1509,10 +1637,15 @@ export const toPublicChatMessages = (messages: readonly StoredChatMessage[]): Ch
  */
 export function listPublicChatMessagesPage(
   conversationId: string,
-  opts: { beforeSeq?: number; aroundSeq?: number; limit?: number } = {}
+  opts: ChatHistoryPageRequest = {}
 ): ChatHistoryPage {
   const page = listChatMessagesPage(conversationId, opts)
-  return { ...page, messages: toPublicChatMessages(page.messages) }
+  const { backstageTail, ...rest } = page
+  return {
+    ...rest,
+    messages: toPublicChatMessages(page.messages),
+    ...(backstageTail ? { backstageTail: toPublicChatMessage(backstageTail) } : {}),
+  }
 }
 
 /** Removes `contextIdentity` from stats `lastUsage`. Pure: does not mutate input. */
@@ -1549,8 +1682,11 @@ export function searchChatMessages(conversationId: string, query: string, limit 
   }>
   const hits: ChatSearchHit[] = []
   for (const r of rows) {
+    let backstage = false
     try {
-      if (r.meta_json && JSON.parse(r.meta_json).internal) continue
+      const meta = r.meta_json ? (JSON.parse(r.meta_json) as MetaJson) : {}
+      if (meta.internal) continue
+      backstage = meta.space === 'backstage'
     } catch {
       // Invalid legacy metadata must not make previously visible messages unsearchable.
     }
@@ -1561,7 +1697,7 @@ export function searchChatMessages(conversationId: string, query: string, limit 
     const end = Math.min(text.length, idx + q.length + 40)
     const snippet =
       (start > 0 ? '…' : '') + text.slice(start, end).replace(/\s+/g, ' ').trim() + (end < text.length ? '…' : '')
-    hits.push({ messageId: r.id, seq: r.seq, snippet })
+    hits.push({ messageId: r.id, seq: r.seq, snippet, ...(backstage ? { space: 'backstage' as const } : {}) })
     if (hits.length >= limit) break
   }
   return hits

@@ -211,6 +211,7 @@ describe('Maestro-managed plans in plan-broker, IPC, recovery, notifications, an
     const notices = {
       status: vi.fn(),
       plan: vi.fn(() => 'plan' as const),
+      question: vi.fn(() => 'question' as const),
       seen: vi.fn(),
     }
     const play = vi.fn()

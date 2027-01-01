@@ -99,6 +99,14 @@ compaction and restarts preserve swarm state; rows are removed by foreign-key
 cascade when the orchestrator conversation is deleted or when local data is
 reset.
 
+`maestro_decisions` stores the decisions Maestro asks of you: the question, its
+options, the tasks it blocks, your answer and the message that delivered it. An
+answer that no turn has carried yet is sent after a restart. Clearing the
+conversation or leaving Maestro withdraws the open ones, and deleting the
+conversation or resetting local data removes them. In `chat_messages`, the
+metadata of a backstage message carries `space: "backstage"`; messages from
+earlier versions have no such mark and stay in the conversation.
+
 The `chat.maestro.v1` setting in `app_settings` stores the default Maestro
 strategy and its Agent Pool. Schema version 2 stores a conversation `mode`
 (`agent`, `design`, `plan`, or `ask`) instead of `capability` for each resource

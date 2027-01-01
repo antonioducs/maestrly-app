@@ -64,6 +64,7 @@ describe('Maestro renderer contract', () => {
     for (const file of [
       'src/renderer/components/chat/MaestroControl.tsx',
       'src/renderer/components/chat/MaestroActivityPill.tsx',
+      'src/renderer/components/orchestra/BackstagePanel.tsx',
     ]) {
       const source = readFileSync(file, 'utf8')
       expect(source, file).toContain("useTranslation('chat')")
@@ -79,7 +80,8 @@ describe('Maestro renderer contract', () => {
     }
     const pill = readFileSync('src/renderer/components/chat/MaestroActivityPill.tsx', 'utf8')
     expect(pill).toContain("t('maestro.swarm.title')")
-    expect(pill).toContain("t('maestro.swarm.stop')")
+    const panel = readFileSync('src/renderer/components/orchestra/BackstagePanel.tsx', 'utf8')
+    expect(panel).toContain("t('maestro.swarm.stop')")
     const en = readFileSync('src/shared/i18n/en/chat.ts', 'utf8')
     const pt = readFileSync('src/shared/i18n/pt-BR/chat.ts', 'utf8')
     expect(en).toMatch(/(?:["']maestro["']|\bmaestro)\s*:\s*\{/)
