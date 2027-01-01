@@ -130,6 +130,18 @@ export default {
         disk: 'O servidor de bots tem {{size}} livres.',
         tooSmall: 'Menor que o espaço que os arquivos ocupam',
         tooLarge: 'Maior que o espaço livre do servidor de bots',
+        retention: 'Expirar em',
+        retentionNever: 'Nunca',
+        retentionDays: '{{count}}d',
+        retentionHintOn_one: 'Arquivos com mais de 1 dia são excluídos automaticamente.',
+        retentionHintOn_other: 'Arquivos com mais de {{count}} dias são excluídos automaticamente.',
+        retentionHintOff: 'Os arquivos ficam guardados até você excluir.',
+        retentionConfirmTitle_one: 'Excluir arquivos após 1 dia?',
+        retentionConfirmTitle_other: 'Excluir arquivos após {{count}} dias?',
+        retentionConfirmMessage_one: '1 arquivo ({{size}}) já tem mais de {{days}}d e será excluído agora.',
+        retentionConfirmMessage_other:
+          '{{count}} arquivos ({{size}}) já têm mais de {{days}}d e serão excluídos agora.',
+        retentionConfirmAction: 'Excluir e salvar',
         cleanup:
           'Excluir os arquivos de uma execução de rotina ou de uma conversa com outro bot quando ela for apagada',
         failed: 'Não deu para salvar: {{message}}',

@@ -154,6 +154,8 @@ function fakeWorker() {
     ),
     cancel: vi.fn(),
     clearCaches: vi.fn(async (_scope?: string) => undefined),
+    clearStorage: vi.fn(async () => undefined),
+    sweepStorage: vi.fn(async () => 0),
     removeBot: vi.fn(async (_serverId: string, _botId: string) => undefined),
     stop: vi.fn(async () => undefined),
   }
@@ -551,13 +553,31 @@ describe('runner host: what the worker runs with', () => {
     expect(chosen.created.roots[0]).toMatch(/files$/)
   })
 
-  it('takes jobs only while the runner is on, and keeps the slots and the blob cap of the settings', async () => {
-    const { deps, host } = await attached({
-      config: { [RUNNER_SETTING_KEYS.slots]: '3', [RUNNER_SETTING_KEYS.blobCapBytes]: String(80 * GIB) },
+  it('takes jobs only while the runner is on, and keeps the slots, storage cap and TTLs of the settings', async () => {
+    const { deps, host, worker } = await attached({
+      config: { [RUNNER_SETTING_KEYS.slots]: '3', [RUNNER_SETTING_KEYS.storageCapBytes]: String(80 * GIB) },
     })
-    expect(deps().settings()).toEqual({ accepting: true, slots: 3, blobCapBytes: 80 * GIB, executor: 'native' })
+    expect(deps().settings()).toEqual({
+      accepting: true,
+      slots: 3,
+      storageCapBytes: 80 * GIB,
+      blobRetentionHours: 24,
+      cacheRetentionDays: 7,
+      executor: 'native',
+    })
     await host.updateConfig({ enabled: false, slots: 5 })
-    expect(deps().settings()).toEqual({ accepting: false, slots: 5, blobCapBytes: 80 * GIB, executor: 'native' })
+    expect(deps().settings()).toEqual({
+      accepting: false,
+      slots: 5,
+      storageCapBytes: 80 * GIB,
+      blobRetentionHours: 24,
+      cacheRetentionDays: 7,
+      executor: 'native',
+    })
+    expect(worker.sweepStorage).not.toHaveBeenCalled()
+    await host.updateConfig({ storageCapBytes: 15 * GIB, blobRetentionHours: 12 })
+    expect(deps().settings()).toMatchObject({ storageCapBytes: 15 * GIB, blobRetentionHours: 12 })
+    expect(worker.sweepStorage).toHaveBeenCalledExactlyOnceWith({ notify: false })
   })
 
   it('keeps the computer awake for each job under a key of its own', async () => {
@@ -857,13 +877,19 @@ describe('runner host: what the settings show', () => {
     expect(status.config.executor).toBe('container')
   })
 
-  it('deletes the caches of one bot, or of all, through the worker', async () => {
+  it('deletes the caches of one bot, or of all, and forwards granular clearStorage through the worker', async () => {
     const { host, worker, client, created } = await attached()
     await host.status()
     await host.clearCaches({ serverId: client.serverId, botId: BOT })
     await host.clearCaches()
     const storage = new RunnerStorage(created.roots[0])
     expect(worker.clearCaches.mock.calls).toEqual([[storage.scope(client.serverId, BOT)], [undefined]])
+    await host.clearStorage({ kind: 'cache', scope: storage.scope(client.serverId, BOT), name: 'deps' })
+    expect(worker.clearStorage).toHaveBeenCalledExactlyOnceWith({
+      kind: 'cache',
+      scope: storage.scope(client.serverId, BOT),
+      name: 'deps',
+    })
   })
 })
 

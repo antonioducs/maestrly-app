@@ -15,6 +15,7 @@ export const FILES_NEAR_LEFT = 20
 /** Rows the Files sheet shows before "Show more". */
 export const FILES_PAGE = 20
 export const FILE_QUOTA_OPTIONS_GB = [1, 2, 5, 10, 20] as const
+export const FILE_RETENTION_OPTIONS_DAYS = [null, 1, 3, 7, 30] as const
 
 /** The server and the bot both list, delete and size the files the bot shared (`files-manage`). */
 export function filesManageSupported(features: readonly string[], bot: FleetBot): boolean {

@@ -57,7 +57,36 @@ const manifestV2Schema = z
   })
   .strict()
 const manifestSchema = z.discriminatedUnion('version', [manifestV1Schema, manifestV2Schema])
-type State = Omit<z.infer<typeof manifestV2Schema>, 'version' | 'files'> & { files: StoredFleetFile[] }
+type NormalizedFileSettings = { quotaGb: number; deleteWithConversations: boolean; retentionDays: number | null }
+type State = Omit<z.infer<typeof manifestV2Schema>, 'version' | 'files' | 'settings'> & {
+  settings: NormalizedFileSettings
+  files: StoredFleetFile[]
+}
+
+const DAY_MS = 86_400_000
+
+function normalizeSettings(settings: FleetFileSettings): NormalizedFileSettings {
+  return {
+    quotaGb: settings.quotaGb,
+    deleteWithConversations: settings.deleteWithConversations,
+    retentionDays: settings.retentionDays ?? null,
+  }
+}
+
+function expiredFileIds(
+  files: readonly StoredFleetFile[],
+  retentionDays: number | null,
+  nowMs: number
+): string[] {
+  if (retentionDays === null) return []
+  const cutoff = nowMs - retentionDays * DAY_MS
+  return files
+    .filter((file) => {
+      const sharedAt = Date.parse(file.sharedAt)
+      return Number.isFinite(sharedAt) && sharedAt <= cutoff
+    })
+    .map((file) => file.id)
+}
 
 const mime: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -135,18 +164,20 @@ export async function openScopedFile(root: string, target: string): Promise<File
 export class FleetFileStore {
   private refs = new Map<string, StoredFleetFile>()
   private state: Omit<State, 'files'> = {
-    settings: FLEET_FILE_SETTINGS_DEFAULT,
+    settings: normalizeSettings(FLEET_FILE_SETTINGS_DEFAULT),
     originsKnown: true,
     updatedAt: null,
     removed: [],
   }
   private root: string
+  private readonly now: () => number
   private loaded = false
   private rootIdentity: { dev: number; ino: number } | undefined
   private pending: Promise<unknown> = Promise.resolve()
 
-  constructor(root: string) {
+  constructor(root: string, options: { now?: () => number } = {}) {
     this.root = path.resolve(root)
+    this.now = options.now ?? Date.now
   }
 
   private serialize<T>(run: () => Promise<T>): Promise<T> {
@@ -178,7 +209,7 @@ export class FleetFileStore {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         this.refs = new Map()
         this.state = {
-          settings: FLEET_FILE_SETTINGS_DEFAULT,
+          settings: normalizeSettings(FLEET_FILE_SETTINGS_DEFAULT),
           originsKnown: true,
           updatedAt: null,
           removed: [],
@@ -222,13 +253,13 @@ export class FleetFileStore {
         this.state =
           manifest.version === 1
             ? {
-                settings: FLEET_FILE_SETTINGS_DEFAULT,
+                settings: normalizeSettings(FLEET_FILE_SETTINGS_DEFAULT),
                 originsKnown: false,
                 updatedAt: null,
                 removed: [],
               }
             : {
-                settings: manifest.settings,
+                settings: normalizeSettings(manifest.settings),
                 originsKnown: manifest.originsKnown,
                 updatedAt: manifest.updatedAt,
                 removed: manifest.removed,
@@ -306,6 +337,7 @@ export class FleetFileStore {
       quotaBytes: fleetFileQuotaBytes(this.state.settings.quotaGb),
       countMax: FLEET_FILE_LIMITS.publishedCountMax,
       deleteWithConversations: this.state.settings.deleteWithConversations,
+      retentionDays: this.state.settings.retentionDays,
       updatedAt: this.state.updatedAt,
     }
   }
@@ -357,6 +389,7 @@ export class FleetFileStore {
     const { name, origin = { kind: 'primary' } } = options
     return this.serialize(async () => {
       if (!this.loaded) throw new Error('File store has not loaded.')
+      await this.pruneExpiredUnlocked(this.now())
       if (this.refs.size >= FLEET_FILE_LIMITS.publishedCountMax) throw new FleetFileQuotaError('count', 0, this.usage())
       const input = await openScopedFile(path.resolve(source.root), path.resolve(source.target))
       const id = `f-${randomUUID()}`
@@ -415,7 +448,7 @@ export class FleetFileStore {
         )
         const stored: StoredFleetFile = Object.freeze({
           ...ref,
-          sharedAt: new Date().toISOString(),
+          sharedAt: new Date(this.now()).toISOString(),
           origin,
         })
         const current = this.snapshot()
@@ -434,12 +467,39 @@ export class FleetFileStore {
     })
   }
 
+  private async pruneExpiredUnlocked(nowMs: number): Promise<{ deleted: string[]; freedBytes: number }> {
+    const deleted = expiredFileIds([...this.refs.values()], this.state.settings.retentionDays, nowMs)
+    if (!deleted.length) return { deleted, freedBytes: 0 }
+    const deletedSet = new Set(deleted)
+    const at = new Date(nowMs).toISOString()
+    const freedBytes = deleted.reduce((sum, id) => sum + this.refs.get(id)!.byteSize, 0)
+    const current = this.snapshot()
+    await this.commit({
+      ...current,
+      files: current.files.filter((file) => !deletedSet.has(file.id)),
+      removed: [...current.removed, ...deleted.map((id) => ({ id, removedAt: at }))].slice(
+        -FLEET_FILE_LIMITS.removedKeptMax
+      ),
+      updatedAt: at,
+    })
+    for (const id of deleted) await unlink(path.join(this.root, id)).catch(() => undefined)
+    return { deleted, freedBytes }
+  }
+
+  /** Deletes files older than the configured retention period, recording them as removed for transcript cards. */
+  pruneExpired(nowMs?: number): Promise<{ deleted: string[]; freedBytes: number }> {
+    return this.serialize(async () => {
+      if (!this.loaded) throw new Error('File store has not loaded.')
+      return this.pruneExpiredUnlocked(nowMs ?? this.now())
+    })
+  }
+
   remove(ids: readonly string[]): Promise<{ deleted: string[]; freedBytes: number }> {
     return this.serialize(async () => {
       if (!this.loaded) throw new Error('File store has not loaded.')
       const deleted = [...new Set(ids)].filter((id) => this.refs.has(id))
       if (!deleted.length) return { deleted, freedBytes: 0 }
-      const at = new Date().toISOString()
+      const at = new Date(this.now()).toISOString()
       const freedBytes = deleted.reduce((sum, id) => sum + this.refs.get(id)!.byteSize, 0)
       const current = this.snapshot()
       await this.commit({
@@ -458,14 +518,33 @@ export class FleetFileStore {
   setSettings(next: FleetFileSettings): Promise<FleetFilesUsage> {
     return this.serialize(async () => {
       if (!this.loaded) throw new Error('File store has not loaded.')
-      if (fleetFileQuotaBytes(next.quotaGb) < this.usage().usedBytes)
-        throw new FleetFileSettingsError('The space is smaller than what the shared files take.')
+      const nowMs = this.now()
+      const at = new Date(nowMs).toISOString()
+      const merged: NormalizedFileSettings = {
+        quotaGb: next.quotaGb,
+        deleteWithConversations: next.deleteWithConversations,
+        // Older clients omit retentionDays; preserve what the bot already keeps.
+        retentionDays: next.retentionDays === undefined ? this.state.settings.retentionDays : next.retentionDays,
+      }
       const current = this.snapshot()
+      const expired = expiredFileIds(current.files, merged.retentionDays, nowMs)
+      const expiredSet = new Set(expired)
+      const remaining = expired.length ? current.files.filter((file) => !expiredSet.has(file.id)) : current.files
+      const remainingBytes = remaining.reduce((sum, file) => sum + file.byteSize, 0)
+      if (fleetFileQuotaBytes(merged.quotaGb) < remainingBytes)
+        throw new FleetFileSettingsError('The space is smaller than what the shared files take.')
       await this.commit({
         ...current,
-        settings: next,
-        updatedAt: new Date().toISOString(),
+        settings: merged,
+        files: remaining,
+        removed: expired.length
+          ? [...current.removed, ...expired.map((id) => ({ id, removedAt: at }))].slice(
+              -FLEET_FILE_LIMITS.removedKeptMax
+            )
+          : current.removed,
+        updatedAt: at,
       })
+      for (const id of expired) await unlink(path.join(this.root, id)).catch(() => undefined)
       return this.usage()
     })
   }

@@ -209,6 +209,24 @@ describe('managed bot files', () => {
   })
   it('bounds the space and the deletions', () => {
     expect(fleetFileSettingsSchema.safeParse({ quotaGb: 20, deleteWithConversations: true }).success).toBe(true)
+    expect(
+      fleetFileSettingsSchema.safeParse({ quotaGb: 20, deleteWithConversations: true, retentionDays: null }).success
+    ).toBe(true)
+    expect(
+      fleetFileSettingsSchema.safeParse({ quotaGb: 20, deleteWithConversations: true, retentionDays: 7 }).success
+    ).toBe(true)
+    expect(
+      fleetFileSettingsSchema.safeParse({ quotaGb: 20, deleteWithConversations: true, retentionDays: 365 }).success
+    ).toBe(true)
+    expect(
+      fleetFileSettingsSchema.safeParse({ quotaGb: 20, deleteWithConversations: true, retentionDays: 0 }).success
+    ).toBe(false)
+    expect(
+      fleetFileSettingsSchema.safeParse({ quotaGb: 20, deleteWithConversations: true, retentionDays: 366 }).success
+    ).toBe(false)
+    expect(
+      fleetFileSettingsSchema.safeParse({ quotaGb: 20, deleteWithConversations: true, retentionDays: 1.5 }).success
+    ).toBe(false)
     expect(fleetFileSettingsSchema.safeParse({ quotaGb: 0, deleteWithConversations: true }).success).toBe(false)
     expect(fleetFileSettingsSchema.safeParse({ quotaGb: 21, deleteWithConversations: true }).success).toBe(false)
     expect(fleetFileSettingsSchema.safeParse({ quotaGb: 1.5, deleteWithConversations: true }).success).toBe(false)

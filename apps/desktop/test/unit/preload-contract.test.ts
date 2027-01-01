@@ -396,6 +396,8 @@ describe('preload API — exposure', () => {
     await api.runnerStatus({ recheckDocker: true })
     await api.runnerClearCaches({ serverId: SERVER, botId: 'scout' })
     await api.runnerClearCaches()
+    await api.runnerClearStorage({ kind: 'all' })
+    await api.runnerClearStorage({ kind: 'cache', scope: 'abc', name: 'deps' })
     await api.runnerCancelJob(SERVER, 'job_RunnerCoreTest0001')
     await api.runnerJobLog(SERVER, 'job_RunnerCoreTest0001', null)
     await api.runnerJobLog(SERVER, 'job_RunnerCoreTest0001', 2_048)
@@ -413,6 +415,8 @@ describe('preload API — exposure', () => {
       ['runner:status', { recheckDocker: true }],
       ['runner:clearCaches', { serverId: SERVER, botId: 'scout' }],
       ['runner:clearCaches', undefined],
+      ['runner:clearStorage', { kind: 'all' }],
+      ['runner:clearStorage', { kind: 'cache', scope: 'abc', name: 'deps' }],
       ['runner:cancelJob', { serverId: SERVER, jobId: 'job_RunnerCoreTest0001' }],
       ['runner:jobLog', { serverId: SERVER, jobId: 'job_RunnerCoreTest0001', offset: null }],
       ['runner:jobLog', { serverId: SERVER, jobId: 'job_RunnerCoreTest0001', offset: 2_048 }],
@@ -487,7 +491,7 @@ describe('preload API — exposure', () => {
 
   it('preserves the public preload API inventory', () => {
     const keys = Object.keys(api)
-    expect(keys).toHaveLength(773)
+    expect(keys).toHaveLength(774)
     expect(keys.sort()).toMatchSnapshot()
   })
 

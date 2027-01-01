@@ -1,6 +1,12 @@
 import type { FleetRunnerJobLogPage } from '@maestrly/bot-fleet-protocol'
 import { ipcRenderer } from 'electron'
-import type { RunnerConfig, RunnerConfigPatch, RunnerScopeInput, RunnerStatus } from '../shared/runner'
+import type {
+  RunnerClearStorageInput,
+  RunnerConfig,
+  RunnerConfigPatch,
+  RunnerScopeInput,
+  RunnerStatus,
+} from '../shared/runner'
 
 export type * from '../shared/runner'
 
@@ -21,6 +27,9 @@ export const runnerApi = {
     ipcRenderer.invoke('runner:status', options),
   /** Deletes the named caches of one bot, or of every bot. */
   runnerClearCaches: (scope?: RunnerScopeInput): Promise<void> => ipcRenderer.invoke('runner:clearCaches', scope),
+  /** Deletes a chosen part of local runner storage (blobs, caches, a named cache, one bot, or all). */
+  runnerClearStorage: (target: RunnerClearStorageInput): Promise<void> =>
+    ipcRenderer.invoke('runner:clearStorage', target),
   runnerCancelJob: (serverId: string, jobId: string): Promise<void> =>
     ipcRenderer.invoke('runner:cancelJob', { serverId, jobId }),
   /**

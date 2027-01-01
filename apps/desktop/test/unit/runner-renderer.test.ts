@@ -68,7 +68,9 @@ const status = (patch: Partial<RunnerStatus> = {}): RunnerStatus => ({
     jobMemoryBytes: null,
     gpu: false,
     storageDir: null,
-    blobCapBytes: 50 * GIB,
+    storageCapBytes: 30 * GIB,
+    blobRetentionHours: 24,
+    cacheRetentionDays: 7,
   },
   nativeAllowed: true,
   capabilities: null,
@@ -92,6 +94,7 @@ const settingsHtml = (current: RunnerStatus | null, patch: Partial<RunnerSetting
       onChange: vi.fn(),
       onChooseFolder: vi.fn(),
       onClearCaches: vi.fn(),
+      onClearStorage: vi.fn(),
       onCancelJob: vi.fn(),
       onRecheckDocker: vi.fn(),
       ...patch,
@@ -204,7 +207,7 @@ describe('Settings → Runner', () => {
     expect(found).toContain('settings.runner.capacity.gpuDetected')
   })
 
-  it('shows the folder, how much each bot keeps and the way to clear the caches', () => {
+  it('shows the folder, storage cap, TTL controls, named caches per bot and clear actions', () => {
     const html = settingsHtml(
       status({
         config: { ...status().config, storageDir: '/mnt/fast/runner' },
@@ -221,6 +224,7 @@ describe('Settings → Runner', () => {
               scope: 'abc',
               blobBytes: 3 * GIB,
               cacheBytes: GIB,
+              caches: [{ name: 'whisper-models', bytes: GIB, lastUsedAt: 1_700_000_000_000 }],
             },
           ],
         },
@@ -231,9 +235,16 @@ describe('Settings → Runner', () => {
     // Until the app restarts, it keeps using the folder it has.
     expect(html).toContain('settings.runner.storage.restartNote')
     expect(html).toContain('/data/runner')
+    expect(html).toContain('settings.runner.storage.storageCap')
+    expect(html).toContain('data-testid="runner-blob-retention"')
+    expect(html).toContain('data-testid="runner-cache-retention"')
     expect(html).toContain('data-testid="runner-usage-bot"')
+    expect(html).toContain('data-testid="runner-usage-cache"')
+    expect(html).toContain('whisper-models')
     expect(html).toContain('Scout')
     expect(html).toContain('data-testid="runner-clear-caches"')
+    expect(html).toContain('data-testid="runner-clear-blobs"')
+    expect(html).toContain('data-testid="runner-clear-all"')
   })
 
   it('does not call the default folder a change that waits for a restart', () => {

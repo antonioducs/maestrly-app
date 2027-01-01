@@ -10,6 +10,7 @@ import {
   fleetRunnerErrorSchema,
 } from '@maestrly/bot-fleet-protocol'
 import { mkdir } from 'node:fs/promises'
+import type { RunnerClearStorageInput } from '../../shared/runner'
 import { isTransientApiError, RunnerApiError, type RunnerJobApi } from './api'
 import { assembleJobFolder } from './assemble'
 import { BlobCache } from './blob-cache'
@@ -19,7 +20,7 @@ import { readLogPage } from './log-page'
 import { RunnerLogPump, type RunnerLogPumpOptions, redactEnvValues } from './log-pump'
 import { collectRunnerOutputs, packRunnerOutputs } from './outputs'
 import { abortableSleep } from './sleep'
-import { removeTree, type RunnerStorage } from './storage'
+import { removeTree, type RunnerNamedCacheEntry, type RunnerStorage } from './storage'
 import { type RunnerUploadOptions, uploadRunnerOutputs } from './upload'
 
 /** What a job is doing now, for the settings list: fetching its inputs, running, sending outputs, or ending. */
@@ -79,8 +80,12 @@ export interface RunnerSettings {
   accepting: boolean
   /** Jobs at once. */
   slots: number
-  /** Bytes of blobs kept across jobs, all bots together. */
-  blobCapBytes: number
+  /** Total bytes of input blobs and named caches kept across jobs, all bots together. */
+  storageCapBytes: number
+  /** Hours unused input blobs are kept before expiring; null keeps them until the cap evicts them. */
+  blobRetentionHours: number | null
+  /** Days unused named caches are kept before expiring; null keeps them until the cap evicts them. */
+  cacheRetentionDays: number | null
   executor: 'native' | 'container'
 }
 
@@ -94,6 +99,8 @@ export interface RunnerWorkerDeps {
   api: (serverId: string) => RunnerJobApi | null
   /** Keeps the computer awake until the returned function is called. */
   holdAwake?: () => () => void
+  /** Removes Container cache volumes when one named cache or a scope's caches are evicted or cleared. */
+  onCacheRemoved?: (scope: string, cacheName?: string) => Promise<void>
   now?: () => number
   /**
    * The interface refreshes: `jobs` when the jobs, the history or the storage changed, `usage` when only what a running
@@ -107,6 +114,8 @@ export interface RunnerWorkerDeps {
     log?: Partial<Pick<RunnerLogPumpOptions, 'intervalMs' | 'sendBytes' | 'backoff'>>
     /** How long `start` waits for the gateways to hear about jobs a restart ended. */
     restartFinishWaitMs?: number
+    /** How often expired blobs and named caches are swept in the background; 0 disables the timer. */
+    sweepIntervalMs?: number
   }
 }
 
@@ -161,6 +170,11 @@ const MESSAGE_MAX = 900
 const HISTORY_LOG_BYTES = 1024 * 1024
 /** How often the interface hears of a job's new usage, at most. */
 const USAGE_CHANGE_MS = 2_000
+/** How often expired blobs and named caches are swept in the background. */
+const STORAGE_SWEEP_INTERVAL_MS = 30 * 60_000
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
+const cacheKey = (scope: string, name: string): string => `${scope}\0${name}`
 const idOf = (serverId: string, jobId: string): string => `${serverId}\n${jobId}`
 const clip = (text: string): string => (text.length > MESSAGE_MAX ? `${text.slice(0, MESSAGE_MAX)}…` : text)
 
@@ -237,6 +251,9 @@ export class RunnerWorker {
   /** The jobs that ended here, newest first; changes go through `historyWrites`, one at a time. */
   private ended: RunnerHistoryEntry[] = []
   private historyWrites: Promise<void> = Promise.resolve()
+  /** Evictions and manual clears run one at a time so concurrent sweeps and clears never race. */
+  private storageOps: Promise<unknown> = Promise.resolve()
+  private sweepTimer: NodeJS.Timeout | null = null
   private stopped = false
 
   constructor(private readonly deps: RunnerWorkerDeps) {}
@@ -269,6 +286,14 @@ export class RunnerWorker {
     await BlobCache.sweepTemporary(storage.blobsRoot())
     await storage.removeAllJobs()
     await storage.writeState({ jobs: [] })
+    await this.sweepStorage({ notify: false }).catch(() => undefined)
+    const sweepInterval = this.deps.tuning?.sweepIntervalMs ?? STORAGE_SWEEP_INTERVAL_MS
+    if (sweepInterval > 0 && !this.stopped) {
+      this.sweepTimer = setInterval(() => {
+        if (!this.stopped) void this.sweepStorage().catch(() => undefined)
+      }, sweepInterval)
+      this.sweepTimer.unref?.()
+    }
     const finished = left.map((job) =>
       Promise.resolve()
         .then(() =>
@@ -500,12 +525,148 @@ export class RunnerWorker {
     return redactEnvValues(line.trim().slice(0, 200), job.spec.env)
   }
 
+  private runStorageOp<T>(action: () => Promise<T>): Promise<T> {
+    const next = this.storageOps.then(action, action)
+    this.storageOps = next.catch(() => undefined)
+    return next
+  }
+
+  private activeCacheKeys(): Set<string> {
+    const active = new Set<string>()
+    for (const job of this.held.values())
+      for (const cache of job.spec.caches) active.add(cacheKey(job.scope, cache.name))
+    return active
+  }
+
+  /**
+   * Enforces TTL expiration and the unified total storage cap across blobs and named caches, leaving blobs pinned by
+   * preparing jobs and caches mounted by running jobs untouched. Returns total bytes freed.
+   */
+  async sweepStorage(options: { capBytes?: number; notify?: boolean } = {}): Promise<number> {
+    return this.runStorageOp(async () => {
+      const { storage } = this.deps
+      const settings = this.deps.settings()
+      const cap = options.capBytes ?? settings.storageCapBytes
+      const blobTtlMs = settings.blobRetentionHours === null ? null : settings.blobRetentionHours * HOUR_MS
+      const cacheTtlMs = settings.cacheRetentionDays === null ? null : settings.cacheRetentionDays * DAY_MS
+      const nowMs = this.now()
+      const pinned = this.pinned()
+      const activeCaches = this.activeCacheKeys()
+      const blobs = new BlobCache(storage.blobsRoot(), '_')
+      let freed = 0
+
+      if (blobTtlMs !== null) freed += await blobs.pruneExpired(blobTtlMs, pinned, nowMs)
+
+      const allCaches = await storage.listNamedCaches()
+      const remainingCaches: RunnerNamedCacheEntry[] = []
+      for (const entry of allCaches) {
+        if (cacheTtlMs !== null && nowMs - entry.lastUsedAt >= cacheTtlMs && !activeCaches.has(cacheKey(entry.scope, entry.name))) {
+          await storage.clearCache(entry.scope, entry.name)
+          await this.deps.onCacheRemoved?.(entry.scope, entry.name).catch(() => undefined)
+          freed += entry.bytes
+        } else {
+          remainingCaches.push(entry)
+        }
+      }
+
+      let cacheBytes = remainingCaches.reduce((sum, entry) => sum + entry.bytes, 0)
+      let blobBytes = await blobs.bytes()
+
+      if (blobBytes + cacheBytes > cap) {
+        // Drop any single inactive cache that exceeds the total cap by itself first so one runaway cache never wipes
+        // healthy caches of other bots.
+        const fittingCaches: RunnerNamedCacheEntry[] = []
+        for (const entry of remainingCaches) {
+          if (entry.bytes > cap && !activeCaches.has(cacheKey(entry.scope, entry.name))) {
+            await storage.clearCache(entry.scope, entry.name)
+            await this.deps.onCacheRemoved?.(entry.scope, entry.name).catch(() => undefined)
+            cacheBytes -= entry.bytes
+            freed += entry.bytes
+          } else {
+            fittingCaches.push(entry)
+          }
+        }
+
+        // Next evict unpinned input blobs (LRU) before dropping reusable named caches.
+        if (blobBytes + cacheBytes > cap && blobBytes > 0) {
+          const targetBlobs = Math.max(0, cap - cacheBytes)
+          const freedBlobs = await blobs.evict(targetBlobs, pinned)
+          blobBytes -= freedBlobs
+          freed += freedBlobs
+        }
+
+        // Finally evict inactive named caches (oldest lastUsedAt first) until total storage fits within the cap.
+        if (blobBytes + cacheBytes > cap) {
+          fittingCaches.sort(
+            (a, b) => a.lastUsedAt - b.lastUsedAt || a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name)
+          )
+          for (const entry of fittingCaches) {
+            if (blobBytes + cacheBytes <= cap) break
+            if (activeCaches.has(cacheKey(entry.scope, entry.name))) continue
+            await storage.clearCache(entry.scope, entry.name)
+            await this.deps.onCacheRemoved?.(entry.scope, entry.name).catch(() => undefined)
+            cacheBytes -= entry.bytes
+            freed += entry.bytes
+          }
+        }
+      }
+
+      if (freed > 0 && options.notify !== false) this.changed()
+      return freed
+    })
+  }
+
   /** Deletes the named caches of one bot's scope, or of every scope; a scope with a job running is left alone. */
   async clearCaches(scope?: string): Promise<void> {
-    const busy = new Set([...this.held.values()].map((job) => job.scope))
-    const scopes = scope === undefined ? await this.deps.storage.scopes() : [scope]
-    for (const candidate of scopes) if (!busy.has(candidate)) await this.deps.storage.clearCaches(candidate)
-    this.changed()
+    await this.clearStorage({ kind: 'caches', ...(scope !== undefined ? { scope } : {}) })
+  }
+
+  /** Deletes the chosen portion of local runner storage, sparing active jobs' caches and pinned blobs. */
+  async clearStorage(target: RunnerClearStorageInput): Promise<void> {
+    await this.runStorageOp(async () => {
+      const { storage } = this.deps
+      const busy = new Set([...this.held.values()].map((job) => job.scope))
+      const activeCaches = this.activeCacheKeys()
+      const blobs = new BlobCache(storage.blobsRoot(), '_')
+
+      switch (target.kind) {
+        case 'cache':
+          if (!activeCaches.has(cacheKey(target.scope, target.name))) {
+            await storage.clearCache(target.scope, target.name)
+            await this.deps.onCacheRemoved?.(target.scope, target.name).catch(() => undefined)
+          }
+          break
+        case 'caches': {
+          const scopes = target.scope === undefined ? await storage.scopes() : [target.scope]
+          for (const candidate of scopes) {
+            if (busy.has(candidate)) continue
+            await storage.clearCaches(candidate)
+            await this.deps.onCacheRemoved?.(candidate).catch(() => undefined)
+          }
+          break
+        }
+        case 'blobs':
+          await blobs.clearBlobs(this.pinned(), target.scope)
+          break
+        case 'scope':
+          if (!busy.has(target.scope)) {
+            await storage.clearScope(target.scope)
+            await this.deps.onCacheRemoved?.(target.scope).catch(() => undefined)
+          }
+          break
+        case 'all': {
+          await blobs.clearBlobs(this.pinned())
+          const scopes = await storage.scopes()
+          for (const candidate of scopes) {
+            if (busy.has(candidate)) continue
+            await storage.clearScope(candidate)
+            await this.deps.onCacheRemoved?.(candidate).catch(() => undefined)
+          }
+          break
+        }
+      }
+      this.changed()
+    })
   }
 
   /** A bot's link was removed: its jobs stop, and this computer forgets its blobs, caches and the history of its jobs. */
@@ -524,10 +685,13 @@ export class RunnerWorker {
    */
   async stop(): Promise<void> {
     this.stopped = true
+    if (this.sweepTimer) clearInterval(this.sweepTimer)
+    this.sweepTimer = null
     this.shutdown.abort()
     const jobs = [...this.held.values()]
     for (const job of jobs) job.abort.abort()
     await Promise.allSettled(jobs.map((job) => job.task))
+    await this.storageOps.catch(() => undefined)
     await this.stateWrites
     await this.historyWrites
   }
@@ -579,6 +743,7 @@ export class RunnerWorker {
       }
       await this.deps.storage.removeJob(job.key).catch(() => undefined)
       this.held.delete(idOf(job.serverId, job.jobId))
+      await this.sweepStorage({ notify: false }).catch(() => undefined)
       await this.persist()
       this.changed()
       this.reportAll()
@@ -660,26 +825,33 @@ export class RunnerWorker {
     job.step = 'command'
     job.phase = 'running'
     this.changed()
-    const result = await this.deps.executors().run({
-      jobId: job.jobId,
-      serverId: job.serverId,
-      botId: job.botId,
-      scope: job.scope,
-      folder: spec.folder,
-      workDir,
-      command: spec.command,
-      env: spec.env,
-      caches: spec.caches.map((cache) => ({
-        name: cache.name,
-        path: cache.path,
-        dir: storage.cacheDir(job.scope, cache.name),
-      })),
-      image: spec.image,
-      timeoutMs: spec.timeoutMinutes * 60_000,
-      onOutput: (chunk) => pump.write(chunk),
-      onUsage: (usage) => this.recordUsage(job, api, usage),
-      signal,
-    })
+    const cacheNames = spec.caches.map((cache) => cache.name)
+    if (cacheNames.length) await storage.touchCaches(job.scope, cacheNames, this.now()).catch(() => undefined)
+    let result: Awaited<ReturnType<RunnerExecutor['run']>>
+    try {
+      result = await this.deps.executors().run({
+        jobId: job.jobId,
+        serverId: job.serverId,
+        botId: job.botId,
+        scope: job.scope,
+        folder: spec.folder,
+        workDir,
+        command: spec.command,
+        env: spec.env,
+        caches: spec.caches.map((cache) => ({
+          name: cache.name,
+          path: cache.path,
+          dir: storage.cacheDir(job.scope, cache.name),
+        })),
+        image: spec.image,
+        timeoutMs: spec.timeoutMinutes * 60_000,
+        onOutput: (chunk) => pump.write(chunk),
+        onUsage: (usage) => this.recordUsage(job, api, usage),
+        signal,
+      })
+    } finally {
+      if (cacheNames.length) await storage.touchCaches(job.scope, cacheNames, this.now()).catch(() => undefined)
+    }
     job.exitCode = result.exitCode
     if (job.cancelled || result.cancelled) return { exitCode: null, error: null }
     if (result.error) return { exitCode: null, error: result.error }
@@ -747,7 +919,7 @@ export class RunnerWorker {
       for (const batch of this.batches(cache.missing(sizes.keys()), sizes))
         await this.fetchBatch(job, api, cache, batch, sizes)
       await cache.touch(sizes.keys())
-      await cache.evict(this.deps.settings().blobCapBytes, this.pinned())
+      await this.sweepStorage({ notify: false })
       signal.throwIfAborted()
       await removeTree(workDir)
       await assembleJobFolder(manifest, cache, workDir)
@@ -818,9 +990,9 @@ export class RunnerWorker {
         signal.throwIfAborted()
         if (isDiskFull(error)) {
           if (freed) throw new RunnerJobError('runner_disk_full', 'This computer is out of disk space.')
-          // Everything the other jobs do not need goes before the job is given up.
+          // Everything the other jobs do not need (both blobs and inactive caches) goes before the job is given up.
           freed = true
-          await cache.evict(0, this.pinned())
+          await this.sweepStorage({ capBytes: 0, notify: false })
           continue
         }
         if (error instanceof RunnerApiError)

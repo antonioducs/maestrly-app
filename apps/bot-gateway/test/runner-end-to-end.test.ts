@@ -88,7 +88,14 @@ async function runner(h: Awaited<ReturnType<typeof harness>>) {
   const worker = new RunnerWorker({
     storage,
     executors: () => new NativeExecutor({ loginPath: async () => process.env.PATH ?? '/usr/bin:/bin' }),
-    settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1024 ** 3, executor: 'native' }),
+    settings: () => ({
+      accepting: true,
+      slots: 1,
+      storageCapBytes: 1024 ** 3,
+      blobRetentionHours: 24,
+      cacheRetentionDays: 7,
+      executor: 'native',
+    }),
     capabilities: async () => ({
       protocol: 1,
       os: process.platform === 'darwin' ? 'macos' : 'linux',

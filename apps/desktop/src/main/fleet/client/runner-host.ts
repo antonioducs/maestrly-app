@@ -15,6 +15,7 @@ import path from 'node:path'
 import type { FleetServerId } from '../../../shared/fleet-servers'
 import type {
   RunnerAccessView,
+  RunnerClearStorageInput,
   RunnerConfig,
   RunnerDockerView,
   RunnerHistoryItem,
@@ -68,6 +69,8 @@ export type RunnerWorkerPort = Pick<
   | 'log'
   | 'cancel'
   | 'clearCaches'
+  | 'clearStorage'
+  | 'sweepStorage'
   | 'removeBot'
   | 'stop'
 >
@@ -90,6 +93,7 @@ export interface RunnerHostOptions {
   containerCleanup?: {
     removeOrphans(keep: Set<string>): Promise<void>
     removeScopeVolumes(scope: string): Promise<void>
+    removeCacheVolume?(scope: string, name: string): Promise<void>
   }
   /** Keeps the computer awake for `key` until the returned function is called. */
   holdAwake?(key: string): () => void
@@ -211,6 +215,14 @@ export class RunnerHost {
     for (const client of this.clients.values()) client.syncRunnerStream()
     // Slots, executor and GPU change what the connected servers are told.
     void this.core?.worker.refresh().catch(() => undefined)
+    const storagePolicyChanged =
+      before.storageCapBytes !== after.storageCapBytes ||
+      before.blobRetentionHours !== after.blobRetentionHours ||
+      before.cacheRetentionDays !== after.cacheRetentionDays
+    if (storagePolicyChanged) {
+      await this.ensureCore().worker.sweepStorage({ notify: false }).catch(() => undefined)
+      this.usage = null
+    }
     this.options.notifyChanged()
     return after
   }
@@ -230,13 +242,19 @@ export class RunnerHost {
         return {
           accepting: this.options.available && current.enabled && !this.stopping,
           slots: current.slots,
-          blobCapBytes: current.blobCapBytes,
+          storageCapBytes: current.storageCapBytes,
+          blobRetentionHours: current.blobRetentionHours,
+          cacheRetentionDays: current.cacheRetentionDays,
           executor: current.executor,
         }
       },
       capabilities: () => this.capabilities(),
       api: (serverId) => this.api(serverId),
       holdAwake: () => this.options.holdAwake?.(`runner-job-${++this.awakeSeq}`) ?? noop,
+      onCacheRemoved: async (scope, name) => {
+        if (name !== undefined) await this.options.containerCleanup?.removeCacheVolume?.(scope, name)
+        else await this.options.containerCleanup?.removeScopeVolumes(scope)
+      },
       now: this.options.now,
       onChange: (what) => {
         // A running job's usage changes every few seconds; the storage it would make the settings walk again does not.
@@ -480,6 +498,15 @@ export class RunnerHost {
     this.options.notifyChanged()
   }
 
+  /** Deletes the chosen portion of runner storage (blobs, caches, a named cache, a bot's scope, or all). */
+  async clearStorage(target: RunnerClearStorageInput): Promise<void> {
+    if (!this.options.available) return
+    const core = this.ensureCore()
+    await core.worker.clearStorage(target)
+    this.usage = null
+    this.options.notifyChanged()
+  }
+
   /**
    * A piece of the log of a job this computer holds or ran lately, from the byte `offset` or, when null, from the end
    * (see `FleetRunnerJobLogPage`).
@@ -614,6 +641,7 @@ export class RunnerHost {
         scope: scope.scope,
         blobBytes: scope.blobBytes,
         cacheBytes: scope.cacheBytes,
+        caches: scope.caches,
       }))
       this.usage = {
         at: this.now(),

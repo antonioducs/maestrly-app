@@ -20,6 +20,10 @@ export const RUNNER_SLOT_CHOICES: readonly number[] = Array.from(
   (_, index) => RUNNER_SLOTS_MIN + index
 )
 
+/** Preset expiration choices for unused input blobs (hours) and named caches (days); null keeps them until evicted. */
+export const RUNNER_BLOB_RETENTION_CHOICES: readonly (number | null)[] = [6, 24, 72, 168, 720, null]
+export const RUNNER_CACHE_RETENTION_CHOICES: readonly (number | null)[] = [1, 3, 7, 14, 30, null]
+
 /**
  * The installer's own words for Docker's state (`fleet:botServer.local.*`), so that one sentence says the same
  * wherever Docker is asked about.

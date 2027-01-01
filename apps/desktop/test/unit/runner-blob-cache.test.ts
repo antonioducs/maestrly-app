@@ -181,7 +181,12 @@ describe('runner storage', () => {
     expect(usage.cacheBytes).toBe(340)
     const first = usage.scopes.find((scope) => scope.scope === keep)
     expect(first).toMatchObject({ serverId: 'server-1', botId: 'bot_1', blobBytes: 500, cacheBytes: 300 })
-    expect(first?.caches).toEqual([{ name: 'npm', bytes: 300 }])
+    expect(first?.caches).toEqual([{ name: 'npm', bytes: 300, lastUsedAt: expect.any(Number) }])
+
+    await storage.clearCache(keep, 'npm')
+    expect((await storage.usage()).cacheBytes).toBe(40)
+    mkdirSync(storage.cacheDir(keep, 'npm'), { recursive: true })
+    writeFileSync(path.join(storage.cacheDir(keep, 'npm'), 'pkg'), 'y'.repeat(300))
 
     await storage.clearCaches(keep)
     expect((await storage.usage()).cacheBytes).toBe(40)
@@ -193,6 +198,29 @@ describe('runner storage', () => {
     const after = await storage.usage()
     expect(after.blobBytes).toBe(0)
     expect(after.scopes.map((scope) => scope.scope)).toEqual([other])
+  })
+
+  it('expires blobs past maxAgeMs and clears blobs while sparing pinned digests', async () => {
+    const root = tempDir()
+    const a = new BlobCache(root, 'scope-a')
+    const [oldItem, pinnedOld, freshItem] = ['old-a', 'old-b', 'fresh'].map((name) => blob(name.padEnd(200, name)))
+    for (const item of [oldItem, pinnedOld, freshItem])
+      await a.ingest(stream(await zstdTar([{ name: item.digest, content: item.content }])), expecting(item))
+    const now = 10_000_000
+    const oldTime = new Date(now - 2 * 3_600_000)
+    const freshTime = new Date(now - 30 * 60_000)
+    utimesSync(a.path(oldItem.digest), oldTime, oldTime)
+    utimesSync(a.path(pinnedOld.digest), oldTime, oldTime)
+    utimesSync(a.path(freshItem.digest), freshTime, freshTime)
+
+    expect(await a.pruneExpired(3_600_000, new Set([pinnedOld.digest]), now)).toBe(200)
+    expect(a.has(oldItem.digest)).toBe(false)
+    expect(a.has(pinnedOld.digest)).toBe(true)
+    expect(a.has(freshItem.digest)).toBe(true)
+
+    expect(await a.clearBlobs(new Set([pinnedOld.digest]), 'scope-a')).toBe(200)
+    expect(a.has(freshItem.digest)).toBe(false)
+    expect(a.has(pinnedOld.digest)).toBe(true)
   })
 
   it('writes its state whole', async () => {

@@ -67,6 +67,9 @@ export const FLEET_FILE_LIMITS = {
   publishedQuotaGbDefault: 1,
   publishedQuotaGbMax: 20,
   publishedCountMax: 200,
+  /** Shortest and longest time-to-live for shared files, in days; null keeps files until deleted. */
+  retentionDaysMin: 1,
+  retentionDaysMax: 365,
   /** Deleted files a bot remembers, so their cards in conversations say so. */
   removedKeptMax: 1000,
 } as const

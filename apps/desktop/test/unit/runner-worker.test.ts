@@ -111,7 +111,9 @@ async function setup(
   const settings: RunnerSettings = {
     accepting: true,
     slots: 1,
-    blobCapBytes: 1024 ** 3,
+    storageCapBytes: 1024 ** 3,
+    blobRetentionHours: 24,
+    cacheRetentionDays: 7,
     executor: 'native',
     ...options.settings,
   }
@@ -417,15 +419,19 @@ suite('runner worker', () => {
     })
 
     it('evicts old blobs to the cap between jobs, never the ones a job needs', async () => {
-      const { api, worker, finished, storage, scope } = await setup({ settings: { blobCapBytes: 1 } })
+      // Input files ('hello runner' + 'same' = 16 bytes) fit in 20 bytes; the 10-byte stale blob pushes over and goes.
+      const { api, worker, finished, storage, scope } = await setup({ settings: { storageCapBytes: 20 } })
       const stale = path.join(storage.blobsDir(scope), 'ab')
       mkdirSync(stale, { recursive: true })
       writeFileSync(path.join(stale, 'a'.repeat(64)), 'stale blob')
+      const old = new Date(Date.now() - 60_000)
+      const { utimesSync } = await import('node:fs')
+      utimesSync(path.join(stale, 'a'.repeat(64)), old, old)
       worker.handleJob(SERVER, jobEvent())
       await finished()
       expect(existsSync(path.join(stale, 'a'.repeat(64)))).toBe(false)
       expect(api.finished[0]?.result.exitCode).toBe(0)
-      expect((await storage.usage()).blobBytes).toBeGreaterThan(0)
+      expect((await storage.usage()).blobBytes).toBe(16)
     })
   })
 
@@ -522,7 +528,14 @@ suite('runner worker', () => {
       const worker = new RunnerWorker({
         storage: new RunnerStorage(tempDir()),
         executors: () => new NativeExecutor(),
-        settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1, executor: 'native' }),
+        settings: () => ({
+          accepting: true,
+          slots: 1,
+          storageCapBytes: 1,
+          blobRetentionHours: 24,
+          cacheRetentionDays: 7,
+          executor: 'native',
+        }),
         capabilities: async () => {
           throw new Error('no probe')
         },
@@ -540,7 +553,14 @@ suite('runner worker', () => {
       const worker = new RunnerWorker({
         storage: new RunnerStorage(tempDir()),
         executors: () => new NativeExecutor(),
-        settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1, executor: 'native' }),
+        settings: () => ({
+          accepting: true,
+          slots: 1,
+          storageCapBytes: 1,
+          blobRetentionHours: 24,
+          cacheRetentionDays: 7,
+          executor: 'native',
+        }),
         capabilities: async () => capabilities,
         api: () => api,
         tuning: { sleep: async () => undefined },
@@ -567,7 +587,14 @@ suite('runner worker', () => {
       const worker = new RunnerWorker({
         storage,
         executors: () => new NativeExecutor(),
-        settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1, executor: 'native' }),
+        settings: () => ({
+          accepting: true,
+          slots: 1,
+          storageCapBytes: 1,
+          blobRetentionHours: 24,
+          cacheRetentionDays: 7,
+          executor: 'native',
+        }),
         capabilities: async () => capabilities,
         api: (serverId) => (serverId === SERVER ? api : null),
       })
@@ -607,7 +634,14 @@ suite('runner worker', () => {
       const worker = new RunnerWorker({
         storage,
         executors: () => new NativeExecutor(),
-        settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1, executor: 'native' }),
+        settings: () => ({
+          accepting: true,
+          slots: 1,
+          storageCapBytes: 1,
+          blobRetentionHours: 24,
+          cacheRetentionDays: 7,
+          executor: 'native',
+        }),
         capabilities: async () => capabilities,
         api: (serverId) => (serverId === SERVER ? api : null),
       })
@@ -630,7 +664,14 @@ suite('runner worker', () => {
       const restarted = new RunnerWorker({
         storage,
         executors: () => new NativeExecutor(),
-        settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1, executor: 'native' }),
+        settings: () => ({
+          accepting: true,
+          slots: 1,
+          storageCapBytes: 1,
+          blobRetentionHours: 24,
+          cacheRetentionDays: 7,
+          executor: 'native',
+        }),
         capabilities: async () => capabilities,
         api: () => api,
       })
@@ -1061,7 +1102,14 @@ suite('runner worker', () => {
       const worker = new RunnerWorker({
         storage,
         executors: () => new NativeExecutor(),
-        settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1, executor: 'native' }),
+        settings: () => ({
+          accepting: true,
+          slots: 1,
+          storageCapBytes: 1,
+          blobRetentionHours: 24,
+          cacheRetentionDays: 7,
+          executor: 'native',
+        }),
         capabilities: async () => capabilities,
         api: (serverId) => (serverId === SERVER ? api : null),
       })
@@ -1105,7 +1153,14 @@ suite('runner worker', () => {
       const second = new RunnerWorker({
         storage: first.storage,
         executors: () => new NativeExecutor(),
-        settings: () => ({ accepting: true, slots: 1, blobCapBytes: 1, executor: 'native' }),
+        settings: () => ({
+          accepting: true,
+          slots: 1,
+          storageCapBytes: 1,
+          blobRetentionHours: 24,
+          cacheRetentionDays: 7,
+          executor: 'native',
+        }),
         capabilities: async () => capabilities,
         api: () => first.api,
       })
@@ -1156,6 +1211,134 @@ suite('runner worker', () => {
       const usage = await storage.usage()
       expect(usage.cacheBytes).toBe(0)
       expect(usage.blobBytes).toBeGreaterThan(0)
+    })
+
+    it('sweeps expired blobs and named caches by TTL while sparing fresh ones', async () => {
+      const HOUR = 3_600_000
+      const DAY = 86_400_000
+      const now = Date.parse('2027-01-01T12:00:00.000Z')
+      const { utimesSync } = await import('node:fs')
+      const { storage, scope } = await setup({
+        now: () => now,
+        settings: { blobRetentionHours: 24, cacheRetentionDays: 7 },
+        seed: async (seeded) => {
+          const s = await seeded.remember(SERVER, BOT)
+          const oldBlob = path.join(seeded.blobsDir(s), 'aa', 'a'.repeat(64))
+          const freshBlob = path.join(seeded.blobsDir(s), 'bb', 'b'.repeat(64))
+          mkdirSync(path.dirname(oldBlob), { recursive: true })
+          mkdirSync(path.dirname(freshBlob), { recursive: true })
+          writeFileSync(oldBlob, 'old-blob')
+          writeFileSync(freshBlob, 'new-blob')
+          utimesSync(oldBlob, new Date(now - 25 * HOUR), new Date(now - 25 * HOUR))
+          utimesSync(freshBlob, new Date(now - 2 * HOUR), new Date(now - 2 * HOUR))
+
+          const oldCache = seeded.cacheDir(s, 'old-render')
+          const freshCache = seeded.cacheDir(s, 'venv')
+          mkdirSync(oldCache, { recursive: true })
+          mkdirSync(freshCache, { recursive: true })
+          writeFileSync(path.join(oldCache, 'clip.bin'), 'x'.repeat(200))
+          writeFileSync(path.join(freshCache, 'pkg.bin'), 'y'.repeat(100))
+          utimesSync(path.join(oldCache, 'clip.bin'), new Date(now - 8 * DAY), new Date(now - 8 * DAY))
+          utimesSync(oldCache, new Date(now - 8 * DAY), new Date(now - 8 * DAY))
+          utimesSync(path.join(freshCache, 'pkg.bin'), new Date(now - 2 * DAY), new Date(now - 2 * DAY))
+          utimesSync(freshCache, new Date(now - 2 * DAY), new Date(now - 2 * DAY))
+        },
+      })
+      // Startup sweep already ran inside setup()!
+      expect(existsSync(path.join(storage.blobsDir(scope), 'aa', 'a'.repeat(64)))).toBe(false)
+      expect(existsSync(path.join(storage.blobsDir(scope), 'bb', 'b'.repeat(64)))).toBe(true)
+      expect(existsSync(storage.cacheDir(scope, 'old-render'))).toBe(false)
+      expect(existsSync(storage.cacheDir(scope, 'venv'))).toBe(true)
+    })
+
+    it('enforces the unified total cap: drops runaway caches first, then blobs, then LRU caches', async () => {
+      const now = Date.parse('2027-01-01T12:00:00.000Z')
+      const { utimesSync } = await import('node:fs')
+      const { worker, storage, scope } = await setup({
+        now: () => now,
+        settings: { storageCapBytes: 500, blobRetentionHours: null, cacheRetentionDays: null },
+      })
+      await storage.remember(SERVER, BOT)
+      const blobFile = path.join(storage.blobsDir(scope), 'cc', 'c'.repeat(64))
+      mkdirSync(path.dirname(blobFile), { recursive: true })
+      writeFileSync(blobFile, 'b'.repeat(200))
+      utimesSync(blobFile, new Date(now - 10_000), new Date(now - 10_000))
+
+      const healthyOld = storage.cacheDir(scope, 'venv')
+      const healthyNew = storage.cacheDir(scope, 'models')
+      const runaway = storage.cacheDir(scope, 'giant-trash')
+      for (const [dir, size, ageMs] of [
+        [healthyOld, 200, 60_000],
+        [healthyNew, 250, 30_000],
+        [runaway, 700, 1_000],
+      ] as const) {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(path.join(dir, 'data'), 'z'.repeat(size))
+        utimesSync(path.join(dir, 'data'), new Date(now - ageMs), new Date(now - ageMs))
+        utimesSync(dir, new Date(now - ageMs), new Date(now - ageMs))
+      }
+
+      // Total is 200 (blob) + 200 + 250 + 700 = 1350 > 500.
+      // 1) Runaway cache (700 > 500) is dropped first -> 650 left.
+      // 2) Blob (200) is evicted next -> 450 left <= 500, so BOTH healthy caches (200 + 250) survive!
+      await worker.sweepStorage()
+      expect(existsSync(runaway)).toBe(false)
+      expect(existsSync(blobFile)).toBe(false)
+      expect(existsSync(healthyOld)).toBe(true)
+      expect(existsSync(healthyNew)).toBe(true)
+
+      // Lowering cap to 300 evicts the older healthy cache (venv) and keeps the newer one (models).
+      await worker.sweepStorage({ capBytes: 300 })
+      expect(existsSync(healthyOld)).toBe(false)
+      expect(existsSync(healthyNew)).toBe(true)
+    })
+
+    it('trims an oversized cache immediately after the job that created it finishes', async () => {
+      const { worker, storage, scope, finished } = await setup({
+        settings: { storageCapBytes: 100, blobRetentionHours: null, cacheRetentionDays: null },
+      })
+      worker.handleJob(
+        SERVER,
+        jobEvent({
+          caches: [{ name: 'bloated', path: 'cache' }],
+          command: 'dd if=/dev/zero of=cache/big.bin bs=1 count=400 2>/dev/null',
+        })
+      )
+      await finished()
+      await vi.waitFor(() => expect(existsSync(storage.cacheDir(scope, 'bloated'))).toBe(false))
+      const usage = await storage.usage()
+      expect(usage.blobBytes + usage.cacheBytes).toBeLessThanOrEqual(100)
+    })
+
+    it('supports granular clearStorage (single cache, blobs, scope, all)', async () => {
+      const { worker, storage, scope } = await setup({
+        settings: { blobRetentionHours: null, cacheRetentionDays: null },
+      })
+      await storage.remember(SERVER, BOT)
+      const otherScope = await storage.remember(SERVER, 'bot_other')
+      const blobFile = path.join(storage.blobsDir(scope), 'dd', 'd'.repeat(64))
+      mkdirSync(path.dirname(blobFile), { recursive: true })
+      writeFileSync(blobFile, 'blob-bytes')
+      mkdirSync(storage.cacheDir(scope, 'one'), { recursive: true })
+      writeFileSync(path.join(storage.cacheDir(scope, 'one'), 'f'), '111')
+      mkdirSync(storage.cacheDir(scope, 'two'), { recursive: true })
+      writeFileSync(path.join(storage.cacheDir(scope, 'two'), 'f'), '222')
+      mkdirSync(storage.cacheDir(otherScope, 'three'), { recursive: true })
+      writeFileSync(path.join(storage.cacheDir(otherScope, 'three'), 'f'), '333')
+
+      await worker.clearStorage({ kind: 'cache', scope, name: 'one' })
+      expect(existsSync(storage.cacheDir(scope, 'one'))).toBe(false)
+      expect(existsSync(storage.cacheDir(scope, 'two'))).toBe(true)
+
+      await worker.clearStorage({ kind: 'blobs', scope })
+      expect(existsSync(blobFile)).toBe(false)
+      expect(existsSync(storage.cacheDir(scope, 'two'))).toBe(true)
+
+      await worker.clearStorage({ kind: 'all' })
+      const after = await storage.usage()
+      expect(after.blobBytes).toBe(0)
+      expect(after.cacheBytes).toBe(0)
+      expect(after.scopes).toEqual([])
     })
   })
 })

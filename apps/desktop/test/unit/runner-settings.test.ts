@@ -3,6 +3,7 @@ import {
   defaultRunnerConfig,
   defaultRunnerExecutor,
   effectiveRunnerExecutor,
+  LEGACY_RUNNER_BLOB_CAP_KEY,
   nativeExecutorAllowed,
   readRunnerConfig,
   RUNNER_SETTING_KEYS,
@@ -24,7 +25,7 @@ function memoryStore(initial: Record<string, string> = {}) {
 }
 
 describe('runner settings', () => {
-  it('starts off, with one slot, no limits, no GPU, the default folder and a 50 GB blob cache', () => {
+  it('starts off, with one slot, no limits, no GPU, the default folder, a 30 GB total cap and default TTLs', () => {
     const { store } = memoryStore()
     expect(readRunnerConfig(store, 'linux')).toEqual({
       enabled: false,
@@ -34,7 +35,9 @@ describe('runner settings', () => {
       jobMemoryBytes: null,
       gpu: false,
       storageDir: null,
-      blobCapBytes: 50 * GIB,
+      storageCapBytes: 30 * GIB,
+      blobRetentionHours: 24,
+      cacheRetentionDays: 7,
     })
     expect(readRunnerConfig(store, 'darwin').executor).toBe('native')
     expect(readRunnerConfig(store, 'win32').executor).toBe('container')
@@ -74,22 +77,51 @@ describe('runner settings', () => {
       jobMemoryBytes: 8 * GIB,
       gpu: true,
       storageDir: '/data/runner',
-      blobCapBytes: 50 * GIB,
+      storageCapBytes: 30 * GIB,
+      blobRetentionHours: 24,
+      cacheRetentionDays: 7,
     })
     expect(readRunnerConfig(store, 'linux')).toEqual(saved)
     // Nothing the change did not name was written.
     expect(values.has(RUNNER_SETTING_KEYS.executor)).toBe(false)
-    expect(values.has(RUNNER_SETTING_KEYS.blobCapBytes)).toBe(false)
+    expect(values.has(RUNNER_SETTING_KEYS.storageCapBytes)).toBe(false)
     expect(values.get(RUNNER_SETTING_KEYS.enabled)).toBe('1')
     expect(values.get(RUNNER_SETTING_KEYS.slots)).toBe('3')
   })
 
-  it('clears a limit or the folder by saving null, and reads them as the default again', () => {
+  it('clears a limit, folder, or TTL by saving null and keeps explicit null TTLs disabled on read', () => {
     const { store } = memoryStore()
-    writeRunnerConfig(store, { jobCpus: 2, jobMemoryBytes: 4 * GIB, storageDir: '/data/runner' }, 'linux')
-    const cleared = writeRunnerConfig(store, { jobCpus: null, jobMemoryBytes: null, storageDir: null }, 'linux')
-    expect(cleared).toMatchObject({ jobCpus: null, jobMemoryBytes: null, storageDir: null })
-    expect(readRunnerConfig(store, 'linux')).toMatchObject({ jobCpus: null, jobMemoryBytes: null, storageDir: null })
+    writeRunnerConfig(
+      store,
+      { jobCpus: 2, jobMemoryBytes: 4 * GIB, storageDir: '/data/runner', blobRetentionHours: 12, cacheRetentionDays: 3 },
+      'linux'
+    )
+    const cleared = writeRunnerConfig(
+      store,
+      { jobCpus: null, jobMemoryBytes: null, storageDir: null, blobRetentionHours: null, cacheRetentionDays: null },
+      'linux'
+    )
+    expect(cleared).toMatchObject({
+      jobCpus: null,
+      jobMemoryBytes: null,
+      storageDir: null,
+      blobRetentionHours: null,
+      cacheRetentionDays: null,
+    })
+    expect(readRunnerConfig(store, 'linux')).toMatchObject({
+      jobCpus: null,
+      jobMemoryBytes: null,
+      storageDir: null,
+      blobRetentionHours: null,
+      cacheRetentionDays: null,
+    })
+  })
+
+  it('falls back to legacy runner.blobCapBytes when runner.storageCapBytes was never written', () => {
+    const { store } = memoryStore({ [LEGACY_RUNNER_BLOB_CAP_KEY]: String(80 * GIB) })
+    expect(readRunnerConfig(store, 'linux').storageCapBytes).toBe(80 * GIB)
+    writeRunnerConfig(store, { storageCapBytes: 25 * GIB }, 'linux')
+    expect(readRunnerConfig(store, 'linux').storageCapBytes).toBe(25 * GIB)
   })
 
   it('refuses a value out of range or of the wrong kind, an unknown field and a relative folder, and saves nothing', () => {
@@ -102,7 +134,11 @@ describe('runner settings', () => {
       { jobCpus: 0 },
       { jobCpus: -1 },
       { jobMemoryBytes: 1024 },
-      { blobCapBytes: 1 },
+      { storageCapBytes: 1 },
+      { blobRetentionHours: 0 },
+      { blobRetentionHours: 9000 },
+      { cacheRetentionDays: 0 },
+      { cacheRetentionDays: 400 },
       { enabled: 'yes' },
       { gpu: 1 },
       { executor: 'vm' },
@@ -121,7 +157,9 @@ describe('runner settings', () => {
       [RUNNER_SETTING_KEYS.slots]: '12',
       [RUNNER_SETTING_KEYS.jobCpus]: 'many',
       [RUNNER_SETTING_KEYS.executor]: 'vm',
-      [RUNNER_SETTING_KEYS.blobCapBytes]: '-5',
+      [RUNNER_SETTING_KEYS.storageCapBytes]: '-5',
+      [RUNNER_SETTING_KEYS.blobRetentionHours]: '0',
+      [RUNNER_SETTING_KEYS.cacheRetentionDays]: 'forever',
       [RUNNER_SETTING_KEYS.jobMemoryBytes]: '',
       [RUNNER_SETTING_KEYS.storageDir]: '',
     })

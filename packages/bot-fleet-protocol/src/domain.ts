@@ -195,6 +195,12 @@ export const fleetPublishedFileSchema = fleetFileRefSchema.extend({
 export type FleetPublishedFile = z.infer<typeof fleetPublishedFileSchema>
 export const fleetRemovedFileSchema = z.object({ id: fleetFileIdSchema, removedAt: fleetTimestampSchema })
 export type FleetRemovedFile = z.infer<typeof fleetRemovedFileSchema>
+export const fleetFileRetentionDaysSchema = z
+  .number()
+  .int()
+  .min(FLEET_FILE_LIMITS.retentionDaysMin)
+  .max(FLEET_FILE_LIMITS.retentionDaysMax)
+  .nullable()
 /** How much of its space for shared files a bot uses (`files-manage`). */
 export const fleetFilesUsageSchema = z.object({
   usedBytes: fleetNonNegativeIntSchema,
@@ -202,6 +208,8 @@ export const fleetFilesUsageSchema = z.object({
   quotaBytes: fleetNonNegativeIntSchema,
   countMax: fleetNonNegativeIntSchema,
   deleteWithConversations: z.boolean(),
+  /** Days before shared files are deleted automatically, null to keep until deleted, absent on older bots. */
+  retentionDays: fleetFileRetentionDaysSchema.optional(),
   /** When a file was last shared or deleted, or the settings changed; null before any. */
   updatedAt: fleetTimestampSchema.nullable(),
 })
@@ -210,12 +218,15 @@ export const fleetFileSettingsSchema = z
   .object({
     quotaGb: z.number().int().min(1).max(FLEET_FILE_LIMITS.publishedQuotaGbMax),
     deleteWithConversations: z.boolean(),
+    /** Days before shared files expire, null to keep until deleted; omitted by older clients. */
+    retentionDays: fleetFileRetentionDaysSchema.optional(),
   })
   .strict()
 export type FleetFileSettings = z.infer<typeof fleetFileSettingsSchema>
 export const FLEET_FILE_SETTINGS_DEFAULT: FleetFileSettings = {
   quotaGb: FLEET_FILE_LIMITS.publishedQuotaGbDefault,
   deleteWithConversations: true,
+  retentionDays: null,
 }
 
 /** Context and cost of the bot's primary conversation, computed by the bot's own Maestrly like its composer does. */

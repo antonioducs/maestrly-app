@@ -613,10 +613,12 @@ export function createFleetController(
       return result
     },
     async saveFileSettings(botId: string, settings: FleetFileSettings): Promise<FleetFilesUsage> {
+      const previousCount = state.files[botId]?.list?.usage.count ?? null
       const usage = await source.call('botFileSettings', { params: { id: botId }, body: settings })
       dispatch({ type: 'files-usage', botId, usage })
       const bot = state.bots.find((item) => item.id === botId)
       if (bot) applyBot({ ...bot, sharedFiles: usage })
+      if (previousCount !== null && usage.count !== previousCount) void loadFiles(botId)
       return usage
     },
     /** Shows a run's or a thread's own conversation, read again unless it is loaded and current. */

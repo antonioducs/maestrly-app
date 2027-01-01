@@ -377,4 +377,61 @@ describe('private file snapshots', () => {
     expect(store.removedFiles()[0]?.id).toBe(oldRemoved[1]!.id)
     expect(store.removedFiles().at(-1)?.id).toBe(target.id)
   })
+
+  it('expires files past retentionDays on settings change, sweep, and publish', async () => {
+    const DAY = 86_400_000
+    let now = Date.parse('2026-11-01T12:00:00.000Z')
+    const timed = new FleetFileStore(path.join(folder, 'published-ttl'), { now: () => now })
+    await timed.load()
+    expect(timed.usage().retentionDays).toBeNull()
+
+    const first = await timed.publish(await source('old.txt', '12345'))
+    now += 5 * DAY
+    const second = await timed.publish(await source('mid.txt', '123'))
+    now += 3 * DAY
+    const third = await timed.publish(await source('new.txt', '1'))
+
+    // Enabling a 7-day TTL removes the 8-day-old file immediately and leaves the 3-day-old and new ones.
+    const afterSet = await timed.setSettings({ quotaGb: 1, deleteWithConversations: true, retentionDays: 7 })
+    expect(afterSet.retentionDays).toBe(7)
+    expect(afterSet.count).toBe(2)
+    expect(afterSet.usedBytes).toBe(4)
+    expect(timed.list().map((item) => item.id)).toEqual([second.id, third.id])
+    expect(timed.removedFiles().map((item) => item.id)).toEqual([first.id])
+    await expect(lstat(path.join(folder, 'published-ttl', first.id))).rejects.toMatchObject({ code: 'ENOENT' })
+
+    // Older clients omit retentionDays: changing quota preserves the configured TTL.
+    const preserved = await timed.setSettings({ quotaGb: 2, deleteWithConversations: false })
+    expect(preserved.retentionDays).toBe(7)
+    expect(timed.settings()).toEqual({ quotaGb: 2, deleteWithConversations: false, retentionDays: 7 })
+
+    // Reloading a v2 manifest written before retentionDays existed defaults to null.
+    const legacy = new FleetFileStore(path.join(folder, 'published-legacy'), { now: () => now })
+    await mkdir(path.join(folder, 'published-legacy'), { recursive: true })
+    await writeFile(
+      path.join(folder, 'published-legacy/manifest.json'),
+      JSON.stringify({
+        version: 2,
+        settings: { quotaGb: 2, deleteWithConversations: true },
+        originsKnown: true,
+        updatedAt: null,
+        files: [],
+        removed: [],
+      })
+    )
+    await legacy.load()
+    expect(legacy.usage().retentionDays).toBeNull()
+
+    // Advancing 5 more days makes `second` (8 days old) expire on pruneExpired, while `third` (5 days old) stays.
+    now += 5 * DAY
+    const pruned = await timed.pruneExpired()
+    expect(pruned).toEqual({ deleted: [second.id], freedBytes: 3 })
+    expect(timed.list().map((item) => item.id)).toEqual([third.id])
+
+    // Publishing sweeps expired files before checking quotas.
+    now += 3 * DAY
+    const fourth = await timed.publish(await source('fresh.txt', 'ok'))
+    expect(timed.list().map((item) => item.id)).toEqual([fourth.id])
+    expect(timed.removedFiles().map((item) => item.id)).toContain(third.id)
+  })
 })

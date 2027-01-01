@@ -698,6 +698,7 @@ exports[`preload API — exposure > preserves the public preload API inventory 1
   "runnerCancelJob",
   "runnerChooseStorageDir",
   "runnerClearCaches",
+  "runnerClearStorage",
   "runnerJobLog",
   "runnerSetSettings",
   "runnerSettings",

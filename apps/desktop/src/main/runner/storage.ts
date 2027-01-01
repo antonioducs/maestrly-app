@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, open, readdir, readFile, rename, rm, rmdir, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { realFs } from '../real-fs'
 import { errnoOf } from './errors'
@@ -21,6 +21,18 @@ const CACHE_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/
 const JOB_ID = /^job_[A-Za-z0-9_-]{16,64}$/
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex')
 
+export interface RunnerNamedCacheUsage {
+  name: string
+  bytes: number
+  lastUsedAt: number | null
+}
+export interface RunnerNamedCacheEntry {
+  scope: string
+  name: string
+  dir: string
+  bytes: number
+  lastUsedAt: number
+}
 export interface RunnerScopeUsage {
   scope: string
   /** The bot, when this computer remembers whose scope it is. */
@@ -28,7 +40,7 @@ export interface RunnerScopeUsage {
   botId: string | null
   blobBytes: number
   cacheBytes: number
-  caches: Array<{ name: string; bytes: number }>
+  caches: RunnerNamedCacheUsage[]
 }
 export interface RunnerStorageUsage {
   scopes: RunnerScopeUsage[]
@@ -36,22 +48,39 @@ export interface RunnerStorageUsage {
   cacheBytes: number
 }
 
+/** Bytes and newest modification time of every file/folder under `directory`, links not followed. */
+export async function directoryStats(directory: string): Promise<{ bytes: number; latestMtimeMs: number | null }> {
+  const self = await realFs.promises.lstat(directory).catch((error: unknown) => {
+    if (errnoOf(error) === 'ENOENT' || errnoOf(error) === 'ENOTDIR') return null
+    throw error
+  })
+  if (!self?.isDirectory()) return { bytes: 0, latestMtimeMs: null }
+  let latestMtimeMs = self.mtimeMs
+  let bytes = 0
+  const walk = async (dir: string): Promise<void> => {
+    let entries: import('node:fs').Dirent[]
+    try {
+      entries = await realFs.promises.readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (errnoOf(error) === 'ENOENT' || errnoOf(error) === 'ENOTDIR' || errnoOf(error) === 'EACCES') return
+      throw error
+    }
+    for (const entry of entries) {
+      const absolute = path.join(dir, entry.name)
+      const info = await realFs.promises.lstat(absolute).catch(() => null)
+      if (!info) continue
+      if (info.mtimeMs > latestMtimeMs) latestMtimeMs = info.mtimeMs
+      if (entry.isDirectory()) await walk(absolute)
+      else if (entry.isFile()) bytes += info.size
+    }
+  }
+  await walk(directory)
+  return { bytes, latestMtimeMs }
+}
+
 /** Bytes of every file under `directory`, links not followed. */
 export async function directoryBytes(directory: string): Promise<number> {
-  let names: import('node:fs').Dirent[]
-  try {
-    names = await readdir(directory, { withFileTypes: true })
-  } catch (error) {
-    if (errnoOf(error) === 'ENOENT' || errnoOf(error) === 'ENOTDIR') return 0
-    throw error
-  }
-  let total = 0
-  for (const entry of names) {
-    const absolute = path.join(directory, entry.name)
-    if (entry.isDirectory()) total += await directoryBytes(absolute)
-    else if (entry.isFile()) total += (await lstat(absolute).catch(() => null))?.size ?? 0
-  }
-  return total
+  return (await directoryStats(directory)).bytes
 }
 
 export class RunnerStorage {
@@ -165,8 +194,12 @@ export class RunnerStorage {
         .catch(() => null)
       const cachesDir = path.join(this.cachesRoot(), scope)
       const caches: RunnerScopeUsage['caches'] = []
-      for (const name of (await readdir(cachesDir).catch(() => [] as string[])).sort())
-        caches.push({ name, bytes: await directoryBytes(path.join(cachesDir, name)) })
+      for (const name of (await readdir(cachesDir).catch(() => [] as string[])).sort()) {
+        if (!CACHE_NAME.test(name)) continue
+        const stats = await directoryStats(path.join(cachesDir, name))
+        caches.push({ name, bytes: stats.bytes, lastUsedAt: stats.latestMtimeMs })
+      }
+      caches.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
       scopes.push({
         scope,
         serverId: typeof record?.serverId === 'string' ? record.serverId : null,
@@ -183,20 +216,53 @@ export class RunnerStorage {
     }
   }
 
+  /** Marks named cache folders as used now so read-only caches stay fresh for TTL and LRU eviction. */
+  async touchCaches(scope: string, names: Iterable<string>, nowMs = Date.now()): Promise<void> {
+    const date = new Date(nowMs)
+    const unique = [...new Set(names)]
+    for (const name of unique) {
+      if (!CACHE_NAME.test(name)) continue
+      await utimes(this.cacheDir(scope, name), date, date).catch((error: unknown) => {
+        if (errnoOf(error) !== 'ENOENT') throw error
+      })
+    }
+  }
+
+  /** Every named cache folder across every scope, with its byte size and last-used timestamp. */
+  async listNamedCaches(): Promise<RunnerNamedCacheEntry[]> {
+    const found: RunnerNamedCacheEntry[] = []
+    for (const scope of await readdir(this.cachesRoot()).catch(() => [] as string[])) {
+      if (!/^[A-Za-z0-9_-]+$/.test(scope)) continue
+      const scopeDir = path.join(this.cachesRoot(), scope)
+      for (const name of await readdir(scopeDir).catch(() => [] as string[])) {
+        if (!CACHE_NAME.test(name)) continue
+        const dir = path.join(scopeDir, name)
+        const stats = await directoryStats(dir)
+        if (stats.latestMtimeMs === null) continue
+        found.push({ scope, name, dir, bytes: stats.bytes, lastUsedAt: stats.latestMtimeMs })
+      }
+    }
+    return found
+  }
+
+  /** Deletes one named cache folder and removes its parent scope folder if now empty. */
+  async clearCache(scope: string, cacheName: string): Promise<void> {
+    const dir = this.cacheDir(scope, cacheName)
+    await removeTree(dir)
+    await rmdir(path.dirname(dir)).catch(() => undefined)
+  }
+
   /** Deletes the named caches of one scope, or of every scope. */
   async clearCaches(scope?: string): Promise<void> {
-    await rm(scope === undefined ? this.cachesRoot() : path.join(this.cachesRoot(), this.safe(scope)), {
-      recursive: true,
-      force: true,
-    })
+    await removeTree(scope === undefined ? this.cachesRoot() : path.join(this.cachesRoot(), this.safe(scope)))
   }
 
   /** Deletes everything this computer keeps for one bot: its blobs, its caches and its record. */
   async clearScope(scope: string): Promise<void> {
     await Promise.all([
-      rm(this.blobsDir(scope), { recursive: true, force: true }),
-      rm(path.join(this.cachesRoot(), this.safe(scope)), { recursive: true, force: true }),
-      rm(path.join(this.root, 'scopes', `${scope}.json`), { force: true }),
+      removeTree(this.blobsDir(scope)),
+      removeTree(path.join(this.cachesRoot(), this.safe(scope))),
+      rm(path.join(this.root, 'scopes', `${this.safe(scope)}.json`), { force: true }),
     ])
   }
 

@@ -72,7 +72,13 @@ export function useBotFiles(fleet: FleetController, bot: FleetBot, active: boole
   const saveSettings = useCallback(
     async (settings: FleetFileSettings) => {
       const usage = await window.api.fleetSetBotFileSettings(fleet.serverId, bot.id, settings)
-      setList((current) => current && { ...current, usage })
+      let expired = false
+      setList((current) => {
+        if (!current) return current
+        if (usage.count !== current.usage.count || usage.usedBytes !== current.usage.usedBytes) expired = true
+        return { ...current, usage }
+      })
+      if (expired) setNonce((n) => n + 1)
     },
     [fleet.serverId, bot.id]
   )

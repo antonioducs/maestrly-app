@@ -834,6 +834,12 @@ suite('container executor', () => {
       await executor.removeScopeVolumes('a1b2c3d4')
       expect(fake.argvOf('volume')).toHaveLength(1)
     })
+
+    it('removes a single named-cache volume', async () => {
+      const { executor, fake } = setup({ volumes: ['maestrly-runner-a1b2c3d4-models'] })
+      await executor.removeCacheVolume('a1b2c3d4', 'models')
+      expect(fake.argvOf('volume')).toEqual([['volume', 'rm', '-f', 'maestrly-runner-a1b2c3d4-models']])
+    })
   })
 
   describe('probe', () => {

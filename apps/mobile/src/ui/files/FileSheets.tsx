@@ -1,6 +1,13 @@
 import type { FleetBot, FleetFilesUsage, FleetPublishedFile } from '@maestrly/bot-fleet-protocol'
 import { ScrollView } from 'react-native'
-import { FILE_QUOTA_OPTIONS_GB, FILE_SORTS, formatSpace, quotaChoice, type FileSort } from '../../fleet/files'
+import {
+  FILE_QUOTA_OPTIONS_GB,
+  FILE_RETENTION_OPTIONS_DAYS,
+  FILE_SORTS,
+  formatSpace,
+  quotaChoice,
+  type FileSort,
+} from '../../fleet/files'
 import { formatWhen } from '../../fleet/format'
 import { useI18n } from '../../i18n'
 import { Cell } from '../primitives/Cell'
@@ -159,6 +166,46 @@ export function QuotaSheet({
               />
             )
           })}
+        </Group>
+      </ScrollView>
+    </Sheet>
+  )
+}
+
+/** How long shared files stay before automatic deletion. */
+export function RetentionSheet({
+  open,
+  bot,
+  value,
+  onChoose,
+  onClose,
+}: {
+  open: boolean
+  bot: FleetBot
+  value: number | null
+  onChoose: (days: number | null) => void
+  onClose: () => void
+}) {
+  const { t, plural } = useI18n()
+  return (
+    <Sheet open={open} title={t('files.limits.retention')} onClose={onClose}>
+      <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8 }}>
+        <AppText variant="sub" tone="muted" style={{ marginHorizontal: 4, marginTop: -6 }}>
+          {t('files.limits.retentionSub', { name: bot.name })}
+        </AppText>
+        <Group>
+          {FILE_RETENTION_OPTIONS_DAYS.map((days) => (
+            <Cell
+              key={days ?? 'never'}
+              role="radio"
+              label={days === null ? t('files.limits.retentionNever') : plural('files.limits.retentionDays', days)}
+              checked={days === value}
+              onPress={() => {
+                onClose()
+                if (days !== value) onChoose(days)
+              }}
+            />
+          ))}
         </Group>
       </ScrollView>
     </Sheet>

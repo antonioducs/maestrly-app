@@ -33,7 +33,7 @@ import { SwipeToDelete } from '../primitives/SwipeToDelete'
 import { AppText } from '../primitives/Text'
 import { SheetScreen } from '../SheetScreen'
 import { useNow } from '../useNow'
-import { FileActionsSheet, QuotaSheet, SortSheet } from './FileSheets'
+import { FileActionsSheet, QuotaSheet, RetentionSheet, SortSheet } from './FileSheets'
 import { FileRow } from './FileRow'
 import { UsageCard } from './UsageCard'
 import { useBotFiles } from './use-bot-files'
@@ -66,9 +66,9 @@ export function BotFilesScreen({ bot, from }: { bot: FleetBot; from?: 'conversat
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [swiped, setSwiped] = useState<string | null>(null)
-  const [sheet, setSheet] = useState<null | { kind: 'actions'; fileId: string } | { kind: 'sort' } | { kind: 'quota' }>(
-    null
-  )
+  const [sheet, setSheet] = useState<
+    null | { kind: 'actions'; fileId: string } | { kind: 'sort' } | { kind: 'quota' } | { kind: 'retention' }
+  >(null)
   // The file whose actions show, kept while their sheet closes.
   const [actionsFor, setActionsFor] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -317,6 +317,39 @@ export function BotFilesScreen({ bot, from }: { bot: FleetBot; from?: 'conversat
     </AppText>
   ) : null
 
+  const retentionSupported = usage.retentionDays !== undefined
+  const currentRetention = usage.retentionDays ?? null
+  const settingsPayload = (patch: Partial<FleetFileSettings>): FleetFileSettings => ({
+    quotaGb: patch.quotaGb ?? quotaGb,
+    deleteWithConversations: patch.deleteWithConversations ?? usage.deleteWithConversations,
+    ...(retentionSupported ? { retentionDays: 'retentionDays' in patch ? patch.retentionDays : currentRetention } : {}),
+  })
+
+  async function chooseRetention(days: number | null) {
+    if (days !== null) {
+      const cutoff = now - days * 86_400_000
+      const expiring = files.filter((file) => {
+        const at = Date.parse(file.sharedAt)
+        return Number.isFinite(at) && at <= cutoff
+      })
+      if (expiring.length > 0) {
+        const bytes = expiring.reduce((sum, file) => sum + file.byteSize, 0)
+        const ok = await confirm({
+          title: plural('files.limits.retentionConfirmTitle', days),
+          message: plural('files.limits.retentionConfirmMessage', expiring.length, {
+            days,
+            size: formatSpace(bytes, locale),
+          }),
+          confirmLabel: t('files.limits.retentionConfirmAction'),
+          cancelLabel: t('common.cancel'),
+          destructive: true,
+        })
+        if (!ok) return
+      }
+    }
+    await saveSettings(settingsPayload({ retentionDays: days }))
+  }
+
   const limits = (
     <Group label={t('files.limits.label')} foot={t('files.limits.foot', { max: usage.countMax })}>
       <Cell
@@ -326,6 +359,19 @@ export function BotFilesScreen({ bot, from }: { bot: FleetBot; from?: 'conversat
         chevron
         onPress={() => setSheet({ kind: 'quota' })}
       />
+      {retentionSupported ? (
+        <Cell
+          icon="clock"
+          label={t('files.limits.retention')}
+          value={
+            currentRetention === null
+              ? t('files.limits.retentionNever')
+              : plural('files.limits.retentionDays', currentRetention)
+          }
+          chevron
+          onPress={() => setSheet({ kind: 'retention' })}
+        />
+      ) : null}
       <Cell
         icon="trash"
         label={t('files.limits.cleanup')}
@@ -336,7 +382,9 @@ export function BotFilesScreen({ bot, from }: { bot: FleetBot; from?: 'conversat
             value={pendingCleanup ?? usage.deleteWithConversations}
             onValueChange={(value) => {
               setPendingCleanup(value)
-              void saveSettings({ quotaGb, deleteWithConversations: value }).finally(() => setPendingCleanup(null))
+              void saveSettings(settingsPayload({ deleteWithConversations: value })).finally(() =>
+                setPendingCleanup(null)
+              )
             }}
             trackColor={{ true: palette.brass, false: palette.lineStrong }}
           />
@@ -362,9 +410,18 @@ export function BotFilesScreen({ bot, from }: { bot: FleetBot; from?: 'conversat
         bot={bot}
         usage={usage}
         diskFreeBytes={state.list?.diskFreeBytes ?? null}
-        onChoose={(gb) => void saveSettings({ quotaGb: gb, deleteWithConversations: usage.deleteWithConversations })}
+        onChoose={(gb) => void saveSettings(settingsPayload({ quotaGb: gb }))}
         onClose={() => setSheet(null)}
       />
+      {retentionSupported ? (
+        <RetentionSheet
+          open={sheet?.kind === 'retention'}
+          bot={bot}
+          value={currentRetention}
+          onChoose={(days) => void chooseRetention(days)}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
     </>
   )
 
