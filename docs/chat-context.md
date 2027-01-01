@@ -585,9 +585,11 @@ computer that made the call.
 
 Turn on **Open by voice** in **Settings → Assistant → Voice** to open the
 assistant hands-free by saying your wake phrase (**Oi Maestro** in Portuguese,
-**Hey Maestro** in English, or a phrase you choose). Enabling it requires a
-one-time download of a local wake-word model (about 190 MB) — and the local ML
-runtime when it is not already installed — after you confirm it.
+**Hey Maestro** in English, or a phrase you choose). After you confirm setup,
+Maestrly downloads the wake-word model once (about 190 MB) and installs the
+bundled local ML runtime if needed. With **Open by voice** enabled and the
+model installed, Maestrly can restore an outdated or damaged runtime from the
+app itself, even offline. If recovery fails, use **Try again** in the voice settings.
 Wake-phrase detection runs entirely on this computer using Silero VAD and
 whisper.cpp; audio leaves the computer only after the wake phrase opens the
 assistant. While it is on, detection keeps about 600 MB of memory in use. Macs

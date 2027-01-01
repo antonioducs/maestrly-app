@@ -88,6 +88,73 @@ function fixtureDependencies(options: { delayDownload?: boolean; available?: num
 }
 
 describe('RuntimeAssetService', () => {
+  describe('local ML recovery for open by voice', () => {
+    const id = 'local-ml-runtime'
+    function runtime(build: string, url = 'bundled:local-ml-runtime-1.0.0-mac-arm64.tar.gz') {
+      const reg = registry()
+      const target = definition(build).targets['mac-arm64']!
+      reg[id] = { id, version: '1.0.0', targets: { 'mac-arm64': { ...target, url } } }
+      const deps = fixtureDependencies({ version: build })
+      const service = new RuntimeAssetService({ userDataPath: userData, registry: reg, target: 'mac-arm64', ...deps })
+      return { service, ...deps }
+    }
+
+    it('refreshes a re-signed bundle once across restarts without a runtime version bump', async () => {
+      const installed = await runtime('first').service.install(id)
+      const { service, downloader } = runtime('second')
+      expect(await service.status(id)).toMatchObject({ state: 'corrupt', version: '1.0.0' })
+      expect(downloader).not.toHaveBeenCalled()
+      expect(await service.prepareLocalMlRuntime()).toMatchObject({ state: 'ready', path: installed.path })
+      expect(downloader).toHaveBeenCalledTimes(1)
+      expect(await readFile(path.join(installed.path!, 'bin/tool'), 'utf8')).toBe('binary-second')
+
+      const next = runtime('second')
+      expect(await next.service.prepareLocalMlRuntime()).toMatchObject({ state: 'ready' })
+      const lease = await next.service.acquireLease(id)
+      lease.release()
+      expect(next.downloader).not.toHaveBeenCalled()
+    })
+
+    it('does not install a missing runtime or fetch a remote replacement', async () => {
+      const { service, downloader } = runtime('first')
+      expect(await service.prepareLocalMlRuntime()).toMatchObject({ state: 'not-installed' })
+      expect(downloader).not.toHaveBeenCalled()
+      await service.install(id)
+      const remote = runtime('second', 'https://fixture.test/runtime.zip')
+      expect(await remote.service.prepareLocalMlRuntime()).toMatchObject({ state: 'corrupt' })
+      expect(remote.downloader).not.toHaveBeenCalled()
+      await remote.service.remove(id)
+      const restarted = runtime('second')
+      expect(await restarted.service.prepareLocalMlRuntime()).toMatchObject({ state: 'not-installed' })
+      expect(restarted.downloader).not.toHaveBeenCalled()
+    })
+
+    it('rejects a bad bundle before extraction and preserves the installed files', async () => {
+      const installed = await runtime('first').service.install(id)
+      const { service, downloader, extract } = runtime('second')
+      downloader.mockResolvedValueOnce({ bytes: 7, digest: 'wrong', finalUrl: 'bundled:fixture' })
+      expect(await service.prepareLocalMlRuntime()).toMatchObject({
+        state: 'failed',
+        error: expect.stringContaining('Archive hash mismatch'),
+      })
+      expect(extract).not.toHaveBeenCalled()
+      expect(await readFile(path.join(installed.path!, 'bin/tool'), 'utf8')).toBe('binary-first')
+    })
+
+    it('recovers a failed lease verification once and leaves a repeated failure for manual repair', async () => {
+      const installed = await runtime('first').service.install(id)
+      const { service, downloader } = runtime('first')
+      for (const state of ['ready', 'corrupt']) {
+        await writeFile(path.join(installed.path!, 'README'), 'edited')
+        expect(await service.status(id)).toMatchObject({ state: 'ready' })
+        await expect(service.acquireLease(id)).rejects.toThrow(/verification failed/)
+        expect(await service.prepareLocalMlRuntime()).toMatchObject({ state })
+      }
+      expect(downloader).toHaveBeenCalledTimes(1)
+      expect(await service.repair(id)).toMatchObject({ state: 'ready' })
+    })
+  })
+
   it('installs under injected userData, writes a complete marker, and verifies ready status', async () => {
     const deps = fixtureDependencies()
     const service = new RuntimeAssetService({

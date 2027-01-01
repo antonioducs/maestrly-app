@@ -3,7 +3,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { RuntimeAssetLease } from '../shared/runtime-assets'
 import { registerOwnedProcess, unregisterOwnedProcess } from './performance/owned-processes'
-import { acquireRuntimeAssetLease, readyRuntimeAsset } from './runtime-assets/app-service'
+import { acquireRuntimeAssetLease, readyRuntimeAsset, runtimeAssetService } from './runtime-assets/app-service'
 import { WAKE_MODEL_FILE } from './runtime-assets/registry'
 
 export interface WakeDetectResult {
@@ -23,8 +23,9 @@ let registeredOwnerToken: symbol | null = null
 
 export async function wakeAssetsReady(): Promise<boolean> {
   try {
-    await Promise.all([readyRuntimeAsset('local-ml-runtime'), readyRuntimeAsset('wake-model')])
-    return true
+    await readyRuntimeAsset('wake-model')
+    const runtime = await runtimeAssetService().prepareLocalMlRuntime()
+    return runtime.state === 'ready' && !!runtime.path
   } catch {
     return false
   }
@@ -81,20 +82,23 @@ export async function startWakeWorker(onExit: () => void): Promise<WakeWorker | 
 
     w.stdout?.on('data', (d) => console.log('[wake-worker]', String(d).trim()))
     w.stderr?.on('data', (d) => console.error('[wake-worker]', String(d).trim()))
-    w.on('message', (msg: { type?: string; id?: string; text?: string; silent?: boolean; ms?: number; error?: string }) => {
-      if (stopped || !msg?.id) return
-      if (msg.type === 'warm:done' && warmWaiter?.id === msg.id) {
-        settleWarm(true)
-      } else if (msg.type === 'warm:error' && warmWaiter?.id === msg.id) {
-        console.error('[wake] worker warm error:', msg.error)
-        settleWarm(false)
-      } else if (msg.type === 'detect:result') {
-        settle(msg.id, { text: msg.text ?? '', silent: !!msg.silent, ms: msg.ms ?? 0 })
-      } else if (msg.type === 'detect:error') {
-        console.error('[wake] worker error:', msg.error)
-        settle(msg.id, null)
+    w.on(
+      'message',
+      (msg: { type?: string; id?: string; text?: string; silent?: boolean; ms?: number; error?: string }) => {
+        if (stopped || !msg?.id) return
+        if (msg.type === 'warm:done' && warmWaiter?.id === msg.id) {
+          settleWarm(true)
+        } else if (msg.type === 'warm:error' && warmWaiter?.id === msg.id) {
+          console.error('[wake] worker warm error:', msg.error)
+          settleWarm(false)
+        } else if (msg.type === 'detect:result') {
+          settle(msg.id, { text: msg.text ?? '', silent: !!msg.silent, ms: msg.ms ?? 0 })
+        } else if (msg.type === 'detect:error') {
+          console.error('[wake] worker error:', msg.error)
+          settle(msg.id, null)
+        }
       }
-    })
+    )
     w.on('exit', (code) => {
       cleanup()
       if (!stopped) {
