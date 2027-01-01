@@ -589,15 +589,16 @@ sweep removes what an interrupted packing left there.
 ## Runner
 
 **Settings → Runner** keeps its choices in `app_settings` under `runner.*` (`enabled`, `executor`, `slots`,
-`jobCpus`, `jobMemoryBytes`, `gpu`, `storageDir`, `blobCapBytes`). Which bots a computer runs jobs for is kept on the
-bot server, not on the computer.
+`jobCpus`, `jobMemoryBytes`, `gpu`, `storageDir`, `storageCapBytes`, `blobRetentionHours`, `cacheRetentionDays`;
+`runner.blobCapBytes` is still read as a fallback if `storageCapBytes` was never set). Which bots a computer runs jobs
+for is kept on the bot server, not on the computer.
 
 The storage folder, `runner/` in the profile unless you choose another, holds:
 
 | Data | Where it is kept |
 | --- | --- |
-| Files of past jobs' inputs, by SHA-256, per bot and server | `blobs/<scope>/`, up to the size in **Files kept for next jobs**, the least recently used removed first |
-| Named caches of Native jobs, per bot and server | `caches/<scope>/<name>/`, until **Clear caches** |
+| Files of past jobs' inputs, by SHA-256, per bot and server | `blobs/<scope>/`, expired after **Keep input files for** (24 h by default) and evicted first under **Maximum storage** |
+| Named caches of Native jobs, per bot and server | `caches/<scope>/<name>/`, expired after **Keep named caches for** (7 days by default) and evicted least-recently-used under **Maximum storage** |
 | A job's folder, log, and output archive | `jobs/<job>/`, removed when the job ends |
 | The jobs this computer holds, to report them after a restart | `state.json` |
 | The last 20 jobs that ended here: bot, server, first line of the command, how it ended, its times, peak memory, and CPU time | `history.json` |

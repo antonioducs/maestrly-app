@@ -81,9 +81,13 @@ const caches = z
   .array(fleetRunnerCacheSchema)
   .max(FLEET_RUNNER_LIMITS.listMax)
   .describe(
-    'Named caches the runner keeps for you between jobs, at paths inside the folder: dependencies (node_modules, a ' +
-      'virtualenv, a package cache) and model weights. They never travel, so the first job fills them and the next ones ' +
-      'start with them. name: lowercase letters, digits, dots, dashes; path: relative to the folder.'
+    'Named caches the runner keeps for you between jobs, at paths inside the folder: reusable dependencies ' +
+      '(node_modules, a virtualenv, a package cache) and model weights. They never travel, so the first job fills them ' +
+      'and the next ones start with them. Always reuse stable names (never create a cache name per video, task or run), ' +
+      'and never store temporary files, intermediate renders or growing outputs inside a cache — put temporary files in ' +
+      '$TMPDIR or the job folder, which is deleted when the job ends. Unused caches expire automatically and oversized ' +
+      'caches may be evicted to stay within the runner storage limit. name: lowercase letters, digits, dots, dashes; ' +
+      'path: relative to the folder.'
   )
 const env = z
   .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), z.string())

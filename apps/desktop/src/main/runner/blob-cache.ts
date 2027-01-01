@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, statSync, type WriteStream } from 'node:fs'
-import { mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm, rmdir, stat, utimes } from 'node:fs/promises'
 import path from 'node:path'
 import { type Readable, Transform, type Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -168,9 +168,10 @@ export class BlobCache {
       )
   }
 
-  /** Every blob of every scope under the root. */
-  private async *blobs(): AsyncGenerator<CachedBlob> {
-    for (const scope of await readdir(this.root).catch(() => [] as string[])) {
+  /** Every blob of every scope under the root, or of one scope when named. */
+  private async *blobs(onlyScope?: string): AsyncGenerator<CachedBlob> {
+    const scopes = onlyScope !== undefined ? [onlyScope] : await readdir(this.root).catch(() => [] as string[])
+    for (const scope of scopes) {
       for (const prefix of await readdir(path.join(this.root, scope)).catch(() => [] as string[])) {
         if (!/^[a-f0-9]{2}$/.test(prefix)) continue
         const folder = path.join(this.root, scope, prefix)
@@ -183,11 +184,58 @@ export class BlobCache {
     }
   }
 
+  /** Removes empty prefix folders and empty scope folders after blob deletions. */
+  private async pruneEmptyDirs(files: Iterable<string>): Promise<void> {
+    const prefixes = new Set<string>()
+    const scopes = new Set<string>()
+    for (const file of files) {
+      const prefix = path.dirname(file)
+      prefixes.add(prefix)
+      scopes.add(path.dirname(prefix))
+    }
+    for (const prefix of prefixes) await rmdir(prefix).catch(() => undefined)
+    for (const scope of scopes) await rmdir(scope).catch(() => undefined)
+  }
+
   /** Bytes of the blobs of every scope: what the cache cap bounds. */
   async bytes(): Promise<number> {
     let total = 0
     for await (const blob of this.blobs()) total += blob.size
     return total
+  }
+
+  /**
+   * Deletes blobs older than `maxAgeMs` across every scope, sparing digests in `keep`. Returns the bytes freed.
+   */
+  async pruneExpired(maxAgeMs: number, keep: ReadonlySet<string>, nowMs = Date.now()): Promise<number> {
+    if (maxAgeMs <= 0) return 0
+    const cutoff = nowMs - maxAgeMs
+    let freed = 0
+    const removed: string[] = []
+    for await (const blob of this.blobs()) {
+      if (blob.mtimeMs > cutoff || keep.has(blob.digest)) continue
+      await rm(blob.file, { force: true })
+      removed.push(blob.file)
+      freed += blob.size
+    }
+    if (removed.length) await this.pruneEmptyDirs(removed)
+    return freed
+  }
+
+  /**
+   * Deletes blobs of one scope, or of every scope when `scope` is omitted, sparing digests in `keep`. Returns freed bytes.
+   */
+  async clearBlobs(keep: ReadonlySet<string>, scope?: string): Promise<number> {
+    let freed = 0
+    const removed: string[] = []
+    for await (const blob of this.blobs(scope)) {
+      if (keep.has(blob.digest)) continue
+      await rm(blob.file, { force: true })
+      removed.push(blob.file)
+      freed += blob.size
+    }
+    if (removed.length) await this.pruneEmptyDirs(removed)
+    return freed
   }
 
   /**
@@ -205,13 +253,16 @@ export class BlobCache {
     if (total <= capBytes) return 0
     all.sort((a, b) => a.mtimeMs - b.mtimeMs || a.file.localeCompare(b.file))
     let freed = 0
+    const removed: string[] = []
     for (const blob of all) {
       if (total <= capBytes) break
       if (keep.has(blob.digest)) continue
       await rm(blob.file, { force: true })
+      removed.push(blob.file)
       total -= blob.size
       freed += blob.size
     }
+    if (removed.length) await this.pruneEmptyDirs(removed)
     return freed
   }
 

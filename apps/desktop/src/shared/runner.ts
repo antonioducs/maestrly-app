@@ -20,10 +20,17 @@ export type RunnerExecutorKind = (typeof RUNNER_EXECUTORS)[number]
 export const RUNNER_SLOTS_MIN = 1
 export const RUNNER_SLOTS_MAX = FLEET_RUNNER_LIMITS.slotsMax
 export const GIB = 1024 ** 3
-/** The most blobs a runner keeps across jobs unless the owner picks another size. */
-export const RUNNER_BLOB_CAP_DEFAULT_BYTES = 50 * GIB
-export const RUNNER_BLOB_CAP_MIN_BYTES = GIB
-export const RUNNER_BLOB_CAP_MAX_BYTES = 100_000 * GIB
+/** Total bytes a runner keeps for input blobs and named caches together unless the owner picks another size. */
+export const RUNNER_STORAGE_CAP_DEFAULT_BYTES = 30 * GIB
+export const RUNNER_STORAGE_CAP_MIN_BYTES = GIB
+export const RUNNER_STORAGE_CAP_MAX_BYTES = 100_000 * GIB
+/** Default and allowed retention periods for unused input blobs (hours) and named caches (days). */
+export const RUNNER_BLOB_RETENTION_DEFAULT_HOURS = 24
+export const RUNNER_BLOB_RETENTION_MIN_HOURS = 1
+export const RUNNER_BLOB_RETENTION_MAX_HOURS = 365 * 24
+export const RUNNER_CACHE_RETENTION_DEFAULT_DAYS = 7
+export const RUNNER_CACHE_RETENTION_MIN_DAYS = 1
+export const RUNNER_CACHE_RETENTION_MAX_DAYS = 365
 export const RUNNER_JOB_CPUS_MAX = 1024
 export const RUNNER_JOB_MEMORY_MIN_BYTES = 256 * 1024 ** 2
 export const RUNNER_JOB_MEMORY_MAX_BYTES = 1024 ** 5
@@ -39,7 +46,22 @@ export const runnerConfigSchema = z
     gpu: z.boolean(),
     /** Where the runner keeps blobs, caches and job folders; null is a folder of the app's data. */
     storageDir: z.string().trim().min(1).max(4096).nullable(),
-    blobCapBytes: z.number().int().min(RUNNER_BLOB_CAP_MIN_BYTES).max(RUNNER_BLOB_CAP_MAX_BYTES),
+    /** Total bytes kept across input blobs and named caches, all bots together. */
+    storageCapBytes: z.number().int().min(RUNNER_STORAGE_CAP_MIN_BYTES).max(RUNNER_STORAGE_CAP_MAX_BYTES),
+    /** Hours unused input blobs are kept before expiring; null keeps them until the total cap evicts them. */
+    blobRetentionHours: z
+      .number()
+      .int()
+      .min(RUNNER_BLOB_RETENTION_MIN_HOURS)
+      .max(RUNNER_BLOB_RETENTION_MAX_HOURS)
+      .nullable(),
+    /** Days unused named caches are kept before expiring; null keeps them until the total cap evicts them. */
+    cacheRetentionDays: z
+      .number()
+      .int()
+      .min(RUNNER_CACHE_RETENTION_MIN_DAYS)
+      .max(RUNNER_CACHE_RETENTION_MAX_DAYS)
+      .nullable(),
   })
   .strict()
 export type RunnerConfig = z.infer<typeof runnerConfigSchema>
@@ -53,6 +75,19 @@ export const runnerScopeSchema = z
   .object({ serverId: z.string().min(1).max(64), botId: z.string().min(1).max(191) })
   .strict()
 export type RunnerScopeInput = z.infer<typeof runnerScopeSchema>
+
+const storageScopeSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
+const cacheNameSchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,62}$/)
+
+/** Granular local storage cleanup targets for Settings → Runner. */
+export const runnerClearStorageSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('all') }).strict(),
+  z.object({ kind: z.literal('blobs'), scope: storageScopeSchema.optional() }).strict(),
+  z.object({ kind: z.literal('caches'), scope: storageScopeSchema.optional() }).strict(),
+  z.object({ kind: z.literal('cache'), scope: storageScopeSchema, name: cacheNameSchema }).strict(),
+  z.object({ kind: z.literal('scope'), scope: storageScopeSchema }).strict(),
+])
+export type RunnerClearStorageInput = z.infer<typeof runnerClearStorageSchema>
 
 export const runnerCancelInputSchema = z
   .object({ serverId: z.string().min(1).max(64), jobId: z.string().min(1).max(128) })
@@ -130,6 +165,14 @@ export interface RunnerHistoryItem {
   cpuSeconds: number | null
 }
 
+/** One named cache kept on this computer for a bot. */
+export interface RunnerNamedCacheItem {
+  name: string
+  bytes: number
+  /** When this cache was last used or modified, in milliseconds since the epoch. */
+  lastUsedAt: number | null
+}
+
 /** What this computer keeps for one bot. */
 export interface RunnerStorageItem {
   serverId: FleetServerId | null
@@ -139,6 +182,7 @@ export interface RunnerStorageItem {
   scope: string
   blobBytes: number
   cacheBytes: number
+  caches: RunnerNamedCacheItem[]
 }
 
 export interface RunnerStorageView {

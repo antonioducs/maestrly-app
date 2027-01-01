@@ -1,6 +1,7 @@
 import { fleetBotIdSchema, fleetRunnerJobIdSchema } from '@maestrly/bot-fleet-protocol'
 import {
   runnerCancelInputSchema,
+  runnerClearStorageSchema,
   runnerJobLogInputSchema,
   runnerLogOffsetSchema,
   runnerScopeSchema,
@@ -37,6 +38,9 @@ export function registerRunnerIpc(
   )
   reg.mhandle('runner:clearCaches', (_event, scope: unknown) =>
     host.clearCaches(scope === undefined || scope === null ? undefined : runnerScopeSchema.parse(scope))
+  )
+  reg.mhandle('runner:clearStorage', (_event, target: unknown) =>
+    host.clearStorage(runnerClearStorageSchema.parse(target))
   )
   reg.mhandle('runner:cancelJob', (_event, input: unknown) => {
     const { serverId, jobId } = runnerCancelInputSchema.parse(input)

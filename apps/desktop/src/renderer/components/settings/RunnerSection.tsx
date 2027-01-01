@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, FolderOpen, Loader2, ShieldAlert, Trash2 } from 'lucide-react'
-import type { RunnerConfigPatch, RunnerHistoryItem, RunnerJobItem, RunnerStatus } from '../../../shared/runner'
+import type {
+  RunnerClearStorageInput,
+  RunnerConfigPatch,
+  RunnerHistoryItem,
+  RunnerJobItem,
+  RunnerStatus,
+} from '../../../shared/runner'
 import { Button } from '@/components/ui/button'
 import { OptionSelect, SelectOption } from '@/components/ui/option-select'
 import { RunnerLogDialog } from '@/components/fleet/RunnerLogDialog'
@@ -9,7 +15,15 @@ import { RunnerUsage } from '@/components/fleet/RunnerUsage'
 import { SettingsSwitch } from '@/components/fleet/SettingsSwitch'
 import { fleetErrorMessage } from '@/lib/fleet/errors'
 import { fileSizeLabel } from '@/lib/fleet/downloads'
-import { bytesToGb, dockerNoticeKey, gbToBytes, jobDuration, RUNNER_SLOT_CHOICES } from '@/lib/runner'
+import {
+  bytesToGb,
+  dockerNoticeKey,
+  gbToBytes,
+  jobDuration,
+  RUNNER_BLOB_RETENTION_CHOICES,
+  RUNNER_CACHE_RETENTION_CHOICES,
+  RUNNER_SLOT_CHOICES,
+} from '@/lib/runner'
 import { cn } from '@/lib/utils'
 import { dockerUrl } from './bot-server/BotServerLocalSetup'
 import { SettingLimitField } from './fields'
@@ -112,6 +126,7 @@ export function RunnerSection({ t }: { t: TFn }) {
         })
       }
       onClearCaches={(scope) => void perform(() => window.api.runnerClearCaches(scope))}
+      onClearStorage={(target) => void perform(() => window.api.runnerClearStorage(target))}
       onCancelJob={(job) => {
         setCancelling((current) => new Set(current).add(job.jobId))
         void window.api
@@ -135,6 +150,7 @@ export interface RunnerSettingsViewProps {
   onChange(patch: RunnerConfigPatch): void
   onChooseFolder(): void
   onClearCaches(scope?: { serverId: string; botId: string }): void
+  onClearStorage?(target: RunnerClearStorageInput): void
   onCancelJob(job: RunnerJobItem): void
   onRecheckDocker(): void
 }
@@ -150,14 +166,15 @@ export function RunnerSettingsView({
   onChange,
   onChooseFolder,
   onClearCaches,
+  onClearStorage,
   onCancelJob,
   onRecheckDocker,
 }: RunnerSettingsViewProps) {
   const { t: tf, i18n } = useTranslation('fleet')
   const locale = i18n.language
   const os = window.api.platformInfo.os
-  // The blob cache always has a size: a field the person emptied goes back to it.
-  const [blobFieldReset, setBlobFieldReset] = useState(0)
+  // The storage cap always has a size: a field the person emptied goes back to it.
+  const [capFieldReset, setCapFieldReset] = useState(0)
   /** The job whose log is open. */
   const [logOf, setLogOf] = useState<{
     serverId: string
@@ -457,16 +474,74 @@ export function RunnerSettingsView({
           )}
         </div>
         <SettingLimitField
-          key={blobFieldReset}
-          label={t('settings.runner.storage.blobCap')}
-          hint={t('settings.runner.storage.blobCapHint')}
-          value={bytesToGb(config.blobCapBytes)}
+          key={capFieldReset}
+          label={t('settings.runner.storage.storageCap')}
+          hint={t('settings.runner.storage.storageCapHint')}
+          value={bytesToGb(config.storageCapBytes)}
           emptyNote=""
-          placeholder="50"
+          placeholder="30"
           onCommit={(value) =>
-            value === null ? setBlobFieldReset((count) => count + 1) : onChange({ blobCapBytes: gbToBytes(value) })
+            value === null
+              ? setCapFieldReset((count) => count + 1)
+              : onChange({ storageCapBytes: gbToBytes(value) })
           }
         />
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div id="runner-blob-retention-label" className="text-sm font-medium text-foreground">
+              {t('settings.runner.storage.blobRetention')}
+            </div>
+            <div className={hint}>{t('settings.runner.storage.blobRetentionHint')}</div>
+          </div>
+          <OptionSelect
+            value={config.blobRetentionHours === null ? 'never' : String(config.blobRetentionHours)}
+            onValueChange={(value) => onChange({ blobRetentionHours: value === 'never' ? null : Number(value) })}
+            disabled={busy}
+            aria-labelledby="runner-blob-retention-label"
+            data-testid="runner-blob-retention"
+            className="h-8 w-36"
+          >
+            {(RUNNER_BLOB_RETENTION_CHOICES.includes(config.blobRetentionHours)
+              ? RUNNER_BLOB_RETENTION_CHOICES
+              : [config.blobRetentionHours, ...RUNNER_BLOB_RETENTION_CHOICES]
+            ).map((hours) => (
+              <SelectOption key={hours ?? 'never'} value={hours === null ? 'never' : String(hours)}>
+                {hours === null
+                  ? t('settings.runner.storage.retentionNever')
+                  : hours >= 24 && hours % 24 === 0
+                    ? t('settings.runner.storage.retentionDays', { count: hours / 24 })
+                    : t('settings.runner.storage.retentionHours', { count: hours })}
+              </SelectOption>
+            ))}
+          </OptionSelect>
+        </div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div id="runner-cache-retention-label" className="text-sm font-medium text-foreground">
+              {t('settings.runner.storage.cacheRetention')}
+            </div>
+            <div className={hint}>{t('settings.runner.storage.cacheRetentionHint')}</div>
+          </div>
+          <OptionSelect
+            value={config.cacheRetentionDays === null ? 'never' : String(config.cacheRetentionDays)}
+            onValueChange={(value) => onChange({ cacheRetentionDays: value === 'never' ? null : Number(value) })}
+            disabled={busy}
+            aria-labelledby="runner-cache-retention-label"
+            data-testid="runner-cache-retention"
+            className="h-8 w-36"
+          >
+            {(RUNNER_CACHE_RETENTION_CHOICES.includes(config.cacheRetentionDays)
+              ? RUNNER_CACHE_RETENTION_CHOICES
+              : [config.cacheRetentionDays, ...RUNNER_CACHE_RETENTION_CHOICES]
+            ).map((days) => (
+              <SelectOption key={days ?? 'never'} value={days === null ? 'never' : String(days)}>
+                {days === null
+                  ? t('settings.runner.storage.retentionNever')
+                  : t('settings.runner.storage.retentionDays', { count: days })}
+              </SelectOption>
+            ))}
+          </OptionSelect>
+        </div>
         <div className={card} data-testid="runner-usage">
           {storage.bots.length === 0 ? (
             <p className={hint}>{t('settings.runner.storage.none')}</p>
@@ -474,6 +549,8 @@ export function RunnerSettingsView({
             <>
               <p className="text-[12px] text-foreground">
                 {t('settings.runner.storage.usage', {
+                  total: files(storage.blobBytes + storage.cacheBytes),
+                  cap: files(config.storageCapBytes),
                   files: files(storage.blobBytes),
                   caches: files(storage.cacheBytes),
                 })}
@@ -483,55 +560,125 @@ export function RunnerSettingsView({
                   <li
                     key={bot.scope}
                     data-testid="runner-usage-bot"
-                    className="flex flex-wrap items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0"
+                    className="flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0"
                   >
-                    <div className="min-w-0">
-                      <div className="truncate text-[12px] font-medium text-foreground">
-                        {bot.botId
-                          ? t('settings.runner.storage.botOnServer', {
-                              bot: bot.botName ?? bot.botId,
-                              server: bot.serverName ?? '',
-                            })
-                          : t('settings.runner.storage.unknownBot')}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-[12px] font-medium text-foreground">
+                          {bot.botId
+                            ? t('settings.runner.storage.botOnServer', {
+                                bot: bot.botName ?? bot.botId,
+                                server: bot.serverName ?? '',
+                              })
+                            : t('settings.runner.storage.unknownBot')}
+                        </div>
+                        <div className={hint}>
+                          {t('settings.runner.storage.perBot', {
+                            files: files(bot.blobBytes),
+                            caches: files(bot.cacheBytes),
+                          })}
+                        </div>
                       </div>
-                      <div className={hint}>
-                        {t('settings.runner.storage.perBot', {
-                          files: files(bot.blobBytes),
-                          caches: files(bot.cacheBytes),
-                        })}
-                      </div>
+                      {(bot.blobBytes > 0 || bot.cacheBytes > 0) && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 gap-1.5 text-[12px]"
+                          disabled={busy}
+                          onClick={() =>
+                            onClearStorage
+                              ? onClearStorage({ kind: 'scope', scope: bot.scope })
+                              : bot.serverId && bot.botId
+                                ? onClearCaches({ serverId: bot.serverId, botId: bot.botId })
+                                : undefined
+                          }
+                        >
+                          <Trash2 className="size-3.5" />
+                          {t('settings.runner.storage.clearBot')}
+                        </Button>
+                      )}
                     </div>
-                    {bot.serverId && bot.botId && bot.cacheBytes > 0 && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 gap-1.5 text-[12px]"
-                        disabled={busy}
-                        onClick={() => onClearCaches({ serverId: bot.serverId as string, botId: bot.botId as string })}
-                      >
-                        <Trash2 className="size-3.5" />
-                        {t('settings.runner.storage.clearBot')}
-                      </Button>
+                    {bot.caches.length > 0 && (
+                      <ul className="flex flex-col gap-1 pl-2.5 border-l border-border">
+                        {bot.caches.map((cache) => (
+                          <li
+                            key={cache.name}
+                            data-testid="runner-usage-cache"
+                            className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <code className="truncate text-foreground/85">{cache.name}</code>
+                              <span className="shrink-0">
+                                {cache.lastUsedAt !== null
+                                  ? t('settings.runner.storage.cacheEntry', {
+                                      size: files(cache.bytes),
+                                      when: when(cache.lastUsedAt),
+                                    })
+                                  : files(cache.bytes)}
+                              </span>
+                            </div>
+                            {onClearStorage && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-1.5 text-muted-foreground hover:text-foreground"
+                                disabled={busy}
+                                aria-label={t('settings.runner.storage.clearCache', { name: cache.name })}
+                                title={t('settings.runner.storage.clearCache', { name: cache.name })}
+                                onClick={() => onClearStorage({ kind: 'cache', scope: bot.scope, name: cache.name })}
+                              >
+                                <Trash2 className="size-3" />
+                              </Button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
                     )}
                   </li>
                 ))}
               </ul>
             </>
           )}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               size="sm"
               className="h-8 gap-1.5 text-[12px]"
               disabled={busy || storage.cacheBytes === 0}
               data-testid="runner-clear-caches"
-              onClick={() => onClearCaches()}
+              onClick={() => (onClearStorage ? onClearStorage({ kind: 'caches' }) : onClearCaches())}
             >
               <Trash2 className="size-3.5" />
               {t('settings.runner.storage.clearCaches')}
             </Button>
-            <p className={cn(hint, 'min-w-0 flex-1')}>{t('settings.runner.storage.clearHint')}</p>
+            {onClearStorage && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1.5 text-[12px]"
+                  disabled={busy || storage.blobBytes === 0}
+                  data-testid="runner-clear-blobs"
+                  onClick={() => onClearStorage({ kind: 'blobs' })}
+                >
+                  <Trash2 className="size-3.5" />
+                  {t('settings.runner.storage.clearBlobs')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1.5 text-[12px]"
+                  disabled={busy || storage.blobBytes + storage.cacheBytes === 0}
+                  data-testid="runner-clear-all"
+                  onClick={() => onClearStorage({ kind: 'all' })}
+                >
+                  <Trash2 className="size-3.5" />
+                  {t('settings.runner.storage.clearAll')}
+                </Button>
+              </>
+            )}
           </div>
+          <p className={hint}>{t('settings.runner.storage.clearHint')}</p>
         </div>
       </section>
 

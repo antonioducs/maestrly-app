@@ -19,6 +19,7 @@ function fakeHost(available = true) {
     updateConfig: vi.fn(async (patch: unknown) => ({ patch })),
     status: vi.fn(async (options: unknown) => ({ options })),
     clearCaches: vi.fn(async () => undefined),
+    clearStorage: vi.fn(async () => undefined),
     cancelJob: vi.fn(async () => undefined),
     jobLog: vi.fn(async (_serverId: string, _jobId: string, offset: number | null) => ({ local: offset })),
     cancelBotJob: vi.fn(async (_client: unknown, botId: string, jobId: string) => ({ cancelled: jobId, botId })),
@@ -112,6 +113,31 @@ describe('runner IPC', () => {
     expect(() => call('runner:clearCaches', { serverId: SERVER, botId: 'scout', extra: 1 })).toThrow()
     expect(() => call('runner:clearCaches', '../..')).toThrow()
     expect(handlers.get('runner:clearCaches')?.mutation).toBe(true)
+  })
+
+  it('validates granular runner:clearStorage targets and refuses invalid ones', async () => {
+    const { call, host, handlers } = setup()
+    await call('runner:clearStorage', { kind: 'all' })
+    await call('runner:clearStorage', { kind: 'blobs' })
+    await call('runner:clearStorage', { kind: 'caches', scope: 'abc123' })
+    await call('runner:clearStorage', { kind: 'cache', scope: 'abc123', name: 'venv' })
+    await call('runner:clearStorage', { kind: 'scope', scope: 'abc123' })
+    expect(host.clearStorage.mock.calls).toEqual([
+      [{ kind: 'all' }],
+      [{ kind: 'blobs' }],
+      [{ kind: 'caches', scope: 'abc123' }],
+      [{ kind: 'cache', scope: 'abc123', name: 'venv' }],
+      [{ kind: 'scope', scope: 'abc123' }],
+    ])
+    for (const bad of [
+      null,
+      { kind: 'other' },
+      { kind: 'cache', scope: '../bad', name: 'venv' },
+      { kind: 'cache', scope: 'abc123', name: '../bad' },
+      { kind: 'all', extra: true },
+    ])
+      expect(() => call('runner:clearStorage', bad), JSON.stringify(bad)).toThrow()
+    expect(handlers.get('runner:clearStorage')?.mutation).toBe(true)
   })
 
   it('cancels a job by its server and id', async () => {

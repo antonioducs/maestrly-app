@@ -375,6 +375,7 @@ export function BotFilesDrawer({
             id={`bot-files-limits-${bot.id}`}
             bot={bot}
             usage={usage}
+            files={allFiles}
             diskFreeBytes={files.list?.diskFreeBytes ?? null}
             onSave={files.saveSettings}
           />

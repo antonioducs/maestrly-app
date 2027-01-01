@@ -549,6 +549,7 @@ export class BotRuntime {
   private pollTimer: NodeJS.Timeout | null = null
   private statusTimer: NodeJS.Timeout | null = null
   private transcriptTimer: NodeJS.Timeout | null = null
+  private lastFilesSweepAt = 0
   private floatTimers = new Set<NodeJS.Timeout>()
   /** Tool calls whose app comes forward once they finish, such as a terminal just created. */
   private readonly presentOnCompletion = new Map<string, { conversationId: string; request: PresentationRequest }>()
@@ -801,6 +802,8 @@ export class BotRuntime {
         .assignOrigins(findFileOrigins(conversations))
         .catch((error) => console.warn('[fleet] could not find where shared files came from', error))
     }
+    this.lastFilesSweepAt = Date.now()
+    await this.sweepExpiredFiles().catch((error) => console.warn('[fleet] could not expire shared files', error))
     await this.extras.load()
     for (const item of this.extras.list()) {
       if (item.kind === 'permission' && item.state === 'pending')
@@ -2037,7 +2040,14 @@ export class BotRuntime {
     return ref
   }
 
+  private async sweepExpiredFiles(): Promise<void> {
+    if (!this.files.isLoaded) return
+    const result = await this.files.pruneExpired()
+    if (result.deleted.length) this.changed()
+  }
+
   async listFiles(): Promise<FleetFilesList> {
+    await this.sweepExpiredFiles()
     const gone = (laneId: string) => !this.runs.get(laneId)
     return {
       files: this.files.list().map((file) => ({
@@ -2201,6 +2211,10 @@ export class BotRuntime {
    */
   private async tick(): Promise<void> {
     void this.releaseRunnerJobs()
+    if (!this.disposed && Date.now() - this.lastFilesSweepAt >= 15 * 60_000) {
+      this.lastFilesSweepAt = Date.now()
+      void this.sweepExpiredFiles().catch((error) => console.warn('[fleet] could not expire shared files', error))
+    }
     if (this.disposed || !this.primaryConversationId || Date.now() < this.quotaRetryAt) return
     await this.refreshAccounts()
     if (

@@ -1,7 +1,9 @@
 import path from 'node:path'
 import type { z } from 'zod'
 import {
-  RUNNER_BLOB_CAP_DEFAULT_BYTES,
+  RUNNER_BLOB_RETENTION_DEFAULT_HOURS,
+  RUNNER_CACHE_RETENTION_DEFAULT_DAYS,
+  RUNNER_STORAGE_CAP_DEFAULT_BYTES,
   type RunnerConfig,
   type RunnerConfigPatch,
   type RunnerExecutorKind,
@@ -30,8 +32,13 @@ export const RUNNER_SETTING_KEYS = {
   jobMemoryBytes: 'runner.jobMemoryBytes',
   gpu: 'runner.gpu',
   storageDir: 'runner.storageDir',
-  blobCapBytes: 'runner.blobCapBytes',
+  storageCapBytes: 'runner.storageCapBytes',
+  blobRetentionHours: 'runner.blobRetentionHours',
+  cacheRetentionDays: 'runner.cacheRetentionDays',
 } as const satisfies Record<keyof RunnerConfig, string>
+
+/** Older versions stored a blob-only cap here; read as fallback when `runner.storageCapBytes` was never set. */
+export const LEGACY_RUNNER_BLOB_CAP_KEY = 'runner.blobCapBytes'
 
 /** Native jobs run as the signed-in user with `/bin/sh`: macOS and Linux only. A Windows runner offers Container. */
 export const nativeExecutorAllowed = (platform: NodeJS.Platform = process.platform): boolean => platform !== 'win32'
@@ -47,7 +54,9 @@ export const defaultRunnerConfig = (platform: NodeJS.Platform = process.platform
   jobMemoryBytes: null,
   gpu: false,
   storageDir: null,
-  blobCapBytes: RUNNER_BLOB_CAP_DEFAULT_BYTES,
+  storageCapBytes: RUNNER_STORAGE_CAP_DEFAULT_BYTES,
+  blobRetentionHours: RUNNER_BLOB_RETENTION_DEFAULT_HOURS,
+  cacheRetentionDays: RUNNER_CACHE_RETENTION_DEFAULT_DAYS,
 })
 
 /** The executor this system can use, whatever was asked: Native is never allowed on Windows. */
@@ -63,6 +72,22 @@ function parse<T>(schema: z.ZodType<T>, raw: string | null, convert: (text: stri
   if (raw === null || raw === NONE) return undefined
   const parsed = schema.safeParse(convert(raw))
   return parsed.success ? parsed.data : undefined
+}
+
+/**
+ * Reads a nullable numeric setting whose default is non-null: `null` from the store means never written (use default),
+ * empty string (`NONE`) means explicitly disabled (`null`), and an invalid string falls back to default.
+ */
+function parseNullableNumber<T extends number | null>(
+  schema: z.ZodType<T>,
+  raw: string | null,
+  fallback: T
+): T {
+  if (raw === null) return fallback
+  if (raw === NONE) return null as T
+  const converted = raw.trim() === '' ? Number.NaN : Number(raw)
+  const parsed = schema.safeParse(converted)
+  return parsed.success ? parsed.data : fallback
 }
 
 const field = runnerConfigSchema.shape
@@ -83,7 +108,20 @@ export function readRunnerConfig(
     jobMemoryBytes: parse(field.jobMemoryBytes, text('jobMemoryBytes'), number) ?? null,
     gpu: store.getFlag(RUNNER_SETTING_KEYS.gpu, defaults.gpu),
     storageDir: parse(field.storageDir, text('storageDir'), String) ?? null,
-    blobCapBytes: parse(field.blobCapBytes, text('blobCapBytes'), number) ?? defaults.blobCapBytes,
+    storageCapBytes:
+      parse(field.storageCapBytes, text('storageCapBytes'), number) ??
+      parse(field.storageCapBytes, store.getSetting(LEGACY_RUNNER_BLOB_CAP_KEY), number) ??
+      defaults.storageCapBytes,
+    blobRetentionHours: parseNullableNumber(
+      field.blobRetentionHours,
+      text('blobRetentionHours'),
+      defaults.blobRetentionHours
+    ),
+    cacheRetentionDays: parseNullableNumber(
+      field.cacheRetentionDays,
+      text('cacheRetentionDays'),
+      defaults.cacheRetentionDays
+    ),
   }
 }
 

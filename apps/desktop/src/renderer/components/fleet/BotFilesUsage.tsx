@@ -8,6 +8,7 @@ import {
   type FleetFilesUsage,
   type FleetPublishedFile,
 } from '@maestrly/bot-fleet-protocol'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { fleetErrorText } from '@/lib/fleet/errors'
 import {
   filesCountLevel,
@@ -23,6 +24,8 @@ import { cn } from '@/lib/utils'
 import { SettingsSwitch } from './SettingsSwitch'
 
 const QUOTA_OPTIONS_GB = [1, 2, 5, 10, 20] as const
+const RETENTION_OPTIONS_DAYS = [null, 1, 3, 7, 30] as const
+const DAY_MS = 86_400_000
 
 /** Quiet tones of the app's palette: the bar reads as one space, split by kind, not as a chart. */
 const KIND_COLOR: Record<FleetFileKind, string> = {
@@ -173,20 +176,31 @@ export function BotFilesLimitsPanel({
   id,
   bot,
   usage,
+  files = [],
   diskFreeBytes,
   onSave,
 }: {
   id: string
   bot: FleetBot
   usage: FleetFilesUsage
+  files?: FleetPublishedFile[]
   diskFreeBytes: number | null
   onSave: (settings: FleetFileSettings) => Promise<void>
 }) {
   const { t, i18n } = useTranslation('fleet')
   const locale = i18n.language
   const currentQuotaGb = Math.max(1, Math.round(usage.quotaBytes / 1024 ** 3))
+  const retentionSupported = usage.retentionDays !== undefined
+  const currentRetention = usage.retentionDays ?? null
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirmRetention, setConfirmRetention] = useState<{ days: number; count: number; bytes: number } | null>(null)
+
+  const settingsPayload = (patch: Partial<FleetFileSettings>): FleetFileSettings => ({
+    quotaGb: patch.quotaGb ?? currentQuotaGb,
+    deleteWithConversations: patch.deleteWithConversations ?? usage.deleteWithConversations,
+    ...(retentionSupported ? { retentionDays: 'retentionDays' in patch ? patch.retentionDays : currentRetention } : {}),
+  })
 
   const update = async (next: FleetFileSettings) => {
     setBusy(true)
@@ -198,6 +212,26 @@ export function BotFilesLimitsPanel({
     } finally {
       setBusy(false)
     }
+  }
+
+  const chooseRetention = (days: number | null) => {
+    if (days === currentRetention || busy) return
+    if (days !== null) {
+      const cutoff = Date.now() - days * DAY_MS
+      const expiring = files.filter((file) => {
+        const at = Date.parse(file.sharedAt)
+        return Number.isFinite(at) && at <= cutoff
+      })
+      if (expiring.length > 0) {
+        setConfirmRetention({
+          days,
+          count: expiring.length,
+          bytes: expiring.reduce((sum, file) => sum + file.byteSize, 0),
+        })
+        return
+      }
+    }
+    void update(settingsPayload({ retentionDays: days }))
   }
 
   return (
@@ -228,9 +262,7 @@ export function BotFilesLimitsPanel({
                       ? t('files.drawer.limits.tooLarge')
                       : undefined
                 }
-                onClick={() =>
-                  !checked && void update({ quotaGb: gb, deleteWithConversations: usage.deleteWithConversations })
-                }
+                onClick={() => !checked && void update(settingsPayload({ quotaGb: gb }))}
                 className={cn(
                   'whitespace-nowrap rounded-md px-[7px] py-0.5 text-[11.5px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40',
                   checked
@@ -248,21 +280,79 @@ export function BotFilesLimitsPanel({
         {diskFreeBytes !== null && <>{t('files.drawer.limits.disk', { size: spaceLabel(diskFreeBytes, locale) })} </>}
         {t('files.drawer.limits.quotaHint', { max: usage.countMax })}
       </p>
+      {retentionSupported && (
+        <>
+          <div className="flex items-center justify-between gap-2.5">
+            <span className="font-medium text-foreground">{t('files.drawer.limits.retention')}</span>
+            <div
+              role="radiogroup"
+              aria-label={t('files.drawer.limits.retention')}
+              className="inline-flex gap-0.5 rounded-lg border border-border-strong bg-black/20 p-0.5"
+            >
+              {RETENTION_OPTIONS_DAYS.map((days) => {
+                const checked = currentRetention === days
+                return (
+                  <button
+                    key={days ?? 'never'}
+                    type="button"
+                    role="radio"
+                    aria-checked={checked}
+                    disabled={busy}
+                    onClick={() => chooseRetention(days)}
+                    className={cn(
+                      'whitespace-nowrap rounded-md px-[7px] py-0.5 text-[11.5px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40',
+                      checked
+                        ? 'bg-surface-elevated text-foreground shadow-[0_0_0_1px_var(--border-strong)]'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {days === null
+                      ? t('files.drawer.limits.retentionNever')
+                      : t('files.drawer.limits.retentionDays', { count: days })}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <p className="-mt-0.5 text-[11.5px] text-muted-foreground">
+            {currentRetention === null
+              ? t('files.drawer.limits.retentionHintOff')
+              : t('files.drawer.limits.retentionHintOn', { count: currentRetention })}
+          </p>
+        </>
+      )}
       <div className="flex items-center justify-between gap-2.5">
         <span className="text-[12.5px] text-foreground/75">{t('files.drawer.limits.cleanup')}</span>
         <SettingsSwitch
           checked={usage.deleteWithConversations}
           label={t('files.drawer.limits.cleanup')}
           disabled={busy}
-          onChange={() =>
-            void update({ quotaGb: currentQuotaGb, deleteWithConversations: !usage.deleteWithConversations })
-          }
+          onChange={() => void update(settingsPayload({ deleteWithConversations: !usage.deleteWithConversations }))}
         />
       </div>
       {error && (
         <p role="alert" className="text-[11.5px] text-destructive">
           {t('files.drawer.limits.failed', { message: error })}
         </p>
+      )}
+      {confirmRetention && (
+        <ConfirmDialog
+          title={t('files.drawer.limits.retentionConfirmTitle', { count: confirmRetention.days })}
+          message={t('files.drawer.limits.retentionConfirmMessage', {
+            count: confirmRetention.count,
+            days: confirmRetention.days,
+            size: spaceLabel(confirmRetention.bytes, locale),
+          })}
+          confirmLabel={t('files.drawer.limits.retentionConfirmAction')}
+          destructive
+          busy={busy}
+          onCancel={() => !busy && setConfirmRetention(null)}
+          onConfirm={() => {
+            const { days } = confirmRetention
+            setConfirmRetention(null)
+            void update(settingsPayload({ retentionDays: days }))
+          }}
+        />
       )}
     </div>
   )

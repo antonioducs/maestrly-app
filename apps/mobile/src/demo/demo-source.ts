@@ -264,6 +264,7 @@ export function createDemoSource(options: { stepMs?: number; autoplay?: boolean 
       quotaBytes: fleetFileQuotaBytes(settings.quotaGb),
       countMax: FLEET_FILE_LIMITS.publishedCountMax,
       deleteWithConversations: settings.deleteWithConversations,
+      retentionDays: settings.retentionDays ?? null,
       updatedAt: filesChangedAt.get(botId) ?? null,
     }
   }
@@ -970,8 +971,30 @@ export function createDemoSource(options: { stepMs?: number; autoplay?: boolean 
       }
       case 'botFileSettings': {
         requireBot(id)
-        fileSettings.set(id, body as FleetFileSettings)
-        filesChangedAt.set(id, stamp())
+        const prev = fileSettings.get(id) ?? FLEET_FILE_SETTINGS_DEFAULT
+        const input = body as FleetFileSettings
+        const next: FleetFileSettings = {
+          quotaGb: input.quotaGb,
+          deleteWithConversations: input.deleteWithConversations,
+          retentionDays: input.retentionDays === undefined ? (prev.retentionDays ?? null) : input.retentionDays,
+        }
+        fileSettings.set(id, next)
+        const at = stamp()
+        if (next.retentionDays != null) {
+          const cutoff = Date.parse(at) - next.retentionDays * 86_400_000
+          const list = files.get(id) ?? []
+          const kept: FleetPublishedFile[] = []
+          const gone: FleetPublishedFile[] = []
+          for (const item of list) {
+            if (Date.parse(item.sharedAt) <= cutoff) gone.push(item)
+            else kept.push(item)
+          }
+          if (gone.length) {
+            files.set(id, kept)
+            removedFiles.set(id, [...(removedFiles.get(id) ?? []), ...gone.map((item) => ({ id: item.id, removedAt: at }))])
+          }
+        }
+        filesChangedAt.set(id, at)
         const usage = filesUsage(id)
         updateBot(id, { sharedFiles: usage })
         return usage

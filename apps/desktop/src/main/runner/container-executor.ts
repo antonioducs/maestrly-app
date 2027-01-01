@@ -456,6 +456,13 @@ export class ContainerExecutor implements RunnerExecutor {
     if (volumes.length) await this.capture(docker, ['volume', 'rm', '-f', ...volumes])
   }
 
+  /** Removes the Docker volume of a single named cache. Best effort: a volume in use or a stopped daemon leaves it. */
+  async removeCacheVolume(scope: string, name: string): Promise<void> {
+    const docker = this.options.docker()
+    if (!docker) return
+    await this.capture(docker, ['volume', 'rm', '-f', cacheVolumeName(scope, name)])
+  }
+
   private ownerLabel(): string[] {
     const owner = this.options.owner?.()
     return owner ? ['--label', `${OWNER_LABEL}=${owner}`] : []
