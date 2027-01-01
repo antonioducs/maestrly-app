@@ -42,6 +42,8 @@ import {
 } from './maestro-worker-turn'
 import {
   clearMaestroOrchestratorTurn,
+  currentMaestroOrchestratorTurn,
+  type MaestroTurnSpace,
   maestroTurnCarry,
   recordMaestroOrchestratorTurn,
   type MaestroOrchestratorTurn,
@@ -58,6 +60,8 @@ import {
   listUndeliveredMaestroAnswers,
   markMaestroAnswersDelivered,
 } from '../store/maestro-decisions'
+import { backstageDeliveryFor } from './maestro-backstage'
+import { finalTurnText, isBackstageMessage, isPersonNote } from '../../shared/maestro-backstage'
 import {
   parseMaestroDecisionCallId,
   maestroDecisionAnswerFrom,
@@ -355,6 +359,10 @@ import {
   clearChatMessages,
   deleteChatMessage,
   deleteChatMessagesFrom,
+  hasBackstageAfter,
+  toPublicChatMessage,
+  listChatMessagesPage,
+  setMergedTasks,
   findAttachmentImagePart,
   findAttachmentMediaPart,
   findAttachmentPdfPart,
@@ -368,6 +376,7 @@ import {
   listActiveConversationContextMessages,
   hasConversationContextMessages,
   listExecutionContextMessages,
+  listInterruptedTurnAssistantMessages,
   listPublicChatMessagesPage,
   listUndeliveredReviewReports,
   recordChatUsageAttempt,
@@ -568,7 +577,7 @@ import { getMainWebContents, sendToConversation } from '../window-ipc'
 import { isRemoteMain, isRemoteUiTarget, sendToRemoteMains } from '../remote-ui-targets'
 import { registerSubagentProfileIpc } from './subagent-profile-ipc'
 import { registerMaestroIpc } from './maestro-ipc'
-import { maestroSwarmStatePart, reconcileSwarmMerges } from './maestro-swarm'
+import { maestroSwarmStatePart, notifyMaestroSwarmChanged, reconcileSwarmMerges } from './maestro-swarm'
 import { createMaestroSwarmGit } from './maestro-swarm-git'
 import { registerMaestroConfiguratorIpc } from './maestro-configurator-ipc'
 import { maestroConfiguratorService } from './maestro-configurator'
@@ -2869,6 +2878,7 @@ export function chatRuntimeState(conversationId: string): ChatRuntimeState {
   const run = active.get(conversationId)
   return {
     streaming: active.has(conversationId) || pendingConversationOperations.has(conversationId),
+    ...(currentMaestroOrchestratorTurn(conversationId)?.space === 'backstage' ? { backstage: true } : {}),
     compacting: pendingConversationOperations.get(conversationId)?.compacting === true,
     backgroundCompaction: backgroundCompactionStatus(conversationId),
     pendingPermissions: getBroker()
@@ -4913,6 +4923,13 @@ async function startSendAttempt(
             signal: operation.controller.signal,
           })
     if (turnMemory) for (const p of turnMemory.hiddenParts) parts.push(p)
+    // Only the returns of this swarm's workers are backstage; any other message still talks to the person.
+    const turnSpace: MaestroTurnSpace =
+      turnBehavior !== 'maestro'
+        ? 'conversation'
+        : (opts?.maestroTurn?.space ?? (opts?.peerMessage?.maestroReturns?.length ? 'backstage' : 'conversation'))
+    const spaceMeta = turnSpace === 'backstage' ? { space: 'backstage' as const } : {}
+    const turnMessageMeta = turnSpace === 'backstage' ? { messageMeta: spaceMeta } : {}
     // Answers to pinned decisions travel with the person's next message, whatever it is, and only once.
     const carriedAnswers: ChatDecisionAnswer[] =
       turnBehavior === 'maestro' && isHumanTurnAdmission(opts)
@@ -5428,6 +5445,7 @@ async function startSendAttempt(
         model: selection,
         createdAt: assistantCreatedAt,
         responseStartedAt,
+        ...spaceMeta,
       } satisfies ChatStreamEvent)
     }
     // Persist the user message BEFORE running (include it in the next turn's history).
@@ -5439,6 +5457,7 @@ async function startSendAttempt(
       parts,
       ...(opts?.botAdmission ? { botName: opts.botAdmission.botName } : {}),
       ...(opts?.internal ? { internal: true } : {}),
+      ...spaceMeta,
       ...(opts?.dispatchSeed ? { source: 'conversation-dispatch' as const } : {}),
       ...(opts?.routineRun ? { source: 'routine-run' as const, routineRun: opts.routineRun } : {}),
       ...(opts?.peerMessage
@@ -5500,13 +5519,45 @@ async function startSendAttempt(
             token: run,
             conversationId,
             askedPerson: false,
-            // Only the returns of this swarm's workers are backstage; any other message still talks to the person.
-            space: returns?.length ? 'backstage' : 'conversation',
+            toldPerson: false,
             ...opts?.maestroTurn,
+            space: turnSpace,
             signal: controller.signal,
           }
         : null
     if (orchestratorTurn) recordMaestroOrchestratorTurn(orchestratorTurn)
+    let backstageNews: boolean | null = null
+    /**
+     * Gives the conversation what this backstage turn owes it, once, and tells whether the person has something new to
+     * read. Null for a turn of the conversation.
+     */
+    const settleBackstage = (outcome: 'success' | 'error' | 'cancelled', error?: string): boolean | null => {
+      if (orchestratorTurn?.space !== 'backstage' || backstageNews !== null) return backstageNews
+      const { toldPerson } = orchestratorTurn
+      backstageNews = toldPerson
+      try {
+        const delivery = backstageDeliveryFor(conversationId, { outcome, toldPerson }, isChatConversationRunning)
+        if (delivery === 'nothing') return backstageNews
+        const message = run.messageId ? getChatMessage(conversationId, run.messageId) : null
+        const t = tFor(getLocale(), 'prompts')
+        backstageNews = true
+        postPersonNote(conversationId, {
+          turnMessageId: run.messageId,
+          ...(delivery === 'error'
+            ? {
+                text: t('maestroBackstage.turnFailed'),
+                error: message?.error || error || t('maestroBackstage.interrupted'),
+                ...(message?.errorCode ? { errorCode: message.errorCode } : {}),
+              }
+            : { text: finalTurnText(message?.parts ?? []) || t('maestroBackstage.stalled') }),
+        })
+      } catch (cause) {
+        // How the turn ends does not depend on this, but the person must still hear of it.
+        backstageNews = true
+        console.warn('[maestro-backstage] could not post to the conversation:', cause)
+      }
+      return backstageNews
+    }
     if (isHumanTurnAdmission(opts)) {
       recordHumanTurnOrigin({
         token: run,
@@ -5585,6 +5636,7 @@ async function startSendAttempt(
         parts: [],
         model: selection,
         mode: turnBehavior,
+        ...spaceMeta,
         createdAt: assistantCreatedAt,
       })
     }
@@ -5592,6 +5644,7 @@ async function startSendAttempt(
       kind: 'user-saved',
       // The view shows a sent message under its own id until now; an edit names the message by this one.
       messageId: userMessageId,
+      ...spaceMeta,
       ...(turnMemory?.memoryContext ? { memoryRecalled: true } : {}),
       compacted: preflight.compacted,
       // New descriptions changed ALREADY-rendered parts (optimistic bubble/history) → UI reloads the page.
@@ -5901,6 +5954,7 @@ async function startSendAttempt(
       const maestrlyUltra = resolved.maestrlyUltra
       try {
         turnPromise = runCodexSubscriptionChat({
+          ...turnMessageMeta,
           ...modelFallbackFailureHook,
           conversationId,
           projectId: executionContext.workspaceId,
@@ -6051,6 +6105,7 @@ async function startSendAttempt(
         const reasoningEffort = resolved.reasoningEffort
         const maestrlyUltra = resolved.maestrlyUltra
         return runGitHubCopilotChat({
+          ...turnMessageMeta,
           conversationId,
           projectId: executionContext.workspaceId,
           permissionScope: executionContext.permissionScope,
@@ -6136,6 +6191,7 @@ async function startSendAttempt(
           run.allowClaudePersistence && hasCurrentSessionIdentity(target)
         const initialTarget = claudeRuntimeTarget
         const promise = runClaudeChat({
+          ...turnMessageMeta,
           ...steeringCallbacks,
           ...modelFallbackFailureHook,
           ...(claudeRuntimeTarget ? { initialTarget: claudeRuntimeTarget } : {}),
@@ -6252,6 +6308,7 @@ async function startSendAttempt(
         })
         if (!resolved.ok) throw new Error('executor-unavailable')
         return runCursorSubscriptionChat({
+          ...turnMessageMeta,
           conversationId,
           projectId: executionContext.workspaceId,
           permissionScope: executionContext.permissionScope,
@@ -6308,6 +6365,7 @@ async function startSendAttempt(
         })
         if (!resolved.ok) throw new Error('executor-unavailable')
         return runAntigravitySubscriptionChat({
+          ...turnMessageMeta,
           ...steeringCallbacks,
           conversationId,
           projectId: executionContext.workspaceId,
@@ -6351,6 +6409,7 @@ async function startSendAttempt(
         getGrokSubscriptionManager(selectionAccountId).assertAccountIdentity(grokIdentityAtAdmission)
       }
       turnPromise = runChat({
+        ...turnMessageMeta,
         conversationId,
         projectId: executionContext.workspaceId,
         permissionScope: executionContext.permissionScope,
@@ -6453,8 +6512,11 @@ async function startSendAttempt(
         updateConversationStatus(conversationId, status)
         const statusOpts: { silent?: boolean; maestroWorker?: boolean; quiet?: boolean } = {}
         if (silentReady) statusOpts.silent = true
-        // The decision pinned in this turn already alerted the person, and stays pending in the inbox.
-        if (status === 'ready' && orchestratorTurn?.askedPerson) statusOpts.quiet = true
+        const news = settleBackstage(outcome, turnErrorMessage)
+        // Backstage is routine work: only what reached the conversation alerts. A decision pinned in this turn already
+        // alerted the person, and stays pending in the inbox.
+        if (status === 'ready' && orchestratorTurn && (news === null ? orchestratorTurn.askedPerson : !news))
+          statusOpts.quiet = true
         if (maestroWorkerOrchestratorId) statusOpts.maestroWorker = true
         deps.emitStatus(conversationId, status, Object.keys(statusOpts).length > 0 ? statusOpts : undefined)
         if (controller.signal.aborted) {
@@ -6531,6 +6593,7 @@ async function startSendAttempt(
             parts: [],
             model: selection ?? undefined,
             mode: turnBehavior,
+            ...spaceMeta,
             createdAt: assistantCreatedAt,
           }
           upsertChatMessage(applyChatEvent([persisted], ev)[0])
@@ -6539,6 +6602,7 @@ async function startSendAttempt(
         // The failed bubble keeps its record; the same turn continues on the next model.
         if (continuing) return
         hadError = true
+        settleBackstage('error', message)
         updateConversationStatus(conversationId, 'error')
         deps.emitStatus(conversationId, 'error', maestroWorkerOrchestratorId ? { maestroWorker: true } : undefined)
         run.settleOutcome({ status: 'error', error: message, assistantMessageId: run.messageId || null })
@@ -6549,9 +6613,16 @@ async function startSendAttempt(
         applyCodexTurnControl(null)
         if (controller.signal.aborted) markAcceptedSteeringFailed()
         if (turnBehavior === 'maestro' && conv.cwd) {
-          void reconcileSwarmMerges(conversationId, createMaestroSwarmGit(conv.cwd)).catch((error) => {
-            console.warn('[maestro-swarm] merge reconciliation failed:', error)
-          })
+          void reconcileSwarmMerges(conversationId, createMaestroSwarmGit(conv.cwd))
+            .then((merged) => {
+              // The summary line of this stretch counts what it merged, which git tells only now.
+              if (!merged.length || turnSpace !== 'backstage' || !run.messageId) return
+              setMergedTasks(run.messageId, merged)
+              notifyMaestroSwarmChanged(conversationId)
+            })
+            .catch((error) => {
+              console.warn('[maestro-swarm] merge reconciliation failed:', error)
+            })
         }
         if (active.get(conversationId) === run) active.delete(conversationId)
         clearHumanTurnOrigin(conversationId, run)
@@ -6657,6 +6728,7 @@ async function startSendAttempt(
             } catch {
               // The guard admission failure is already reflected below.
             }
+            settleBackstage('error', continuation.error)
             updateConversationStatus(conversationId, 'error')
             deps.emitStatus(conversationId, 'error', maestroWorkerOrchestratorId ? { maestroWorker: true } : undefined)
             run.settleOutcome({
@@ -10583,7 +10655,18 @@ export function registerChatIpc(deps: ChatIpcDeps): void {
   }
   // Boot: ordinary turns the process died in the middle of → their open tools (subagent cards included) end aborted.
   try {
+    const interrupted = listInterruptedTurnAssistantMessages()
     reconcileInterruptedTurnMessages()
+    // One that died backstage would otherwise only show its error there.
+    for (const message of interrupted) {
+      if (!isBackstageMessage(message)) continue
+      postPersonNote(message.conversationId, {
+        turnMessageId: message.id,
+        text: tFor(getLocale(), 'prompts')('maestroBackstage.turnFailed'),
+        error: 'process-interrupted',
+        errorCode: 'process-interrupted',
+      })
+    }
   } catch {
     // Best-effort, as above.
   }
@@ -12673,6 +12756,47 @@ function conversationLinkFramingPart(text: string): MessagePart {
   return hiddenTextPart('conversation-message.md', text)
 }
 
+/**
+ * Adds a message to the conversation from outside its turn: what a backstage turn tells the person, or what the app
+ * tells on its behalf. The model already has it in the turn that wrote it, so it stays out of its context.
+ */
+export function postPersonNote(
+  conversationId: string,
+  note: { turnMessageId?: string | null; text: string; error?: string; errorCode?: ChatMessage['errorCode'] }
+): void {
+  const [last] = listChatMessagesPage(conversationId, { limit: 1, space: 'conversation' }).messages
+  // A failure that repeats for each return in the queue is one piece of news.
+  if (note.error && last && isPersonNote(last) && last.error === note.error) return
+  const message: StoredChatMessage = {
+    id: randomUUID(),
+    conversationId,
+    role: 'assistant',
+    parts: [{ type: 'text', id: randomUUID(), text: note.text }],
+    mode: 'maestro',
+    finishReason: 'stop',
+    executionScope: { kind: 'person-note', turnMessageId: note.turnMessageId ?? '' },
+    ...(note.error ? { error: note.error } : {}),
+    ...(note.errorCode ? { errorCode: note.errorCode } : {}),
+    createdAt: Date.now(),
+  }
+  upsertChatMessage(message)
+  const event = { kind: 'message-added', message: toPublicChatMessage(message) } satisfies ChatStreamEvent
+  sendChatEvent(queueDrainWebContents(conversationId), `chat:delta:${conversationId}`, event)
+}
+
+/** A worker's return could not start its turn and will not be tried again: without a word, the swarm would just stop. */
+export function reportMaestroReturnFailure(conversationId: string, reason: string): void {
+  if (!getConversation(conversationId)) return
+  postPersonNote(conversationId, {
+    text: tFor(getLocale(), 'prompts')('maestroBackstage.returnFailed'),
+    error: reason,
+  })
+  // An idle conversation has no status change to tell it: go through one.
+  savedDeps?.emitStatus(conversationId, 'working', { silent: true, quiet: true })
+  updateConversationStatus(conversationId, 'error')
+  savedDeps?.emitStatus(conversationId, 'error')
+}
+
 /** Text the model reads with a message and the transcript never shows. */
 function hiddenTextPart(name: string, text: string): MessagePart {
   return { type: 'file', id: randomUUID(), name, mediaType: 'text/markdown', kind: 'text', data: text, hidden: true }
@@ -13077,9 +13201,14 @@ export async function truncateConversationForResend(
   conversationId: string,
   fromMessageId: string,
   operation: PendingConversationOperation
-): Promise<{ ok: true; attachments: ChatAttachmentInput[] } | { ok: false; error: 'busy' | 'message-not-found' }> {
+): Promise<
+  | { ok: true; attachments: ChatAttachmentInput[] }
+  | { ok: false; error: 'busy' | 'message-not-found' | 'backstage-after' }
+> {
   const [original] = getChatMessagesWithSeq(conversationId, [fromMessageId])
   if (!original) return { ok: false, error: 'message-not-found' }
+  // The cut would remove reviews of work that stays merged in the branch, so neither side would know about it.
+  if (hasBackstageAfter(conversationId, original.seq)) return { ok: false, error: 'backstage-after' }
   const attachments = await preserveResendAttachments(
     conversationId,
     original.message.parts.filter((p): p is Extract<MessagePart, { type: 'file' }> => p.type === 'file' && !p.hidden)

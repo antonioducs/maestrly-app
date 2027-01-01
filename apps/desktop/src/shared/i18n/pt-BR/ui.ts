@@ -2402,6 +2402,11 @@ export default {
 
   orchestra: {
     tab: 'Orquestra',
+    views: {
+      label: 'O que mostrar',
+      agents: 'Agentes',
+      backstage: 'Bastidores',
+    },
     header: {
       label: 'Orquestra',
       count_zero: 'nenhum agente',

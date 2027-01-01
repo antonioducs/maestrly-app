@@ -93,7 +93,20 @@ conversation with Agent capabilities, conversation dispatch/linking tools, and
 worktree branched from the orchestrator's HEAD, with its model candidates, mode
 (`agent`, `design`, or `ask`), and instructions resolved from the Agent Pool;
 swarm state is persisted in SQLite (`maestro_swarm_tasks`) and injected into
-each orchestrator turn as a hidden `maestro-swarm.md` part. The host remains
+each orchestrator turn as a hidden `maestro-swarm.md` part.
+
+An orchestrator conversation has two spaces over one context. The host marks a
+turn woken by a worker's return as backstage at admission (`space: 'backstage'`
+in the message metadata); every other turn is the conversation. The space only
+decides where a message shows: the model reads both. `chat:history:page` pages
+each space apart and returns totals for the backstage stretches between
+conversation messages. A backstage turn reaches the person through
+`tell_person`, whose message stays out of the model's context, and through
+`person_decision`, which records a decision in `maestro_decisions` without
+holding the turn. The host posts a failed backstage turn itself, and the
+orchestrator's last words when nothing is left that could wake it again. An
+answer to a decision is stored before it is delivered, and its delivery is
+stored with the message that carries it. The host remains
 authoritative for resource resolution, tool catalogs, permission prompts,
 project scope, lifecycle, and usage accounting. Provider-native tools are
 disabled or bridged through host-owned controls where the integration contract

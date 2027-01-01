@@ -28,8 +28,15 @@ export default {
   },
 
   // ---- chat/service.ts (answers to pinned Maestro decisions, as the transcript shows them) ----
+  maestroBackstage: {
+    turnFailed: 'The work on the agents’ results stopped with an error. The details are backstage.',
+    interrupted: 'The answer was cut off before it ended.',
+    stalled: 'The agents’ work stopped, and nothing is waiting to resume it. The details are backstage.',
+    returnFailed: 'An agent finished, but its result could not be handled.',
+  },
   maestroDecision: {
     delegate: 'You decide',
+    recommended: 'Recommended',
   },
 
   // ---- conversation-dispatch-service.ts (first turn of a conversation started from another conversation) ----

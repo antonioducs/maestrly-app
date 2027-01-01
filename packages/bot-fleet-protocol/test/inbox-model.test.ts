@@ -55,6 +55,12 @@ describe('notifications center kinds', () => {
     expect(conversationKind('asking', false, false)).toBe('question')
     expect(conversationKind('waiting', false, false)).toBe('approval')
     expect(conversationKind('error', false, true)).toBe('error')
+    // A decision pinned for the owner waits whatever the conversation does; only an unread failure shows first.
+    expect(conversationKind('working', false, false, true)).toBe('question')
+    expect(conversationKind('ready', false, true, true)).toBe('question')
+    expect(conversationKind('error', false, true, true)).toBe('error')
+    expect(conversationKind('error', false, false, true)).toBe('question')
+    expect(conversationKind('waiting', false, false, true)).toBe('approval')
     expect(conversationKind('ready', false, true)).toBe('finished')
     expect(conversationKind('ready', false, false)).toBeNull()
   })

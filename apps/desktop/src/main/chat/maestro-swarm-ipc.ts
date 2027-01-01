@@ -3,7 +3,11 @@ import type { MaestroSwarmTask } from '../../shared/maestro-swarm'
 import { z } from 'zod'
 import { getConversation } from '../store/conversations'
 import type { MaestroDecision, MaestroDecisionAnswerResult } from '../../shared/maestro-decisions'
-import { conversationsWithOpenMaestroDecisions, listPendingMaestroDecisions } from '../store/maestro-decisions'
+import {
+  conversationsWithOpenMaestroDecisions,
+  getMaestroDecision,
+  listPendingMaestroDecisions,
+} from '../store/maestro-decisions'
 import { listMaestroQueue } from '../store/maestro-queue'
 import { getConversationLinkService } from '../conversation-link-service'
 import { listSwarm, stopSwarm } from './maestro-swarm'
@@ -82,9 +86,17 @@ export function registerMaestroSwarmIpc(reg: MaestroSwarmIpcRegistrar, deps?: Ma
     return service.resolveMaestroReturns(...resolveRequest.parse([id, ids, action]))
   })
 
-  reg.mhandle('chat:maestro:decisions:list', (_event, conversationId: unknown): MaestroDecision[] =>
-    validConversationId(conversationId) ? listPendingMaestroDecisions(conversationId) : []
-  )
+  // `also`: decisions a client showed before, to tell it how each one ended.
+  reg.mhandle('chat:maestro:decisions:list', (_event, conversationId: unknown, also: unknown): MaestroDecision[] => {
+    if (!validConversationId(conversationId)) return []
+    const pending = listPendingMaestroDecisions(conversationId)
+    const settled = (Array.isArray(also) ? also.slice(0, 200) : []).flatMap((id): MaestroDecision[] => {
+      if (typeof id !== 'string' || pending.some((decision) => decision.id === id)) return []
+      const decision = getMaestroDecision(id)
+      return decision?.conversationId === conversationId ? [decision] : []
+    })
+    return [...pending, ...settled]
+  })
   reg.mhandle('chat:maestro:decisions:open', (): string[] => conversationsWithOpenMaestroDecisions())
   reg.mhandle('chat:maestro:decision:answer', (_event, input: unknown) => {
     const { answer, ...target } = decisionAnswer.parse(input)

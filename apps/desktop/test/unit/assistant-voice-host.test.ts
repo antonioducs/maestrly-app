@@ -3,6 +3,10 @@ import { VoiceCall, type VoiceCallDeps } from '../../src/main/assistant/realtime
 import { VoicePending } from '../../src/main/assistant/voice-pending'
 import { summarizeOverview } from '../../src/shared/assistant-overview'
 import { VoiceDrafts } from '../../src/main/assistant/realtime/voice-drafts'
+import {
+  clearMaestroOrchestratorTurn,
+  recordMaestroOrchestratorTurn,
+} from '../../src/main/chat/maestro-orchestrator-turn'
 import { emitChatHost } from '../../src/main/chat/host-events'
 import { upsertChatMessage } from '../../src/main/chat/chat-store'
 import type { VoiceInstruction, VoiceReceipt, VoiceTarget } from '../../src/shared/voice-chat'
@@ -259,6 +263,47 @@ it('announces changed Maestro results once per batch and detaches on transfer', 
     call.close()
     vi.useRealTimers()
   }
+})
+
+it('reads what a Maestro tells the person, and never its backstage', async () => {
+  const { call, speak, project, notice } = setup()
+  await transferRoute(call, speak('switch', 'Connect to checkout', 'transfer_call'), { query: 'checkout' })
+  notice.mockClear()
+  const emit = (event: object) => emitChatHost(project.id, 'chat:delta:' + project.id, event)
+  const turn = (messageId: string, text: string, end: object, space?: 'backstage') => {
+    emit({ kind: 'message-start', messageId, ...(space ? { space } : {}) })
+    emit({ kind: 'text-delta', messageId, partId: 'p', delta: text })
+    emit({ messageId, ...end })
+  }
+  turn('b1', 'Reviewing the diff.', { kind: 'finish' }, 'backstage')
+  turn('b2', 'Merging.', { kind: 'error', message: 'down' }, 'backstage')
+  expect(notice).not.toHaveBeenCalled()
+
+  const note = { id: 'n', role: 'assistant', parts: [{ type: 'text', id: 't', text: 'Checkout is ready.' }] }
+  emit({ kind: 'message-added', message: { ...note, executionScope: { kind: 'person-note', turnMessageId: 'b1' } } })
+  emit({ kind: 'message-added', message: note })
+  turn('m1', 'Sure, done.', { kind: 'finish' })
+  expect(notice.mock.calls.map(([value]) => [value.kind, value.text])).toEqual([
+    ['result', 'Checkout is ready.'],
+    ['result', 'Sure, done.'],
+  ])
+
+  // A call that joins in the middle of a backstage turn missed the event that told its space.
+  notice.mockClear()
+  const token = {}
+  recordMaestroOrchestratorTurn({
+    token,
+    conversationId: project.id,
+    space: 'backstage',
+    askedPerson: false,
+    toldPerson: false,
+    signal: new AbortController().signal,
+  })
+  emit({ kind: 'text-delta', messageId: 'b3', partId: 'p', delta: 'Still reviewing.' })
+  emit({ kind: 'finish', messageId: 'b3' })
+  clearMaestroOrchestratorTurn(project.id, token)
+  expect(notice).not.toHaveBeenCalled()
+  call.close()
 })
 
 it('keeps permission and sensitive question text on the card', () => {

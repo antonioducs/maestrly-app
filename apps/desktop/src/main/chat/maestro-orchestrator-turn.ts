@@ -14,11 +14,13 @@ export interface MaestroOrchestratorTurn {
   space: MaestroTurnSpace
   /** A pinned decision was opened in this turn: it already alerted the person. */
   askedPerson: boolean
+  /** The person was sent a message from this backstage turn. */
+  toldPerson: boolean
   signal: AbortSignal
 }
 
 /** What a host continuation of the same turn (a model switch, a Stop hook) keeps. */
-export type MaestroTurnCarry = Pick<MaestroOrchestratorTurn, 'space' | 'askedPerson'>
+export type MaestroTurnCarry = Pick<MaestroOrchestratorTurn, 'space' | 'askedPerson' | 'toldPerson'>
 
 const turns = new Map<string, MaestroOrchestratorTurn>()
 
@@ -36,5 +38,5 @@ export function currentMaestroOrchestratorTurn(conversationId: string): MaestroO
 }
 
 export function maestroTurnCarry(turn: MaestroOrchestratorTurn): MaestroTurnCarry {
-  return { space: turn.space, askedPerson: turn.askedPerson }
+  return { space: turn.space, askedPerson: turn.askedPerson, toldPerson: turn.toldPerson }
 }

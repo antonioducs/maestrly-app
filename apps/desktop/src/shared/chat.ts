@@ -1007,6 +1007,8 @@ export type ChatExecutionScope =
   | { kind: 'host'; executionId: string }
   | { kind: 'review-summary'; loopId: string }
   | { kind: 'review-report'; reviewId: string }
+  /** A message sent to the person from a backstage Maestro turn, whose own message the model already has. */
+  | { kind: 'person-note'; turnMessageId: string }
 
 /** Isolated internal execution round, projected from a `review-loop` execution scope. */
 export interface ChatReviewLoopMeta {
@@ -1109,6 +1111,11 @@ export interface ChatMessage {
   responseDurationMs?: number
 
   internal?: boolean
+
+  /** Where a Maestro message shows; absent: the conversation. It never changes what the model reads. */
+  space?: 'backstage'
+  /** Swarm tasks found merged when this orchestrator turn ended. */
+  mergedTasks?: string[]
 
   executionScope?: ChatExecutionScope
 
@@ -1260,8 +1267,11 @@ export type ChatStreamEvent =
       responseStartedAt: number
 
       source?: ChatMessage['source']
+      space?: ChatMessage['space']
       reviewLoop?: ChatReviewLoopMeta
     }
+  /** A finished message the host added to the conversation while another one may still be streaming. */
+  | { kind: 'message-added'; message: ChatMessage }
   | { kind: 'context-usage'; messageId: string; snapshot: ChatContextSnapshot }
   | { kind: 'compaction-progress'; messageId: string; progress: ChatCompactionProgress }
   /** Manual compaction released its reservation; only completed work may advance the send queue. */
@@ -1356,6 +1366,8 @@ export interface ChatQueuedMessagePayload {
 
 export interface ChatRuntimeState {
   streaming: boolean
+  /** The running turn is a Maestro's backstage work: its message does not show in the conversation. */
+  backstage?: boolean
   /** Manual/preflight compaction, including its native binding cleanup. */
   compacting?: boolean
   backgroundCompaction?: BackgroundCompactionStatus
@@ -1994,8 +2006,21 @@ export interface ChatConfig {
   modelFallback?: ChatModelFallbackConfigV1
 }
 
+export interface ChatHistoryPageRequest {
+  beforeSeq?: number
+  aroundSeq?: number
+  limit?: number
+  /** Only the messages of one space of a Maestro conversation; absent: every message. */
+  space?: 'conversation' | 'backstage'
+}
+
 export interface ChatHistoryPage {
   messages: ChatMessage[]
+
+  /** With `space: 'conversation'`: the backstage stretches between the messages of this page. */
+  backstageRuns?: import('./maestro-backstage').ChatBackstageRun[]
+  /** With it, when the page reaches the newest message: the newest backstage answer, for what it says of the context. */
+  backstageTail?: ChatMessage
 
   hasMore: boolean
 
@@ -2008,6 +2033,9 @@ export interface ChatHistoryPage {
 
 export interface ChatSearchHit {
   messageId: string
+
+  /** The message shows backstage, not in the conversation. */
+  space?: 'backstage'
 
   seq: number
 
@@ -2105,6 +2133,8 @@ export function applyChatEvent(messages: ChatMessage[], ev: ChatStreamEvent): Ch
       return messages.some((message) => message.id === ev.message.id)
         ? messages.map((message) => (message.id === ev.message.id ? ev.message : message))
         : [...messages, ev.message]
+    case 'message-added':
+      return messages.some((message) => message.id === ev.message.id) ? messages : [...messages, ev.message]
     case 'message-start': {
       if (messages.some((m) => m.id === ev.messageId)) {
         return patchMessage(messages, ev.messageId, (m) => {
@@ -2114,8 +2144,9 @@ export function applyChatEvent(messages: ChatMessage[], ev: ChatStreamEvent): Ch
               : {}
           const nextSource = !m.source && ev.source ? { source: ev.source } : {}
           const nextLoop = !m.reviewLoop && ev.reviewLoop ? { reviewLoop: ev.reviewLoop } : {}
-          if (!nextStarted.responseStartedAt && !nextSource.source && !nextLoop.reviewLoop) return m
-          return { ...m, ...nextStarted, ...nextSource, ...nextLoop }
+          const nextSpace = !m.space && ev.space ? { space: ev.space } : {}
+          if (!nextStarted.responseStartedAt && !nextSource.source && !nextLoop.reviewLoop && !nextSpace.space) return m
+          return { ...m, ...nextStarted, ...nextSource, ...nextLoop, ...nextSpace }
         })
       }
       const msg: ChatMessage = {
@@ -2127,6 +2158,7 @@ export function applyChatEvent(messages: ChatMessage[], ev: ChatStreamEvent): Ch
         createdAt: ev.createdAt,
         responseStartedAt: ev.responseStartedAt,
         ...(ev.source ? { source: ev.source } : {}),
+        ...(ev.space ? { space: ev.space } : {}),
         ...(ev.reviewLoop ? { reviewLoop: ev.reviewLoop } : {}),
       }
       return [...messages, msg]

@@ -3,6 +3,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closeDb, freshDb } from '../helpers/db'
 import { makeConversation, makeWorkspace } from '../helpers/factories'
+import { interactiveTool } from '../../src/main/chat/autonomous'
+import { MAESTRO_SWARM_CONTRACT } from '../../src/main/chat/maestro-prompt'
 import { MAESTRO_SWARM_TOOL_NAMES } from '../../src/main/chat/tool-policy'
 import { buildTools, builtinToolNamesForMode } from '../../src/main/chat/tools'
 import { enableConversationDispatchTools } from '../../src/main/chat/tools/conversation-dispatch'
@@ -31,6 +33,12 @@ describe('Maestro tools across the six chat runners', () => {
     }
     expect(names('maestro')).toEqual(expect.arrayContaining([...MAESTRO_SWARM_TOOL_NAMES]))
     expect(names('agent').filter((name) => (MAESTRO_SWARM_TOOL_NAMES as readonly string[]).includes(name))).toEqual([])
+  })
+
+  it('keeps them away from unattended runs, and tells the orchestrator how to reach the person', () => {
+    for (const name of MAESTRO_SWARM_TOOL_NAMES) expect(interactiveTool(name), name).toBe(true)
+    for (const name of ['person_decision', 'tell_person']) expect(MAESTRO_SWARM_CONTRACT).toContain(name)
+    expect(MAESTRO_SWARM_CONTRACT).toContain('Never repeat it in text')
   })
 
   it.each(RUNNERS)('%s builds its main turn from that shared set', (file) => {

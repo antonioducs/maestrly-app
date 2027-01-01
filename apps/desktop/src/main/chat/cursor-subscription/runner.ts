@@ -141,6 +141,8 @@ export interface RunCursorSubscriptionChatArgs {
   messageMeta?: {
     source?: import('../../../shared/chat').ChatMessageSource
     internal?: boolean
+    /** Backstage turn of a Maestro orchestrator; only where its message shows. */
+    space?: 'backstage'
     executionScope?: import('../../../shared/chat').ChatExecutionScope
     reviewLoop?: import('../../../shared/chat').ChatReviewLoopMeta
   }
@@ -349,6 +351,7 @@ async function runCursorSubscriptionChatInScope(
     createdAt,
     responseStartedAt,
     ...(args.messageMeta?.source ? { source: args.messageMeta.source } : {}),
+    ...(args.messageMeta?.space ? { space: args.messageMeta.space } : {}),
     ...(args.messageMeta?.reviewLoop ? { reviewLoop: args.messageMeta.reviewLoop } : {}),
   })
 

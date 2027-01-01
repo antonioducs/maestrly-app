@@ -2127,6 +2127,7 @@ function DesktopShell({
                           key={active.id}
                           hostId={activeHostId}
                           rootConversationId={rawId(active.id)}
+                          maestro={active.experience === 'maestro'}
                           statuses={statuses}
                           pendingPlanIds={pendingPlanIds}
                         />

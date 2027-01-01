@@ -59,6 +59,7 @@ import {
 } from '../../../shared/chat'
 import type {
   ChatAttachmentInput,
+  ChatHistoryPage,
   ChatHistoryStats,
   ChatMessage,
   ChatMode,
@@ -104,7 +105,7 @@ import {
   CHAT_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE,
 } from '@/lib/chat-history-window'
 import { boundDraftAttachments } from '@/lib/draft-attachment-budget'
-import { useChatOwnerWindow, useChatSourceConversation } from '@/lib/chat-window-context'
+import { useChatOwnerWindow, useChatSourceConversation, useChatSourceFocus } from '@/lib/chat-window-context'
 import { draftAttachmentKind, hasArtifactAttachment } from '@/lib/attachment-kind'
 import {
   MAX_ATTACHMENT_AUDIO_BYTES,
@@ -145,9 +146,16 @@ import type { ReviewReceiptActions } from './review/ReviewReceiptCard'
 import { MaestroControl } from './MaestroControl'
 import { MaestroActivityPill } from './MaestroActivityPill'
 import { MaestroDecisionTray } from './MaestroDecisionTray'
+import {
+  type ChatBackstageRun,
+  followBackstageTail,
+  refreshBackstageRuns,
+  withBackstageTail,
+} from '../../../shared/maestro-backstage'
+import { openOrchestraPanel } from '@/lib/orchestra-events'
 import { SubagentSessionPanel } from './SubagentSessionPanel'
 import { SubagentSessionContext, SubagentSessionsContext, type OpenSubagentSession } from './SubagentSessionContext'
-import { SubagentActivityPill } from './SubagentActivityPill'
+import { CHAT_PILL_POSITION, SubagentActivityPill } from './SubagentActivityPill'
 import {
   type HarnessSteerAnswer,
   routeHarnessComposerSubmit,
@@ -193,6 +201,16 @@ interface Props {
  * terminal event arrives first in normal operation; this only covers an event that never arrives.
  */
 const TURN_RELEASE_RECOVERY_MS = 2_000
+/** Swarm changes come in bursts: one read of the totals serves each. */
+const BACKSTAGE_REFRESH_MS = 300
+
+/** The stored copy of a running answer lags its stream, so what was followed live wins over the same one read back. */
+function newerTail(shown: ChatMessage | null, read: ChatMessage | undefined): ChatMessage | null {
+  if (!read) return null
+  if (!shown || shown.createdAt < read.createdAt) return read
+  const sequence = (message: ChatMessage) => message.contextSnapshot?.sequence ?? -1
+  return shown.id === read.id && sequence(read) >= sequence(shown) ? read : shown
+}
 
 function toChatAttachmentInputs(attachments: readonly UIAttachment[]): ChatAttachmentInput[] {
   return attachments.map((a) => ({
@@ -277,6 +295,7 @@ export const ChatView = memo(function ChatView({
     return () => cancelAnimationFrame(frame)
   }, [conversationId, visible, workspaceId])
   const hostId = useHostId()
+  const focusSource = useChatSourceFocus()
   // An agent on a workspaces host cannot show an artifact in its browser: this computer, which shows the conversation,
   // opens it through its own connection to the server.
   useEffect(() => {
@@ -309,6 +328,9 @@ export const ChatView = memo(function ChatView({
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchHits, setSearchHits] = useState<ChatSearchHit[]>([])
+  /** Matches in the backstage of a Maestro conversation, newest last, and the one the panel was last sent to. */
+  const [backstageHits, setBackstageHits] = useState<ChatSearchHit[]>([])
+  const backstageHitRef = useRef(0)
   const [searchResultQuery, setSearchResultQuery] = useState('')
   const [searchIndex, setSearchIndex] = useState(-1)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -559,11 +581,40 @@ export const ChatView = memo(function ChatView({
     []
   )
 
+  const [backstageRuns, setBackstageRuns] = useState<readonly ChatBackstageRun[]>([])
+  const [backstageLive, setBackstageLive] = useState(false)
+  /** The newest backstage answer, without its content: it fills the same context this conversation's meter shows. */
+  const [backstageTail, setBackstageTail] = useState<ChatMessage | null>(null)
+  const showBackstage = useCallback((page: Pick<ChatHistoryPage, 'backstageRuns' | 'backstageTail' | 'hasMoreAfter'>) => {
+    const runs = page.backstageRuns ?? []
+    setBackstageRuns((shown) => (JSON.stringify(shown) === JSON.stringify(runs) ? shown : runs))
+    // A window around an old message says nothing of the newest one.
+    if (!page.hasMoreAfter) setBackstageTail((shown) => newerTail(shown, page.backstageTail))
+  }, [])
+  const openBackstage = useCallback(
+    (focus?: { messageId: string; seq: number; query?: string }) => {
+      openOrchestraPanel(hostId, conversationId, { view: 'backstage', ...(focus ? { focus } : {}) })
+      // A detached chat has no side panel of its own: the main window shows it.
+      focusSource()
+    },
+    [conversationId, focusSource, hostId]
+  )
+  const backstage = useMemo(
+    () => ({
+      runs: backstageRuns,
+      live: backstageLive,
+      onOpen: (run: ChatBackstageRun | null) =>
+        openBackstage(run ? { messageId: run.firstMessageId, seq: run.firstSeq } : undefined),
+    }),
+    [backstageLive, backstageRuns, openBackstage]
+  )
+
   const reloadLatestPage = useCallback(async () => {
     const revision = ++historyReloadRevisionRef.current
     const preserveLive = workspaceId === null && streamingRef.current
-    const page = await api.chatHistoryPage(conversationId, { limit: HISTORY_PAGE_SIZE })
+    const page = await api.chatHistoryPage(conversationId, { limit: HISTORY_PAGE_SIZE, space: 'conversation' })
     if (convIdRef.current !== conversationId || revision !== historyReloadRevisionRef.current) return
+    showBackstage(page)
 
     const hydrated = mergePendingChatQuestions(page.messages, conversationId, runtimeQuestionsRef.current)
     // Snapshot the live buffer outside the updater: React may replay updaters, and reading the mutable
@@ -580,20 +631,57 @@ export const ChatView = memo(function ChatView({
     earliestSeqRef.current = page.earliestSeq
     anchoredRef.current = false
     refreshStats()
-  }, [api, conversationId, normalizeHistoryWindow, refreshStats, workspaceId])
+  }, [api, conversationId, normalizeHistoryWindow, refreshStats, showBackstage, workspaceId])
+
+  /** Reads only the totals: the messages on screen, and where the person is in them, stay as they are. */
+  const refreshRuns = useCallback(async () => {
+    // A window around an old message keeps the totals it was read with.
+    if (anchoredRef.current) return
+    const page = await api
+      .chatHistoryPage(conversationId, { limit: HISTORY_PAGE_SIZE, space: 'conversation' })
+      .catch(() => null)
+    if (!page || convIdRef.current !== conversationId || anchoredRef.current) return
+    setBackstageRuns((shown) => {
+      const next = refreshBackstageRuns(shown, page)
+      return JSON.stringify(shown) === JSON.stringify(next) ? shown : next
+    })
+    setBackstageTail((shown) => newerTail(shown, page.backstageTail))
+  }, [api, conversationId])
+
+  // What a backstage turn merged is known only after it ended, and no message of the conversation tells it.
+  useEffect(() => {
+    if (!isMaestro || !visible) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const off = api.onMaestroSwarmChanged((payload) => {
+      if (payload.conversationId !== conversationId || timer !== undefined) return
+      timer = setTimeout(() => {
+        timer = undefined
+        void refreshRuns()
+      }, BACKSTAGE_REFRESH_MS)
+    })
+    return () => {
+      clearTimeout(timer)
+      off()
+    }
+  }, [api, conversationId, isMaestro, refreshRuns, visible])
 
   // Load older messages on demand and return the number prepended.
 
   const loadOlder = useCallback(async (): Promise<number> => {
     const cursor = earliestSeqRef.current
     if (cursor == null) return 0
-    const page = await api.chatHistoryPage(conversationId, { beforeSeq: cursor, limit: HISTORY_PAGE_SIZE })
+    const page = await api.chatHistoryPage(conversationId, {
+      beforeSeq: cursor,
+      limit: HISTORY_PAGE_SIZE,
+      space: 'conversation',
+    })
     if (convIdRef.current !== conversationId || page.messages.length === 0) {
       if (convIdRef.current === conversationId) setHasMore(false)
       return 0
     }
     earliestSeqRef.current = page.earliestSeq ?? cursor
     setHasMore(page.hasMore)
+    setBackstageRuns((shown) => (page.backstageRuns?.length ? [...page.backstageRuns, ...shown] : shown))
     setMessages((prev) => {
       const next = boundChatHistoryWindow({
         messages: prev,
@@ -661,8 +749,13 @@ export const ChatView = memo(function ChatView({
       const isCurrent = () => convIdRef.current === reqConv && searchNavigationRef.current === navigation
       const present = !!scrollRef.current?.querySelector(`[data-msg-id="${CSS.escape(hit.messageId)}"]`)
       if (!present) {
-        const page = await api.chatHistoryPage(conversationId, { aroundSeq: hit.seq, limit: HISTORY_PAGE_SIZE })
+        const page = await api.chatHistoryPage(conversationId, {
+          aroundSeq: hit.seq,
+          limit: HISTORY_PAGE_SIZE,
+          space: 'conversation',
+        })
         if (!isCurrent()) return
+        showBackstage(page)
         earliestSeqRef.current = page.earliestSeq
         setHasMore(page.hasMore)
         anchoredRef.current = !!page.hasMoreAfter
@@ -693,7 +786,7 @@ export const ChatView = memo(function ChatView({
         flashHighlight(hit.messageId)
       })
     },
-    [api, cancelSearchNavigation, conversationId, flashHighlight, normalizeHistoryWindow]
+    [api, cancelSearchNavigation, conversationId, flashHighlight, normalizeHistoryWindow, showBackstage]
   )
 
   useEffect(() => {
@@ -703,6 +796,7 @@ export const ChatView = memo(function ChatView({
       searchRequestRef.current++
       cancelSearchNavigation()
       setSearchHits([])
+      setBackstageHits([])
       setSearchResultQuery('')
       setSearchIndex(-1)
       setSearchLoading(false)
@@ -712,8 +806,12 @@ export const ChatView = memo(function ChatView({
     const reqConv = conversationId
     const request = ++searchRequestRef.current
     const handle = setTimeout(async () => {
-      const hits = await api.chatSearchMessages(conversationId, q)
+      const found = await api.chatSearchMessages(conversationId, q)
       if (convIdRef.current !== reqConv || searchRequestRef.current !== request) return
+      // Backstage hits are in another panel: they are counted apart, and stepping stays in this conversation.
+      const hits = found.filter((hit) => hit.space !== 'backstage')
+      setBackstageHits(found.filter((hit) => hit.space === 'backstage'))
+      backstageHitRef.current = 0
       setSearchHits(hits)
       setSearchResultQuery(q)
       setSearchLoading(false)
@@ -824,7 +922,9 @@ export const ChatView = memo(function ChatView({
                         ? t('view.errBlockedByHook', { reason: error.slice(BLOCKED_BY_HOOK.length) })
                         : error === 'message-not-found'
                           ? t('view.errMessageNotFound')
-                          : t('view.errSendFailed')
+                          : error === 'backstage-after'
+                            ? t('messages.editResendBackstage')
+                            : t('view.errSendFailed')
 
   const pushAssistantError = useCallback(
     (text: string) => {
@@ -1246,6 +1346,7 @@ export const ChatView = memo(function ChatView({
     }
 
     if (kind === 'done') {
+      setBackstageLive(false)
       // The turn ended: drop every live capability before any further action can be routed.
       setMidTurnSteering(false)
       setLiveReasoningUpdate(false)
@@ -1256,6 +1357,7 @@ export const ChatView = memo(function ChatView({
       setRuntimeQuestionState((current) => (current.length === 0 ? current : []))
       finishTurn(hidden)
       if (hidden) return
+      if (isMaestro) void refreshRuns()
       refreshStats()
 
       setModelRefresh((n) => n + 1)
@@ -1290,6 +1392,12 @@ export const ChatView = memo(function ChatView({
       return
     }
 
+    if (event.kind === 'message-added') {
+      if (!hidden)
+        setMessages((prev) => normalizeHistoryWindow(prev, applyChatEvent(prev, event), 'replace', event.message.id))
+      return
+    }
+
     if (
       kind !== 'finish' &&
       kind !== 'aborted' &&
@@ -1299,6 +1407,17 @@ export const ChatView = memo(function ChatView({
     ) {
       streamingRef.current = true
       if (!hidden) setStreaming(true)
+    }
+    if (isMaestro) setBackstageTail((tail) => followBackstageTail(tail, event, conversationId))
+    if (event.kind === 'message-start') {
+      setBackstageLive(event.space === 'backstage')
+      // Backstage keeps the conversation busy without showing in it. Later events name a message that is not here.
+      if (event.space === 'backstage') return
+    }
+    if (kind === 'user-saved' && (ev as { space?: string }).space === 'backstage') {
+      setBackstageLive(true)
+      void refreshRuns()
+      return
     }
     if (kind === 'user-saved') {
       const localSlash = slashSentRef.current
@@ -1423,6 +1542,7 @@ export const ChatView = memo(function ChatView({
         setCompacting(compactingRef.current)
         streamingRef.current = runtime.streaming
         setStreaming(runtime.streaming)
+        setBackstageLive(runtime.streaming && runtime.backstage === true)
       }
       setPending(runtime.pendingPermissions)
       if (Array.isArray(runtime.queuedMessages)) setQueueState(runtime.queuedMessages)
@@ -1908,6 +2028,7 @@ export const ChatView = memo(function ChatView({
           void api.chatClear(conversationId).then((result) => {
             if (!result.ok) return
             setMessages([])
+            showBackstage({})
             setQueueState([])
             setDraft('')
             setDraftMentions([])
@@ -2164,7 +2285,7 @@ export const ChatView = memo(function ChatView({
   )?.memberProviderIds
   const contextObservation = useMemo(
     () =>
-      selectContextObservation(messages, {
+      selectContextObservation(withBackstageTail(messages, backstageTail), {
         conversationId,
         model: selectedContextModel,
         accountProviderIds: contextAccountProviderIds,
@@ -2174,6 +2295,7 @@ export const ChatView = memo(function ChatView({
       }),
     [
       messages,
+      backstageTail,
       conversationId,
       selectedContextModel,
       contextAccountProviderIds,
@@ -2356,6 +2478,13 @@ export const ChatView = memo(function ChatView({
                     onPrev={() => stepSearch(-1)}
                     onNext={() => stepSearch(1)}
                     onClose={closeSearch}
+                    backstageTotal={backstageHits.length}
+                    onOpenBackstage={() => {
+                      // Each press goes one match further back, from the newest.
+                      const index = backstageHitRef.current++ % backstageHits.length
+                      const hit = backstageHits[backstageHits.length - 1 - index]!
+                      openBackstage({ messageId: hit.messageId, seq: hit.seq, query: searchResultQuery })
+                    }}
                   />
                 )}
                 <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
@@ -2369,7 +2498,9 @@ export const ChatView = memo(function ChatView({
                     experience={currentExperience}
                     scope={isRoutineRun ? undefined : workspaceId === null ? 'standalone' : 'project'}
                     onStarterPrompt={botBlocked || keyMissing ? undefined : applyStarterPrompt}
-                    streaming={streaming}
+                    // A backstage turn shows as its own line, not as an answer being written here.
+                    streaming={streaming && !backstageLive}
+                    backstage={backstage}
                     visible={visible}
                     agents={subagents}
                     editingId={editingId}
@@ -2403,7 +2534,10 @@ export const ChatView = memo(function ChatView({
                 )}
 
                 {isMaestro ? (
-                  <MaestroActivityPill conversationId={conversationId} subagentSessions={subagentSessions} />
+                  <div className={cn('absolute z-10 flex items-center gap-1.5', CHAT_PILL_POSITION)}>
+                    <SubagentActivityPill sessions={subagentSessions} inline />
+                    <MaestroActivityPill conversationId={conversationId} />
+                  </div>
                 ) : (
                   <SubagentActivityPill sessions={subagentSessions} />
                 )}

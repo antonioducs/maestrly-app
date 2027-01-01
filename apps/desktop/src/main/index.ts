@@ -817,6 +817,8 @@ function broadcastStatus(payload: {
     ...(payload.alert !== undefined || isRoutineRun || suppressAttention
       ? { alert: isRoutineRun || suppressAttention ? false : payload.alert }
       : {}),
+    // Windows mark an ended turn as unread on their own: this one is not news.
+    ...(suppressAttention ? { quiet: true } : {}),
   }
   sendToWindow('agent:status', outgoing)
   if (assistantWindow?.conversationId() === payload.agentId) assistantWindow.send('agent:status', outgoing)

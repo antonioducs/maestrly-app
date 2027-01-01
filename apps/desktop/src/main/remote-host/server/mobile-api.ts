@@ -56,7 +56,15 @@ import {
 } from '../../../shared/chat'
 import type { Conversation, ConversationStatus } from '../../../shared/conversation'
 import { interleaveConsumedSteering } from '../../../shared/steering-timeline'
+import { tFor } from '../../../shared/i18n'
+import { followBackstageTail, withBackstageTail } from '../../../shared/maestro-backstage'
 import type { MaestroStrategyProfileCatalog } from '../../../shared/maestro'
+import {
+  describeMaestroDecisionAnswer,
+  maestroDecisionCallId,
+  maestroDecisionQuestion,
+  type MaestroDecision,
+} from '../../../shared/maestro-decisions'
 import { reviewLocksConversation, type ReviewJobInfo } from '../../../shared/review'
 import { permissionExtraResources } from '../../../shared/permission-preview'
 import {
@@ -64,8 +72,9 @@ import {
   parseConversationDispatchBatchResult,
 } from '../../../shared/conversation-dispatch'
 import { imageId } from '../../fleet/instance/images'
-import { permissionTool, projectChatMessages } from '../../fleet/instance/transcript'
+import { fleetQuestions, permissionTool, projectChatMessages } from '../../fleet/instance/transcript'
 import { registerRemoteUiTarget } from '../../remote-ui-targets'
+import { getLocale } from '../../store'
 import type { IpcHandlerTable } from '../ipc-handler-table'
 import { VirtualSender } from './virtual-sender'
 
@@ -135,6 +144,7 @@ const STRUCTURAL = new Set<ChatStreamEvent['kind']>([
   'steering-accepted',
   'compaction',
   'compaction-finished',
+  'message-added',
   // A question asked from inside another tool, such as confirming new conversations, has no part of its own: the
   // reload merges the runtime's pending questions in as cards.
   'questions-pending',
@@ -251,8 +261,12 @@ function mobileQueue(entries: readonly ChatQueuedMessage[] | null | undefined): 
 /** One conversation a phone has open: its latest messages, live, and what it was last sent of them. */
 class OpenConversation {
   messages: ChatMessage[] = []
+  /** The newest backstage answer of a Maestro, without its content: it fills the context the phone shows. */
+  backstageTail: ChatMessage | null = null
   before: string | null = null
   permissions = new Map<string, FleetTranscriptItem>()
+  /** Pinned Maestro decisions shown since the phone opened it, settled ones included: an item never just vanishes. */
+  decisions = new Map<string, MaestroDecision>()
   streaming = false
   compacting = false
   plan: MobileRuntime['plan'] = null
@@ -511,7 +525,7 @@ export class MobileApi {
       await this.call('chat:subscribe', id)
     }
     const [page, runtime, plan, dispatch] = await Promise.all([
-      this.call('chat:history:page', id, { limit: MOBILE_BRIDGE_LIMITS.pageSize }) as Promise<ChatHistoryPage>,
+      this.conversationPage(id),
       this.call('chat:runtime', id) as Promise<ChatRuntimeState>,
       this.call('plan:get', id).catch(() => null) as Promise<HostPlan | null>,
       this.call('conversation-dispatch:status', id).catch(() => null) as Promise<{
@@ -521,6 +535,7 @@ export class MobileApi {
     // The phone shows it now: as on a computer, seeing a conversation clears its attention mark everywhere.
     this.clearAttention(id)
     open.messages = mergePendingChatQuestions(page?.messages ?? [], id, runtime?.pendingQuestions ?? [])
+    open.backstageTail = page?.backstageTail ?? null
     open.before = page?.hasMore && page.earliestSeq !== null ? `seq-${page.earliestSeq}` : null
     open.streaming = runtime?.streaming === true
     open.compacting = runtime?.compacting === true
@@ -528,6 +543,8 @@ export class MobileApi {
     open.queue = mobileQueue(runtime?.queuedMessages)
     open.permissions.clear()
     for (const request of runtime?.pendingPermissions ?? []) this.addPermission(open, request)
+    open.decisions.clear()
+    await this.loadDecisions(open)
     const items = this.items(open)
     open.sent = new Map(items.map((item) => [item.id, JSON.stringify(item)]))
     const current = this.runtime(open)
@@ -537,6 +554,25 @@ export class MobileApi {
       sourceConversationId: dispatch?.sourceConversationId ?? null,
       page: { items, before: open.before },
       runtime: current,
+    }
+  }
+
+  /** The latest messages between the person and the agent: a Maestro's backstage stays on the computer. */
+  private conversationPage(id: string, before?: number): Promise<ChatHistoryPage> {
+    return this.call('chat:history:page', id, {
+      ...(before !== undefined ? { beforeSeq: before } : {}),
+      limit: MOBILE_BRIDGE_LIMITS.pageSize,
+      space: 'conversation',
+    }) as Promise<ChatHistoryPage>
+  }
+
+  private async loadDecisions(open: OpenConversation): Promise<void> {
+    try {
+      const decisions = (await this.call('chat:maestro:decisions:list', open.id, [...open.decisions.keys()])) as
+        MaestroDecision[] | null
+      for (const decision of decisions ?? []) open.decisions.set(decision.id, decision)
+    } catch (error) {
+      this.deps.log('warn', `Mobile mirror could not read the decisions of ${open.id}: ${(error as Error).message}`)
     }
   }
 
@@ -561,10 +597,7 @@ export class MobileApi {
   private async page(id: string, before: string): Promise<MobileChatPage> {
     const match = /^seq-(\d+)$/.exec(before)
     if (!match) throw new MobileApiError('invalid', 'Invalid page cursor')
-    const page = (await this.call('chat:history:page', id, {
-      beforeSeq: Number(match[1]),
-      limit: MOBILE_BRIDGE_LIMITS.pageSize,
-    })) as ChatHistoryPage
+    const page = await this.conversationPage(id, Number(match[1]))
     return {
       items: this.project(id, page?.messages ?? []),
       before: page?.hasMore && page.earliestSeq !== null ? `seq-${page.earliestSeq}` : null,
@@ -687,9 +720,7 @@ export class MobileApi {
   private async edit(args: MobileArgs<'edit'>): Promise<MobileResult<'edit'>> {
     const messageId = args.itemId.slice(0, args.itemId.lastIndexOf(':'))
     const [page, runtime] = await Promise.all([
-      this.call('chat:history:page', args.conversationId, {
-        limit: MOBILE_BRIDGE_LIMITS.pageSize,
-      }) as Promise<ChatHistoryPage>,
+      this.conversationPage(args.conversationId),
       this.call('chat:runtime', args.conversationId) as Promise<ChatRuntimeState>,
     ])
     if (runtime?.streaming || runtime?.compacting || (runtime?.queuedMessages?.length ?? 0) > 0)
@@ -715,6 +746,8 @@ export class MobileApi {
     if (!result?.ok) {
       if (await this.heldByBot(args.conversationId))
         throw new MobileApiError('bot-locked', result?.error ?? 'The bot holds this chat')
+      if (result?.error === 'backstage-after')
+        throw new MobileApiError('not-editable', 'The agent already worked on results that came after this message')
       throw new MobileApiError(result?.error ?? 'edit-failed', result?.error ?? 'The edit failed')
     }
     // The cut removed whole messages, which updates cannot describe: the phone loads the conversation again.
@@ -1235,13 +1268,60 @@ export class MobileApi {
 
   private items(open: OpenConversation): MobileChatItem[] {
     const permissions = [...open.permissions.values()].sort(compareFleetTranscriptItems)
-    return [...this.project(open.id, open.messages, open.order), ...permissions]
+    const items = [...this.project(open.id, open.messages, open.order), ...permissions]
+    return [...items, ...this.decisionItems(open, items)]
+  }
+
+  /**
+   * Pinned decisions as the question cards every phone already answers. One that waits stays below the newest message,
+   * as it stays above the composer on a computer; once settled it keeps the place where that happened.
+   */
+  private decisionItems(open: OpenConversation, items: readonly MobileChatItem[]): MobileChatItem[] {
+    if (!open.decisions.size) return []
+    const t = tFor(getLocale(), 'prompts')
+    let newest = 0
+    for (const item of items) newest = Math.max(newest, Date.parse(item.at) || 0)
+    return [...open.decisions.values()].map((decision, index): MobileChatItem => {
+      const question = maestroDecisionQuestion(decision)
+      const waiting = decision.state === 'open'
+      const answer =
+        decision.answer?.kind === 'delegate'
+          ? t('maestroDecision.delegate')
+          : decision.answer
+            ? describeMaestroDecisionAnswer(decision.answer)
+            : decision.state === 'resolved'
+              ? decision.note
+              : null
+      return {
+        kind: 'question',
+        id: 'decision:' + decision.id,
+        at: iso(waiting ? Math.max(newest, decision.createdAt) + 1 + index : decision.updatedAt),
+        toolCallId: maestroDecisionCallId(decision),
+        questions: fleetQuestions([
+          {
+            ...question,
+            question: decision.reason ? `${decision.question}\n\n${decision.reason}` : decision.question,
+            options: question.options.map((option) =>
+              option.label === decision.recommended
+                ? {
+                    ...option,
+                    description: [t('maestroDecision.recommended'), option.description].filter(Boolean).join('. '),
+                  }
+                : option
+            ),
+          },
+        ]),
+        state: waiting ? 'pending' : answer ? 'answered' : 'dismissed',
+        answers: !waiting && answer ? [[answer]] : null,
+      }
+    })
   }
 
   private runtime(open: OpenConversation): MobileRuntime {
     let context: MobileRuntime['context'] = null
-    for (let index = open.messages.length - 1; index >= 0 && !context; index--) {
-      const snapshot = open.messages[index].contextSnapshot
+    const messages = withBackstageTail(open.messages, open.backstageTail)
+    for (let index = messages.length - 1; index >= 0 && !context; index--) {
+      const snapshot = messages[index].contextSnapshot
       if (snapshot)
         context = {
           usedTokens: Math.max(0, Math.round(snapshot.usedTokens)),
@@ -1293,6 +1373,12 @@ export class MobileApi {
       channel === 'conversation-dispatch:changed'
     )
       return this.listsChanged()
+    if (channel === 'maestro:decisions-changed') {
+      const value = payload as { conversationId?: unknown } | null
+      const open = typeof value?.conversationId === 'string' ? this.open.get(value.conversationId) : undefined
+      if (open) void this.loadDecisions(open).then(() => this.open.get(open.id) === open && this.schedule(open))
+      return
+    }
     if (channel === 'plan:received' || channel === 'plan:cleared') {
       const value = payload as (HostPlan & { agentId?: string }) | null
       const open = value?.agentId ? this.open.get(value.agentId) : undefined
@@ -1313,7 +1399,11 @@ export class MobileApi {
       open.compacting = event.progress.status === 'running' || event.progress.status === 'retrying'
     if (event.kind === 'compaction-finished') open.compacting = false
     try {
-      open.messages = applyChatEvent(open.messages, event)
+      // A backstage turn of a Maestro keeps the conversation busy, and its message stays out of it. What follows names
+      // a message that is not here, which changes nothing.
+      open.backstageTail = followBackstageTail(open.backstageTail, event, open.id)
+      if (!(event.kind === 'message-start' && event.space === 'backstage'))
+        open.messages = applyChatEvent(open.messages, event)
     } catch (error) {
       this.deps.log('warn', `Mobile mirror could not apply ${event.kind}: ${(error as Error).message}`)
     }
@@ -1345,11 +1435,12 @@ export class MobileApi {
       if (this.open.get(open.id) !== open) return
       try {
         const [page, runtime] = await Promise.all([
-          this.call('chat:history:page', open.id, { limit: MOBILE_BRIDGE_LIMITS.pageSize }) as Promise<ChatHistoryPage>,
+          this.conversationPage(open.id),
           this.call('chat:runtime', open.id) as Promise<ChatRuntimeState>,
         ])
         if (this.open.get(open.id) !== open) return
         open.messages = mergePendingChatQuestions(page?.messages ?? [], open.id, runtime?.pendingQuestions ?? [])
+        if (page?.backstageTail?.id !== open.backstageTail?.id) open.backstageTail = page?.backstageTail ?? null
         open.streaming = runtime?.streaming === true
         open.compacting = runtime?.compacting === true
         open.queue = mobileQueue(runtime?.queuedMessages)

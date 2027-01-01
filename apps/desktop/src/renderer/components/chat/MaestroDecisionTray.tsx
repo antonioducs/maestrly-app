@@ -245,72 +245,70 @@ export function MaestroDecisionTrayView({ decisions, tasks, running, onAnswer }:
 
   if (!open.length && !answered.length) return null
   return (
-    <section
-      data-testid="maestro-decision-tray"
-      aria-label={t('maestro.decision.title')}
-      className="mx-auto w-full max-w-3xl px-4 pb-1.5"
-    >
-      {open.length > 0 && (
-        <button
-          type="button"
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed((value) => !value)}
-          className="mb-1 flex items-center gap-1.5 rounded py-1 pr-1.5 text-[12px] font-medium text-amber-200 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <MessageCircleQuestion className="size-3.5" aria-hidden="true" />
-          {t('maestro.decision.title')}
-          <span className="tabular-nums opacity-80">{open.length}</span>
-          {collapsed ? (
-            <ChevronRight className="size-3.5 opacity-70" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="size-3.5 opacity-70" aria-hidden="true" />
-          )}
-        </button>
-      )}
-      <div className="max-h-[min(24rem,45vh)] space-y-1.5 overflow-y-auto [scrollbar-width:thin]">
-        {!collapsed &&
-          open.map((decision) =>
-            decision === shown ? (
-              // A new wording is another question: what was being written for the old one does not carry over.
-              <DecisionCard
-                key={`${decision.id}:${decision.revision}`}
-                decision={decision}
-                tasks={tasks}
-                stale={staleId === decision.id}
-                onAnswer={async (answer) => {
-                  const result = await onAnswer(decision, answer)
-                  setStaleId(!result.ok && result.error === 'stale' ? decision.id : null)
-                  return result
-                }}
-              />
-            ) : (
-              <button
-                key={decision.id}
-                type="button"
-                data-testid="maestro-decision-row"
-                onClick={() => setSelectedId(decision.id)}
-                className="flex w-full items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-2 text-left text-[13px] text-foreground/90 hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <span className="min-w-0 flex-1 truncate">{decision.question}</span>
-                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              </button>
-            )
-          )}
-        {answered.map((decision) => (
-          <div
-            key={decision.id}
-            data-testid="maestro-decision-answered"
-            className="flex min-w-0 items-center gap-2 px-1 py-0.5 text-[12px] text-muted-foreground"
+    <section data-testid="maestro-decision-tray" aria-label={t('maestro.decision.title')} className="w-full px-3 pb-2">
+      <div className="mx-auto max-w-3xl">
+        {open.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((value) => !value)}
+            className="mb-1 flex items-center gap-1.5 rounded px-1 py-1 text-[12px] font-medium text-amber-200 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <Check className="size-3.5 shrink-0 text-emerald-300/80" aria-hidden="true" />
-            <span className="min-w-0 flex-1 truncate">
-              {decision.question} <span className="text-foreground">{answerText(decision.answer!)}</span>
-            </span>
-            <span className="shrink-0">
-              {t(running ? 'maestro.decision.nextUp' : 'maestro.decision.withNextMessage')}
-            </span>
-          </div>
-        ))}
+            <MessageCircleQuestion className="size-3.5" aria-hidden="true" />
+            {t('maestro.decision.title')}
+            <span className="tabular-nums opacity-80">{open.length}</span>
+            {collapsed ? (
+              <ChevronRight className="size-3.5 opacity-70" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="size-3.5 opacity-70" aria-hidden="true" />
+            )}
+          </button>
+        )}
+        <div className="max-h-[min(24rem,38vh)] space-y-1.5 overflow-y-auto">
+          {!collapsed &&
+            open.map((decision) =>
+              decision === shown ? (
+                // A new wording is another question: what was being written for the old one does not carry over.
+                <DecisionCard
+                  key={`${decision.id}:${decision.revision}`}
+                  decision={decision}
+                  tasks={tasks}
+                  stale={staleId === decision.id}
+                  onAnswer={async (answer) => {
+                    const result = await onAnswer(decision, answer)
+                    setStaleId(!result.ok && result.error === 'stale' ? decision.id : null)
+                    return result
+                  }}
+                />
+              ) : (
+                <button
+                  key={decision.id}
+                  type="button"
+                  data-testid="maestro-decision-row"
+                  onClick={() => setSelectedId(decision.id)}
+                  className="flex w-full items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-2 text-left text-[13px] text-foreground/90 hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <span className="min-w-0 flex-1 truncate">{decision.question}</span>
+                  <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </button>
+              )
+            )}
+          {answered.map((decision) => (
+            <div
+              key={decision.id}
+              data-testid="maestro-decision-answered"
+              className="flex min-w-0 items-center gap-2 px-1 py-0.5 text-[12px] text-muted-foreground"
+            >
+              <Check className="size-3.5 shrink-0 text-emerald-300/80" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">
+                {decision.question} <span className="text-foreground">{answerText(decision.answer!)}</span>
+              </span>
+              <span className="shrink-0">
+                {t(running ? 'maestro.decision.nextUp' : 'maestro.decision.withNextMessage')}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
     </section>
   )

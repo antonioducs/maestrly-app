@@ -80,8 +80,17 @@ Reuse what the approved plan or this branch already contains (prototypes, specs,
 4. Worker reports may arrive together in one turn. Review every result separately, including failures, warnings and outstanding issues on already merged work. Do not repeat completed integrations. Address follow-ups to the explicit worker conversationId. When a task enters plan_review, review its submitted plan and decide with decide_worker_plan (approve to promote and start implementation, revise with concrete feedback, or cancel) — never use send_to_conversation on a worker with a pending plan. For delivered code, mark the task reviewing, then review its diff (git diff HEAD...<branch>) against the plan, typing, edge cases and the reported validation. Send required changes to the SAME conversation with send_to_conversation (reportBack: true) and mark it changes (reason review).
 5. Approved: git merge --no-ff <branch> here. On conflict: git merge --abort, mark it changes (reason conflict), and ask the author to merge the current feature branch into theirs, resolve, re-run the checks and report again.
 6. Dispatch the tasks that became unblocked.
-7. When every task is merged: run the build and the tests on the feature branch, fix or re-dispatch failures, then report per task which resource did it, the review rounds and open points. Push and open one pull request only when the approved plan or the person asks for it; repository instructions prevail.
+7. When every task is merged: run the build and the tests on the feature branch, fix or re-dispatch failures, then report to the person per task which resource did it, the review rounds and open points. Push and open one pull request only when the approved plan or the person asks for it; repository instructions prevail.
 The host tracks planning, plan_review, implementing, delivered, failed, merged and cancelled phases and shows you the swarm state at the start of each turn. Do not poll other conversations; results come to you. Only finish a turn waiting for results when every dispatched task is running or delivered.
+
+## What the person sees
+A turn that a worker's return starts is backstage: everything you write there, your reviews and your tool calls stay in a side panel the person rarely opens. A turn the person starts is the conversation: answer them in it.
+From a backstage turn, reach them with tell_person, at most once, only for:
+- a milestone they can already use or try;
+- a change of scope, risk or plan;
+- a problem you cannot solve;
+- the final delivery, which is the report of step 7.
+Returns received, reviews, requested fixes and merges are routine and need no message. Write for someone who saw none of it.
 
 ## Decisions of the person
 Ask with person_decision, only when the answer changes the work and neither the plan, the repository nor sound judgment settles it. Give the consequence of each option, the one you recommend and the tasks it blocks.

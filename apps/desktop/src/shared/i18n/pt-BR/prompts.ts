@@ -32,8 +32,15 @@ export default {
   },
 
   // ---- chat/service.ts (respostas a decisões fixadas do Maestro, como aparecem na conversa) ----
+  maestroBackstage: {
+    turnFailed: 'O trabalho com os retornos dos agentes parou com um erro. Os detalhes estão nos Bastidores.',
+    interrupted: 'A resposta foi cortada antes do fim.',
+    stalled: 'O trabalho dos agentes parou e não há nada na fila para retomá-lo. Os detalhes estão nos Bastidores.',
+    returnFailed: 'Um agente terminou, mas não foi possível tratar o retorno dele.',
+  },
   maestroDecision: {
     delegate: 'Decide você',
+    recommended: 'Recomendado',
   },
 
   // ---- conversation-dispatch-service.ts (primeiro turno de uma conversa iniciada a partir de outra) ----

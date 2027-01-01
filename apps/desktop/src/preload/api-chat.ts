@@ -47,6 +47,7 @@ import type {
   ChatMode,
   ChatReasoningEffort,
   ChatHistoryPage,
+  ChatHistoryPageRequest,
   ChatHistoryStats,
   ChatSearchHit,
   ChatSubscriptionAuthStatus,
@@ -637,7 +638,7 @@ export function makeChatApi(ipcRenderer: IpcTransport) {
 
     chatHistoryPage: (
       conversationId: string,
-      opts?: { beforeSeq?: number; aroundSeq?: number; limit?: number }
+      opts?: ChatHistoryPageRequest
     ): Promise<ChatHistoryPage> => ipcRenderer.invoke('chat:history:page', conversationId, opts),
 
     chatHistoryStats: (conversationId: string): Promise<ChatHistoryStats> =>

@@ -49,6 +49,13 @@ export function replaceAttention(
   return next
 }
 
+/** Whether a status the host sent is news for the person: a turn that ended, a question or a request for approval. */
+export function statusIsNews(previous: AgentStatus | undefined, status: string, quiet: boolean): boolean {
+  if (quiet) return false
+  if (status === 'asking' || status === 'waiting') return true
+  return (previous === 'working' || previous === 'waiting') && (status === 'ready' || status === 'error')
+}
+
 export function useAgentStatuses({
   refreshWorkspaces,
   activeId,
@@ -94,10 +101,8 @@ export function useAgentStatuses({
         () => undefined
       )
     }
-    const offStatus = api.onStatus(({ agentId, status }) => {
-      const previous = statusesRef.current[agentId]
-      const endedTurn = (previous === 'working' || previous === 'waiting') && (status === 'ready' || status === 'error')
-      if (endedTurn || status === 'asking' || status === 'waiting') {
+    const offStatus = api.onStatus(({ agentId, status, quiet }) => {
+      if (statusIsNews(statusesRef.current[agentId], status, quiet === true)) {
         attentionRevision++
         if (agentId !== focusedRef.current) setAttention((current) => applyAttention(current, agentId))
         else if (document.hasFocus()) clearOnHost(agentId)

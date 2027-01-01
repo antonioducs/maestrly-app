@@ -13,9 +13,23 @@ interface Props {
   onPrev: () => void
   onNext: () => void
   onClose: () => void
+  /** Matches in the backstage of a Maestro conversation, which another panel shows. */
+  backstageTotal?: number
+  onOpenBackstage?: () => void
 }
 
-export function ChatSearchBar({ query, onQueryChange, total, index, loading, onPrev, onNext, onClose }: Props) {
+export function ChatSearchBar({
+  query,
+  onQueryChange,
+  total,
+  index,
+  loading,
+  onPrev,
+  onNext,
+  onClose,
+  backstageTotal = 0,
+  onOpenBackstage,
+}: Props) {
   const { t } = useTranslation('chat')
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -74,6 +88,17 @@ export function ChatSearchBar({ query, onQueryChange, total, index, loading, onP
         >
           <ChevronDown className="h-4 w-4" />
         </button>
+        {backstageTotal > 0 && onOpenBackstage && (
+          <button
+            type="button"
+            data-testid="chat-search-backstage"
+            onClick={onOpenBackstage}
+            title={t('search.backstageHint')}
+            className="shrink-0 rounded border border-white/[0.1] px-1.5 py-0.5 text-[12px] tabular-nums text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+          >
+            {t('search.backstage', { count: backstageTotal })}
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}

@@ -9,7 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/maestrly-mobile-api-test', getVersion: () => '0.0.0' } }))
 
+vi.mock('../../src/main/store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/main/store')>()),
+  getLocale: () => 'en',
+}))
+
 import type { ChatMessage } from '../../src/shared/chat'
+import type { MaestroDecision } from '../../src/shared/maestro-decisions'
 import { IpcHandlerTable } from '../../src/main/remote-host/ipc-handler-table'
 import { MobileApi } from '../../src/main/remote-host/server/mobile-api'
 import { sendToRemoteMains } from '../../src/main/remote-ui-targets'
@@ -86,6 +92,10 @@ function setup() {
     review: null as Record<string, unknown> | null,
     /** More chats of the workspace, beyond the ones every test sees. */
     workspaceChats: [] as unknown[],
+    /** The newest backstage answer of a Maestro, as a page of its conversation tells it. */
+    backstageTail: undefined as ChatMessage | undefined,
+    /** Pinned Maestro decisions, settled ones included; `chat:maestro:decisions:list` tells those asked for by id. */
+    decisions: [] as MaestroDecision[],
     /** What `bot:management` throws, as the host does for a revoked bot. */
     botRefusal: null as string | null,
   }
@@ -151,10 +161,13 @@ function setup() {
   handle('chat:history:page', (_id, opts) =>
     (opts as { beforeSeq?: number }).beforeSeq
       ? { messages: [user('m0', 'Earlier')], hasMore: false, earliestSeq: 1 }
-      : { messages: state.messages, hasMore: true, earliestSeq: 7 }
+      : { messages: state.messages, hasMore: true, earliestSeq: 7, backstageTail: state.backstageTail }
   )
   handle('chat:runtime', () => state.runtime)
   handle('conversation:attention-clear', () => undefined)
+  handle('chat:maestro:decisions:list', (_id, also) =>
+    state.decisions.filter((decision) => decision.state === 'open' || (also as string[]).includes(decision.id))
+  )
   handle('plan:get', () => state.plan)
   handle('plan:decide', () => state.decided)
   handle('chat:review:status', () => state.review)
@@ -1399,5 +1412,109 @@ describe('mobile API of a workspaces host', () => {
     sendToRemoteMains('agent:status', { agentId: 'c1', status: 'working' })
     await settle()
     expect(h.events.filter(([channel]) => channel === 'mobile:v1:status')).toEqual([])
+  })
+})
+
+describe('a Maestro conversation on the phone', () => {
+  const decision = (patch: Partial<MaestroDecision> = {}): MaestroDecision => ({
+    id: 'd1',
+    conversationId: 'c1',
+    key: 'currency',
+    question: 'Assume BRL?',
+    reason: 'Reports group by currency.',
+    options: [{ label: 'Leave empty' }, { label: 'Assume BRL', description: '312 orders' }],
+    recommended: 'Assume BRL',
+    blocks: [],
+    revision: 2,
+    state: 'open',
+    answer: null,
+    note: null,
+    sourceMessageId: null,
+    deliveredMessageId: null,
+    createdAt: T0 - 60_000,
+    updatedAt: T0 - 60_000,
+    ...patch,
+  })
+  const itemsOf = (h: ReturnType<typeof setup>) =>
+    h.events.flatMap(([channel, payload]) =>
+      channel.endsWith('items') ? (payload as { items: MobileChatItem[] }).items : []
+    )
+
+  it('asks only for the conversation, and keeps a backstage turn out of it while it runs', async () => {
+    const h = setup()
+    await h.invoke('mobile:v1:conversation:open', { conversationId: 'c1' })
+    await h.invoke('mobile:v1:conversation:page', { conversationId: 'c1', before: 'seq-7' })
+    for (const [, [, opts]] of h.called('chat:history:page')) expect(opts).toMatchObject({ space: 'conversation' })
+
+    h.state.runtime.streaming = true
+    h.state.backstageTail = { ...answer('b1', '', T0 + 50), parts: [], finishReason: undefined, space: 'backstage' }
+    const delta = (event: object) => h.push('chat:delta:c1', event)
+    delta({ kind: 'message-start', messageId: 'b1', createdAt: T0 + 50, responseStartedAt: T0, space: 'backstage' })
+    delta({ kind: 'text-start', messageId: 'b1', partId: 'p' })
+    delta({ kind: 'text-delta', messageId: 'b1', partId: 'p', delta: 'Reviewing the diff.' })
+    await settle()
+    expect(JSON.stringify(h.events)).not.toContain('Reviewing the diff.')
+    expect(h.events.find(([channel]) => channel.endsWith('runtime'))?.[1]).toMatchObject({
+      runtime: { streaming: true },
+    })
+    // Both spaces fill one context, which the phone keeps showing as it grows.
+    const snapshot = { model: { providerId: 'p', modelId: 'm' }, sequence: 1, usedTokens: 42_000, quality: 'measured' }
+    delta({ kind: 'context-usage', messageId: 'b1', snapshot: { ...snapshot, modelContextWindow: 200_000 } })
+    await settle()
+    expect(h.events.filter(([channel]) => channel.endsWith('runtime')).at(-1)?.[1]).toMatchObject({
+      runtime: { context: { usedTokens: 42_000, windowTokens: 200_000 } },
+    })
+  })
+
+  it('shows a pinned decision as a question below the newest message, and how it ended', async () => {
+    const h = setup()
+    h.state.decisions = [decision()]
+    const opened = (await h.invoke('mobile:v1:conversation:open', { conversationId: 'c1' })) as { page: { items: MobileChatItem[] } }
+    expect(mobileChatPageSchema.safeParse(opened.page).success).toBe(true)
+    const pinned = opened.page.items.at(-1)!
+    expect(pinned).toMatchObject({
+      kind: 'question',
+      toolCallId: 'maestro-decision:d1:2',
+      state: 'pending',
+      questions: [
+        {
+          question: 'Assume BRL?\n\nReports group by currency.',
+          options: [
+            { label: 'Assume BRL', description: 'Recommended. 312 orders' },
+            { label: 'Leave empty', description: null },
+          ],
+        },
+      ],
+    })
+    // It was asked before the newest message, and still shows after it.
+    expect(opened.page.items.every((item) => item === pinned || item.at < pinned.at)).toBe(true)
+
+    await h.invoke('mobile:v1:question', {
+      conversationId: 'c1',
+      toolCallId: 'maestro-decision:d1:2',
+      answers: [['Assume BRL']],
+    })
+    expect(h.called('chat:question-respond').at(-1)?.[1]).toEqual(['maestro-decision:d1:2', [['Assume BRL']]])
+
+    h.state.decisions = [decision({ state: 'answered', answer: { kind: 'option', label: 'Assume BRL' } })]
+    h.push('maestro:decisions-changed', { conversationId: 'c1', open: false })
+    await settle()
+    expect(itemsOf(h).at(-1)).toMatchObject({ id: pinned.id, state: 'answered', answers: [['Assume BRL']] })
+
+    h.state.decisions = [decision({ id: 'd2' })]
+    h.push('maestro:decisions-changed', { conversationId: 'c1', open: true })
+    await settle()
+    h.state.decisions = [decision({ id: 'd2', state: 'withdrawn', note: 'the contract says so' })]
+    h.push('maestro:decisions-changed', { conversationId: 'c1', open: false })
+    await settle()
+    expect(itemsOf(h).at(-1)).toMatchObject({ id: 'decision:d2', state: 'dismissed', answers: null })
+  })
+
+  it('says a message cannot be edited once backstage work followed it', async () => {
+    const h = setup()
+    h.state.send = { ok: false, error: 'backstage-after' }
+    await expect(
+      h.invoke('mobile:v1:conversation:edit', { conversationId: 'c1', itemId: 'm1:0', text: 'Again' })
+    ).rejects.toMatchObject({ code: 'not-editable' })
   })
 })

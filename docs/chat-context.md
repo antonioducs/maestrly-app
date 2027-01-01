@@ -67,6 +67,12 @@ resolved, and messages you send directly in a worker conversation alert
 normally until Maestro drives the conversation again. Re-enable worker alerts
 with **Maestro worker alerts** in **Settings → Appearance & sound**.
 
+The Maestro conversation itself alerts when something in it needs you or is news:
+a decision it asks of you, a message it sends you, a failure, or work that
+stopped. The turns in which it only handles its agents' results are silent. An
+open decision stays in the notifications center until it is settled, even after
+you saw it.
+
 The app icon counts what needs you: the conversations with a red dot in the
 sidebar, this computer's and those of the servers and computers it reaches,
 plus the count on the **Bots** tab. On macOS the
@@ -299,8 +305,10 @@ attach something, the same button sends instead: the message waits in the queue
 until the turn ends, or reaches the running turn where the agent accepts
 messages mid-turn, such as bots or runtimes with live steering. To stop the
 agent with text in the composer, press Esc there. In a chat, stopping also
-discards the queued messages. In a Maestro conversation, **Stop swarm** in the
-activity pill stops both the orchestrator and every implementing worker turn.
+discards the queued messages, but never your answers to
+[pinned decisions](#maestro-conversation-and-backstage), which go with your next
+message. In a Maestro conversation, **Stop swarm** in **Backstage** stops both
+the orchestrator and every implementing worker turn.
 
 When two or more messages are waiting above the composer, use the up and down
 arrows to move a message one place at a time. The top message goes next.
@@ -548,7 +556,7 @@ to a bot or automatically fall back to relaying a message. Message relays
 to remote computers require a host that supports the chat queue.
 
 In a Maestro call, ask which tasks are blocked or ask the orchestrator to
-change priorities. A receipt means the instruction reached the conversation
+change priorities. The voice reads what Maestro tells you, not its backstage work. A receipt means the instruction reached the conversation
 or its queue. It does not mean every worker has acted on it. When a running
 agent can take another instruction, it may read it at its next step. Other
 requests wait for the next turn. Speaking over the voice stops playback.
@@ -813,10 +821,41 @@ and subagents. Messages between conversations are stored in the local database
 and removed by a local data reset. A result whose turn was interrupted because
 the app closed is not delivered; ask again to continue.
 
+### Maestro: conversation and backstage
+
+A Maestro conversation keeps what is between you and Maestro: what you write, its
+answers, milestones, problems it cannot solve and the final delivery. The results
+of its agents, its reviews, the fixes it asks for and the merges stay in
+**Backstage**. In the conversation, each stretch of that work is one line, such as
+**3 results handled, 2 merged**. Click it to open those messages. Maestro is still
+one agent with one context, so this does not change how many tokens it uses.
+
+**Needs you**, above the message field, holds the decisions Maestro asks of you.
+They stay there until you answer or Maestro withdraws them, also after the app
+restarts, and the work that does not depend on them goes on. Each one shows which
+tasks wait for it. Choose an option, write another answer, or choose **You
+decide** to leave it to Maestro. You can also answer in a message. If Maestro is
+busy, your answer goes in as soon as its turn ends, before any result waiting in
+the queue and any message you queued. If the question changed while you answered,
+the app shows the new version instead of sending your answer.
+
+The app tells you when Backstage fails, and when the work stops with nothing left
+to resume it, even if Maestro says nothing.
+
+To open Backstage, click the **Swarm** indicator, or **Orchestra** and then
+**Backstage**. **Activity** shows the messages, with each agent's result folded,
+**Tasks** the swarm, and **Queue** and **History** the results. Searching in the
+conversation also counts matches in Backstage and opens them there. Your last
+message cannot be edited once Backstage work followed it: that would remove the
+reviews and leave their merges in the branch. Conversations from earlier versions
+keep their history as it was.
+
+On a phone, the conversation leaves out Backstage, and each pinned decision is a
+question card below the newest message.
+
 ### Maestro worker returns
 
-Open the swarm activity panel to switch between **Agents**, **Queue** and
-**History**. Queue shows pending worker reports and automatic results in
+In **Backstage**, **Queue** shows pending worker reports and automatic results in
 arrival order. A task can already be merged while its report is waiting.
 Pause holds incoming and queued returns across restarts. It leaves running
 turns, workers, direct messages and your own messages alone. Resume releases
@@ -825,7 +864,7 @@ the queue without another message.
 Cancel a pending return individually or select several. Dismiss merged
 returns only after checking for warnings or unresolved issues. Neither action
 removes the worker conversation or changes its work. Once admission starts,
-the return can no longer be cancelled. History distinguishes admission to chat
+the return can no longer be cancelled. History distinguishes delivery to Maestro
 from completion of a task. Older entries may lack attempt or timing data.
 
 Consecutive automatic results may share a turn (up to 20 reports and 20,000

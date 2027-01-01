@@ -329,6 +329,7 @@ describe('Maestro decisions: as a question', () => {
       conversationId: orch,
       space: 'backstage',
       askedPerson: false,
+      toldPerson: false,
       signal: new AbortController().signal,
     })
     const backstage = ctx()

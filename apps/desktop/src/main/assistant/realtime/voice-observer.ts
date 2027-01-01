@@ -1,8 +1,10 @@
 import type { ChatStreamEvent } from '../../../shared/chat'
 import type { VoiceRoute, VoiceNotice } from '../../../shared/voice-chat'
 import { tFor } from '../../../shared/i18n'
+import { currentMaestroOrchestratorTurn } from '../../chat/maestro-orchestrator-turn'
 import { observeChatHost, type ChatHostEvent } from '../../chat/host-events'
 import type { VoiceCallDeps } from './voice-call'
+import { isPersonNote } from '../../../shared/maestro-backstage'
 import { spokenReply } from './tool-bridge'
 
 /** Run beside the chat, including on a remote host. Only short public notices cross the bridge. */
@@ -11,6 +13,7 @@ export class VoiceObserver {
   private readonly unsubscribe: () => void
   private reply = ''
   private replyId?: string
+  private backstageId?: string
   private phases = new Map<string, string>()
   private progressTimer?: ReturnType<typeof setTimeout>
 
@@ -80,11 +83,28 @@ export class VoiceObserver {
         return
       }
       case 'message-start':
-        this.replyId = delta.messageId
+        // Backstage work of a Maestro orchestrator is not said to the person; what it tells them arrives on its own.
+        this.backstageId = delta.space === 'backstage' ? delta.messageId : undefined
+        this.replyId = delta.space === 'backstage' ? undefined : delta.messageId
         this.reply = ''
         return
+      case 'message-added': {
+        if (!isPersonNote(delta.message)) return
+        const text = spokenReply(
+          delta.message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n'),
+          this.deps.locale
+        )
+        if (text) notify(delta.message.error ? 'error' : 'result', this.deps.excerpt(text, 2000))
+        return
+      }
       case 'text-delta':
+        if (this.backstageId === delta.messageId) return
         if (this.replyId !== delta.messageId) {
+          // A call that starts mid-turn missed the event that told the space.
+          if (currentMaestroOrchestratorTurn(id)?.space === 'backstage') {
+            this.backstageId = delta.messageId
+            return
+          }
           this.replyId = delta.messageId
           this.reply = ''
         }
@@ -100,6 +120,8 @@ export class VoiceObserver {
       }
       case 'error':
       case 'aborted':
+        // The conversation gets its own message about a backstage failure.
+        if (delta.messageId && delta.messageId === this.backstageId) return
         this.reply = ''
         this.replyId = undefined
         notify('error', t('assistant.voiceInterrupted'))
