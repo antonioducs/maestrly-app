@@ -45,6 +45,8 @@ interface StatusInspection {
   }
 }
 
+type InstallMode = 'install' | 'repair' | 'restore-bundled'
+
 interface InstallFlight {
   readonly controller: AbortController
   readonly promise: Promise<RuntimeAssetStatus>
@@ -218,6 +220,7 @@ export class RuntimeAssetService {
   private readonly now: () => Date
   private readonly onStatusChanged?: (status: RuntimeAssetStatus) => void
   private readonly flights = new Map<RuntimeAssetId, InstallFlight>()
+  private localMlRecoveryAttempted = false
   private readonly volatile = new Map<RuntimeAssetId, RuntimeAssetStatus>()
   private readonly assetMutations = new Map<RuntimeAssetId, Promise<void>>()
   /** Serializes updates/rollbacks per asset; only their final pointer swap takes the asset mutation lock. */
@@ -526,23 +529,30 @@ export class RuntimeAssetService {
   }
 
   install(id: RuntimeAssetId, signal?: AbortSignal): Promise<RuntimeAssetStatus> {
-    return this.startInstall(id, false, signal)
+    return this.startInstall(id, 'install', signal)
   }
 
-  private startInstall(id: RuntimeAssetId, force: boolean, signal?: AbortSignal): Promise<RuntimeAssetStatus> {
+  /** A signed app update can change the bundled archive hash without changing the runtime version. */
+  async prepareLocalMlRuntime(): Promise<RuntimeAssetStatus> {
+    const current = await this.status('local-ml-runtime')
+    if (current.state !== 'corrupt' || this.localMlRecoveryAttempted) return current
+    return this.startInstall('local-ml-runtime', 'restore-bundled')
+  }
+
+  private startInstall(id: RuntimeAssetId, mode: InstallMode, signal?: AbortSignal): Promise<RuntimeAssetStatus> {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('Runtime asset installation cancelled'))
 
     let flight = this.flights.get(id)
     if (flight?.controller.signal.aborted) {
       const retry = flight.promise.then(
-        () => this.startInstall(id, force, signal),
-        () => this.startInstall(id, force, signal)
+        () => this.startInstall(id, mode, signal),
+        () => this.startInstall(id, mode, signal)
       )
       return this.waitForAbortable(retry, signal)
     }
     if (!flight) {
       const controller = new AbortController()
-      const promise = this.performInstall(id, controller.signal, force).finally(() => {
+      const promise = this.performInstall(id, controller.signal, mode).finally(() => {
         const current = this.flights.get(id)
         if (current?.promise === promise) {
           current.settled = true
@@ -568,7 +578,7 @@ export class RuntimeAssetService {
     if (current.path && this.leases.has(current.path)) {
       throw new Error(`Cannot repair ${id} while it is in use. Wait for the requests using it to finish and retry.`)
     }
-    return this.startInstall(id, true, signal)
+    return this.startInstall(id, 'repair', signal)
   }
 
   private waitForAbortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -615,14 +625,25 @@ export class RuntimeAssetService {
     return this.registry[id]
   }
 
-  private async performInstall(id: RuntimeAssetId, signal: AbortSignal, force: boolean): Promise<RuntimeAssetStatus> {
+  private async performInstall(
+    id: RuntimeAssetId,
+    signal: AbortSignal,
+    mode: InstallMode
+  ): Promise<RuntimeAssetStatus> {
     return this.withAssetMutation(id, async () => {
       const current = await this.statusWithinAssetMutation(id)
-      const definition = await this.installDefinition(id)
+      const definition = mode === 'restore-bundled' ? this.registry[id] : await this.installDefinition(id)
       const target = definition.targets[this.target]
+      if (mode === 'restore-bundled') {
+        // Recheck under the mutation lock so a concurrent removal wins. Progress events can reapply
+        // wake settings, so allow only one automatic recovery per app session.
+        if (current.state !== 'corrupt' || !target?.url.startsWith('bundled:') || this.localMlRecoveryAttempted)
+          return current
+        this.localMlRecoveryAttempted = true
+      }
       if (!target)
         return this.set({ id, state: 'failed', error: `No ${this.target} target is configured for ${id}` }, true)
-      if (!force && current.state === 'ready' && current.path) {
+      if (mode === 'install' && current.state === 'ready' && current.path) {
         const verified = await this.verifyGenerationFull(id, path.basename(current.path), { cache: false })
         if (typeof verified !== 'string' && !this.registryMismatch(id, verified.marker)) return this.set(current, true)
       }

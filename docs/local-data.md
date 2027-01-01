@@ -460,9 +460,11 @@ against a pinned SHA-256 before use) and can be removed from Components; the
 next dictation offers to download it again. **Open by voice** uses a smaller
 wake-word model at `runtime-assets/wake-model` (about 190 MB, `ggml-small-q5_1.bin`,
 also installed only on explicit confirmation and verified by SHA-256) together
-with the local ML runtime under `runtime-assets/local-ml-runtime` (downloaded
-only when not already installed and confirmed), which holds the speech engine
-and its voice-activity model.
+with the bundled local ML runtime under `runtime-assets/local-ml-runtime`,
+which holds the speech engine and its voice-activity model. With **Open by voice**
+enabled and its model installed, Maestrly tries once per session to restore a
+runtime that fails verification from the bundled archive. This does not
+download models or reinstall a runtime you removed.
 
 Recordings and transcriptions are not stored separately: audio is kept in memory
 only until it is transcribed, and a sent transcription is an ordinary user

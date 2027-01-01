@@ -45,6 +45,7 @@ const h = vi.hoisted(() => {
       return worker
     }),
     ensureRuntimeAsset: vi.fn(async () => ({ state: 'ready', path: '/runtime' })),
+    prepareLocalMlRuntime: vi.fn(async () => ({ state: 'ready', path: '/runtime' })),
     readyRuntimeAsset: vi.fn(async (id: string) => ({ state: 'ready', path: `/${id}` })),
     acquireRuntimeAssetLease: vi.fn(async (id: string) => {
       const release = vi.fn()
@@ -67,6 +68,7 @@ vi.mock('../../src/main/performance/owned-processes', () => ({
 }))
 
 vi.mock('../../src/main/runtime-assets/app-service', () => ({
+  runtimeAssetService: () => ({ prepareLocalMlRuntime: h.prepareLocalMlRuntime }),
   ensureRuntimeAsset: h.ensureRuntimeAsset,
   readyRuntimeAsset: h.readyRuntimeAsset,
   acquireRuntimeAssetLease: h.acquireRuntimeAssetLease,
@@ -100,17 +102,20 @@ describe('wake worker host', () => {
   it('reports wakeAssetsReady true only when both local-ml-runtime and wake-model are ready', async () => {
     await expect(wakeAssetsReady()).resolves.toBe(true)
 
-    h.readyRuntimeAsset.mockImplementation(async (id: string) => {
-      if (id === 'local-ml-runtime') throw new Error('missing runtime')
-      return { state: 'ready', path: `/${id}` }
-    })
+    h.prepareLocalMlRuntime.mockResolvedValueOnce({ state: 'not-installed', path: '' })
     await expect(wakeAssetsReady()).resolves.toBe(false)
+    h.prepareLocalMlRuntime.mockRejectedValueOnce(new Error('runtime in use'))
+    await expect(wakeAssetsReady()).resolves.toBe(false)
+  })
 
+  it('does not attempt runtime recovery without an installed wake model', async () => {
     h.readyRuntimeAsset.mockImplementation(async (id: string) => {
       if (id === 'wake-model') throw new Error('missing model')
       return { state: 'ready', path: `/${id}` }
     })
     await expect(wakeAssetsReady()).resolves.toBe(false)
+    expect(h.prepareLocalMlRuntime).not.toHaveBeenCalled()
+    expect(h.ensureRuntimeAsset).not.toHaveBeenCalled()
   })
 
   it('never calls ensureRuntimeAsset when starting the wake worker', async () => {
